@@ -254,6 +254,49 @@ int main() {
         CHECK(elf_abi("/proc/self/exe").has_value());
     });
 
+    test("libs analysis: an optional plugin with a missing dependency is skipped, a command is fatal", [] {
+        // A copy of a real ELF whose libc dependency cannot be resolved: the state of a host that ships a Python
+        // extension module (_tkinter) but not the library it links against (libtk).
+        std::string bytes;
+        try { bytes = read_file(fs::canonical("/proc/self/exe"), 64u << 20); } catch (const Error&) { return; }
+        std::string from;                                               // this binary's own libc, e.g. libc.so.6
+        if (auto self = read_elf_deps(fs::canonical("/proc/self/exe")))
+            for (const auto& n : self->needed) if (n.rfind("libc", 0) == 0) { from = n; break; }
+        if (from.empty()) return;                                       // static or an unknown toolchain: nothing to assert
+        std::string missing = from;
+        missing.back() = '9';                                           // libc.so.9: no loader will find it
+        for (size_t p = 0; (p = bytes.find(from, p)) != std::string::npos; p += missing.size())
+            bytes.replace(p, from.size(), missing);
+
+        char tmpl[] = "/tmp/hf-libs-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        write_file(d + "/plugin", bytes, 0755);
+        bool broken = false;                                            // the copy really carries the unresolvable name
+        if (auto e = read_elf_deps(d + "/plugin"))
+            for (const auto& n : e->needed) if (n == missing) broken = true;
+        if (!broken) { fs::remove_all(d); return; }
+
+        User u = fake_user();
+        Policy pol(u, {});
+
+        LibDef plug;
+        plug.name = "plug"; plug.paths = {d};
+        bool root = false;
+        for (const auto& [src, dst] : resolve_lib(plug, pol))           // optional plugin: warn about it, keep the dir
+            if (dst.string() == d && src.string() == d) root = true;    // must not throw
+        CHECK(root);
+
+        const char* old = std::getenv("PATH");
+        const std::string old_path = old ? old : "";
+        setenv("PATH", d.c_str(), 1);
+        LibDef cmd;
+        cmd.name = "cmd"; cmd.commands = {"plugin"};
+        THROWS(Error, resolve_lib(cmd, pol));                           // explicitly listed: fail closed
+        if (old) setenv("PATH", old_path.c_str(), 1); else unsetenv("PATH");
+
+        fs::remove_all(d);
+    });
+
     test("seccomp denylist", [] {
         const Strings& d = seccomp_denylist();
         auto has = [&](const char* n) { for (auto& x : d) if (x == n) return true; return false; };
@@ -395,6 +438,11 @@ int main() {
         auto m = match_host_os({r.d}, h);                                                  // os version "1" matches host "1.2"
         CHECK(m.has_value() && m->name == "fakeos-1");
         CHECK(!match_host_os({r.d}, HostId{"otheros", "1"}).has_value());
+    });
+
+    test("host os release: the id is read when /etc/os-release is a symlink", [] {
+        // read_file() uses O_NOFOLLOW; many distros ship /etc/os-release as a symlink to /usr/lib/os-release.
+        if (fs::exists("/etc/os-release")) CHECK(!read_host_id().id.empty());
     });
 
     test("data files: bundle profiles take the OS file, sharing and integrity", [] {
@@ -835,6 +883,21 @@ int main() {
         THROWS(PolicyError, build_plan(q, c));
         Profile r = parse_profile("[profile]\ncommand=sh\n[fs]\nrw = /usr/lib\n", "t");
         THROWS(PolicyError, build_plan(r, c));
+        fs::remove_all(d);
+    });
+
+    test("plan: home bind_try skips a missing source", [] {
+        char tmpl[] = "/tmp/hf-plan2b-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.home = d + "/home"; fs::create_directories(u.home / ".config/goose");
+        u.runtime_dir = d + "/run";
+        Policy pol(u, {});
+        PlanCtx c; c.user = u; c.paths = make_paths(u, "t"); c.paths.home = d + "/h"; c.policy = &pol;
+        c.session = d + "/s"; fs::create_directories(c.session);
+        Profile p = parse_profile("[profile]\ncommand=sh\n[home]\nbind_try = .config/goose\nbind_try = .missing\n", "t");
+        const Strings a = build_plan(p, c).b.args();       // .missing must not fail the plan
+        CHECK(has_seq(a, {"--bind", fs::canonical(u.home / ".config/goose").string(), "/home/sandbox/.config/goose"}));
+        CHECK(!has_seq(a, {"--bind", (u.home / ".missing").string(), "/home/sandbox/.missing"}));
         fs::remove_all(d);
     });
 

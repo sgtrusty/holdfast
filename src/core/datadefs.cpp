@@ -284,7 +284,13 @@ Strings list_data(const Strings& roots, const std::string& kind) {
 HostId read_host_id(const fs::path& path) {
     HostId h;
     std::string text;
-    try { text = read_file(path); } catch (const Error&) { return h; }
+    try { text = read_file(path); }
+    catch (const Error&) {
+        // /etc/os-release is a symlink on many distros (the os-release(5) layout) and read_file refuses to
+        // follow symlinks. Fall back to the real file rather than reporting an empty host id.
+        if (path != "/etc/os-release") return h;
+        try { text = read_file("/usr/lib/os-release"); } catch (const Error&) { return h; }
+    }
     std::istringstream in(text);
     for (std::string raw; std::getline(in, raw);) {
         const auto eq = raw.find('=');

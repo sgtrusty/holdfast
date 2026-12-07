@@ -1,4 +1,4 @@
 [lib]
-description = git and its helper executables (git-remote-https, ...)
-commands = git
+description = git, lazygit and git's helper executables (git-remote-https, ...)
+commands = git lazygit
 paths = /usr/lib/git-core /usr/share/git-core

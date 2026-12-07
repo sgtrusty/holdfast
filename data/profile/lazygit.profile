@@ -1,0 +1,61 @@
+# Host lazygit in an isolated environment: the binary and its libraries come
+# from the host read-only, nothing of your $HOME is mounted, and the only
+# writable tree is the current repository.
+# Replaces: running lazygit directly on the host.
+#
+#   cd ~/repo && holdfast run lazygit                 # local work (offline)
+#   holdfast run --net=pasta lazygit                  # fetch/pull/push (private netns)
+#
+# .git stays writable on purpose: lazygit stages, commits and rewrites refs.
+
+[profile]
+name        = lazygit
+description = Host lazygit, isolated environment, only the current repository mounted
+mode        = host
+command     = lazygit
+cwd         = ask             # confirm before mounting the current directory
+
+[bin]
+allow = lazygit git sh
+# lazygit starts $EDITOR for commit messages and custom commands. Add the tool
+# and a lib that provides it (data/lib/*.profile), e.g.:
+# allow = nvim
+# [libs] use = git shell nvim
+# (a tool with no data/lib entry needs `libs = full` in [fs] or a new lib file)
+
+[fs]
+libs = minimal                # bind only lazygit/git/sh and their locked library files
+
+[libs]
+use = git shell               # `git` provides lazygit and git; `shell` provides sh
+# `libs = minimal` reads the saved file list for this OS. On a new host (and
+# after an OS upgrade) generate it once, else use `libs = full`:
+#   holdfast libs --refresh        # writes <data dir>/os/<os>.profile
+#   holdfast libs --check          # exit 1 if it drifted
+
+[home]
+user = lazygit
+# lazygit's config and state live in the persistent fake home, not in
+# ~/.config/lazygit on the host:
+#   <data>/profiles/lazygit/home   (HOLDFAST_HOME or ~/.local/share/holdfast)
+dirs = .config/lazygit .local/state/lazygit
+# No host binds: your host config, shell history and credentials stay outside.
+# For git identity/aliases without copying a file, read-only is enough:
+# ro_bind_try = .gitconfig
+
+[env]
+# The environment is cleared; TERM/LANG/COLORTERM are passed through.
+# The fake home has no ~/.gitconfig, so commits need an identity. Either copy
+# your config once into the profile's fake home, or set it here:
+# set = GIT_AUTHOR_NAME=Your Name
+# set = GIT_AUTHOR_EMAIL=you@example.com
+# set = GIT_COMMITTER_NAME=Your Name
+# set = GIT_COMMITTER_EMAIL=you@example.com
+
+[network]
+# HTTPS remotes work with --net=pasta. SSH remotes also need `ssh` in [bin],
+# and ~/.ssh is on the deny-list, so keys stay outside by design.
+mode = none                   # override per run with --net=pasta for remotes
+
+[git]
+protect = no                  # lazygit must write .git (index, refs, objects)

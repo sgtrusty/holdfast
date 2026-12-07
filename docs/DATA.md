@@ -52,6 +52,11 @@ needs    = otherlib                          # other libs, followed transitively
 `base` (loader, libc, NSS/resolver, iconv, locales) is implicit in every minimal profile. You do not list it.
 Toolchain commands (`gcc cc g++ c++ ld lld clang rustc cargo`) are refused: they need crt files and static
 archives, which no minimal set provides. Profiles that need them say `libs = full`.
+A `commands`/`sonames` entry that cannot be resolved is an error. A plugin found inside a `paths` directory whose own
+dependency is not installed on the host (a Python `_tkinter` without `tk`, say) has that dependency skipped with a
+warning: it cannot load on the host either, so it must not stop the file list from being written for the whole OS. A
+lib that resolves to no files at all (none of its commands installed) is not recorded; a profile that `use`s it then
+fails with the "scan this system" message instead of an empty section.
 
 ## `data/os/NAME.profile`
 

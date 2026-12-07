@@ -18,7 +18,7 @@ namespace {
 fs::path new_os_path(const std::string& home, const std::string& name) {
     fs::path root = (std::getenv("HOLDFAST_DATA") && *std::getenv("HOLDFAST_DATA")) ? fs::path(std::getenv("HOLDFAST_DATA"))
                                                                                      : fs::path(home) / ".config/holdfast/data";
-    return root / "os" / (name + ".os");
+    return root / "os" / (name + ".profile");
 }
 
 }  // namespace
@@ -44,6 +44,10 @@ int cmd_libs(const std::string& name_arg, bool check, bool refresh) {
         Strings v;
         for (const auto& [src, dst] : resolve_lib(load_lib(ln, roots), pol)) v.push_back(dst.string());
         std::sort(v.begin(), v.end());
+        if (v.empty()) {                                                          // an empty [files.*.lib] section would re-parse as absent
+            log::warn(cat("lib '", ln, "': no files resolved on this host (commands not installed?); not recorded"));
+            continue;
+        }
         fresh[ln] = v;
         log::info(cat("lib ", ln, ": ", v.size(), " files"));
     }
@@ -65,7 +69,10 @@ int cmd_libs(const std::string& name_arg, bool check, bool refresh) {
             for (const auto& f : a) if (!b.count(f)) emit("+", lib, f);
             for (const auto& f : b) if (!a.count(f)) emit("-", lib, f);
         }
-        for (const auto& [lib, files] : have) if (!fresh.count(lib)) emit("-", lib, "(no such data/lib file)");
+        for (const auto& [lib, files] : have)
+            if (!fresh.count(lib))
+                emit("-", lib, std::find(libs.begin(), libs.end(), lib) == libs.end() ? "(no such data/lib file)"
+                                                                                       : "(resolves to no files on this host)");
         if (diff) log::error(cat("os '", name, "': saved file list for ", arch, " differs from this host (", diff, " differences); update it with: holdfast libs --refresh ", name));
         else log::info(cat("os '", name, "': saved file list for ", arch, " is up to date"));
         return diff ? 1 : 0;

@@ -82,10 +82,11 @@ std::string replace_all(std::string s, const std::string& from, const std::strin
 
 struct Collector {
     const Policy& pol;
+    std::string lib;                          // for warnings; set by resolve_lib
     std::vector<fs::path> roots;              // directories bound whole (their contents need no extra binds)
     std::map<std::string, fs::path> binds;    // destination -> host source; std::map order puts parents first
-    std::set<std::string> seen;               // host paths already analysed
-    std::deque<fs::path> todo;
+    std::map<std::string, bool> strict;       // host path -> "its dependencies are required, not optional"
+    std::deque<std::pair<fs::path, bool>> todo;
 
     explicit Collector(const Policy& p) : pol(p) {}
 
@@ -93,26 +94,40 @@ struct Collector {
         for (const auto& r : roots) if (path_under(p, r)) return true;
         return false;
     }
-    void enqueue(const fs::path& real) { if (seen.insert(real.string()).second) todo.push_back(real); }
+    // A required object that was first seen as an optional plugin is re-resolved once it becomes required
+    // (e.g. a plugin that is also a library something explicitly needs).
+    void enqueue(const fs::path& real, bool required) {
+        const std::string k = real.string();
+        auto it = strict.find(k);
+        if (it != strict.end()) {
+            if (required && !it->second) { it->second = true; todo.emplace_back(real, true); }
+            return;
+        }
+        strict.emplace(k, required);
+        todo.emplace_back(real, required);
+    }
 
     // `logical` is where the dynamic loader will look; `real` the file behind any symlink chain.
-    void add(const fs::path& logical, const fs::path& real) {
+    void add(const fs::path& logical, const fs::path& real, bool required) {
         if (!covered(logical) && binds.emplace(logical.string(), real).second) pol.check_bind(real, false);
-        enqueue(real);
+        enqueue(real, required);
     }
-    void add_found(const fs::path& p) {
+    void add_found(const fs::path& p, bool required) {
         std::error_code ec;
         fs::path parent = fs::canonical(p.parent_path(), ec);
         fs::path real = ec ? fs::path() : fs::canonical(p, ec);
         if (ec) throw Error(cat("cannot resolve library ", p.string(), ": ", ec.message()));
-        add(parent / p.filename(), real);
+        add(parent / p.filename(), real, required);
     }
     void add_root(const fs::path& dir) {
         pol.check_bind(dir, false);
         roots.push_back(dir);
         binds[dir.string()] = dir;
     }
-    // ELF objects inside a bound directory: not bound again, but what they link against is.
+    // ELF objects inside a bound directory: not bound again, but what they link against is. These are optional
+    // plugins (Python extension modules, gconv modules, ...): the host may ship one whose own dependency is not
+    // installed (a python3 without tk). It cannot load on the host either, so leave it out instead of refusing
+    // to write the file list for the whole OS.
     void scan(const fs::path& root) {
         std::error_code ec;
         if (!fs::is_directory(root, ec)) return;
@@ -124,12 +139,12 @@ struct Collector {
             if (it->is_symlink(e2) || !it->is_regular_file(e2)) continue;
             const bool exec = (it->status(e2).permissions() & fs::perms::owner_exec) != fs::perms::none;
             if ((exec || it->path().filename().string().find(".so") != std::string::npos) && abi_matches(it->path(), native_abi()))
-                enqueue(it->path());
+                enqueue(it->path(), false);
         }
         if (ec) throw Error(cat("cannot scan ", root.string(), ": ", ec.message()));
     }
 
-    void resolve(const fs::path& obj, const ElfDeps& e) {
+    void resolve(const fs::path& obj, const ElfDeps& e, bool required) {
         Strings dirs;
         for (std::string s : e.search) {
             s = replace_all(replace_all(s, "${ORIGIN}", obj.parent_path().string()), "$ORIGIN", obj.parent_path().string());
@@ -146,19 +161,24 @@ struct Collector {
                 fs::path c = fs::path(d) / name;
                 if (fs::is_regular_file(c, ec) && abi_matches(c, want)) found = c;     // like ld.so: skip wrong-ABI candidates, keep looking
             }
-            if (!found)
-                throw Error(cat("cannot find ", name, " (needed by ", obj.string(), ") in the library search path; "
-                                "set `libs = full` in [fs] to mount the host library directories instead"));
-            add_found(*found);
+            if (!found) {
+                if (required)
+                    throw Error(cat("cannot find ", name, " (needed by ", obj.string(), ") in the library search path; "
+                                    "set `libs = full` in [fs] to mount the host library directories instead"));
+                log::warn(cat("lib '", lib, "': skipping the dependency ", name, " of ", obj.string(),
+                              ": it is not installed on this host, so that file cannot load here either"));
+                continue;
+            }
+            add_found(*found, required);
         }
-        if (!e.interp.empty()) add_found(e.interp);
+        if (!e.interp.empty()) add_found(e.interp, required);
     }
 
     void run() {
         while (!todo.empty()) {
-            fs::path f = todo.front();
+            auto [f, required] = todo.front();
             todo.pop_front();
-            if (auto e = read_elf_deps(f)) resolve(f, *e);
+            if (auto e = read_elf_deps(f)) resolve(f, *e, required);
         }
     }
 };
@@ -172,6 +192,7 @@ std::vector<std::pair<fs::path, fs::path>> resolve_lib(const LibDef& d, const Po
                             "which a minimal lib set does not provide; remove it from the lib and use `libs = full` in profiles that need it"));
 
     Collector c(pol);
+    c.lib = d.name;
     VarCtx vc;
     std::vector<fs::path> support;
     for (const std::string& pattern : d.paths)
@@ -189,13 +210,13 @@ std::vector<std::pair<fs::path, fs::path>> resolve_lib(const LibDef& d, const Po
     for (const std::string& cmd : d.commands) {
         auto host = which(cmd);
         if (!host) { log::warn(cat("lib '", d.name, "': command not found on this host, skipped: ", cmd)); continue; }
-        c.enqueue(canon(*host));
+        c.enqueue(canon(*host), true);
     }
     for (const std::string& pat : d.sonames)
         for (const std::string& dir : lib_dirs())
             for (const std::string& m : expand_glob(dir + "/" + pat, vc)) {
                 std::error_code ec;
-                if (fs::is_regular_file(m, ec) && abi_matches(m, native_abi())) c.add_found(m);
+                if (fs::is_regular_file(m, ec) && abi_matches(m, native_abi())) c.add_found(m, true);
             }
 
     c.run();

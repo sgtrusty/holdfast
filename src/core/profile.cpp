@@ -56,7 +56,7 @@ Profile parse_profile(const std::string& text, const std::string& o) {
             else if (k == "command") p.command = split_words(v);
             else if (k == "hostname") p.hostname = v;
             else if (k == "os") {
-                if (!valid_data_name(v)) bad(l, o, "expected an os name (data/os/NAME.os)");
+                if (!valid_data_name(v)) bad(l, o, "expected an os name (data/os/NAME.profile)");
                 p.os = v;
             }
             else if (k == "new_session") p.new_session = as_bool(l, o);
@@ -105,13 +105,15 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                 p.lib_use.insert(p.lib_use.end(), names.begin(), names.end());
             }
             else if (k == "bind") bad(l, o, "concrete paths no longer live in profiles: name the libs you need with `use = ...`; "
-                                            "the per-OS paths are generated into data/os/*.os by `holdfast libs`");
+                                            "the per-OS paths are generated into data/os/*.profile by `holdfast libs`");
             else bad(l, o, "unknown key");
         } else if (s == "home") {
             if (k == "user") p.fake_user = v;
             else if (k == "dirs") append_words(p.home_dirs, v);
             else if (k == "bind") p.home_binds.push_back(parse_mount(l, true, false));
+            else if (k == "bind_try") p.home_binds.push_back(parse_mount(l, true, true));
             else if (k == "ro_bind") p.home_binds.push_back(parse_mount(l, false, false));
+            else if (k == "ro_bind_try") p.home_binds.push_back(parse_mount(l, false, true));
             else bad(l, o, "unknown key");
         } else if (s == "env") {
             if (k == "set") {

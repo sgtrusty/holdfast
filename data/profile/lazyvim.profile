@@ -57,9 +57,6 @@ unset = DBUS_SESSION_BUS_ADDRESS
 [network]
 mode = none                   # override per run with --net=pasta (preferred over host)
 
-[display]
-mode = none
-
 [clipboard]
 # Inside the sandbox:  printf '%s' "$TEXT" > /tmp/clip_pipe   -> lands in the HOST clipboard.
 # One-way only; the sandbox can never read your clipboard.

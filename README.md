@@ -10,10 +10,17 @@ holdfast run lazyvim              # offline editor, current dir mounted at /shar
 holdfast run --net=pasta lazyvim  # same, online ("sync" mode) through a private pasta netns
 holdfast run librewolf-ivpn       # amnesic browser, nested X, all traffic via a WireGuard netns
 holdfast run lazygit-dev          # first run sets up its private Alpine userland (in sandboxes), then runs in it
+holdfast run lazygit              # host lazygit: only the current repo is mounted, .git stays writable
 holdfast run --debug lazyvim      # a shell (bash, else sh) inside that exact sandbox, to test or configure
 holdfast print lazyvim            # show the exact bwrap command line, change nothing
 holdfast doctor                   # what this host can do, and where holdfast keeps its files
 ```
+
+Coding agents run in a private Alpine userland with their own persistent `$HOME`, and see only the current
+repository (`.git` read-only): `holdfast run goose`, `claude`, `opencode`, `crush`, `forgecode`, `kilocode`,
+`qwencode`, `antigravity`. They are online by default (`--net=pasta`); pass `--net=none` to cut them off, and
+`pass = <KEY>` in the profile's `[env]` to give one provider key. The first run installs the agent into the
+profile's `$HOME`, so it survives across runs without touching your real config.
 
 ## Build
 
