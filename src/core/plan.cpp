@@ -361,7 +361,11 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
     b.chdir(wd);
     Strings cmd = c.command_override.empty() ? p.command : c.command_override;
     if (cmd.empty()) throw ProfileError("no command: set [profile] command or pass one after --");
-    for (auto& w : cmd) w = expand(w, vc);
+    // Command words are profile data, so $VAR/~/ is expanded here. A dep's `run` lines are a shell script (invariant 1):
+    // its `$` belongs to that shell, and expand() would either reject `$ver` or substitute the HOST $HOME for the
+    // sandbox's. install_dep() therefore turns this off for the whole script.
+    if (c.expand_command)
+        for (auto& w : cmd) w = expand(w, vc);
     if (c.display && !c.display->background.empty()) {   // X11: the window manager; nothing for Wayland
         Strings wrapped = {"/bin/sh", "-c", c.display->background + " & exec \"$@\"", "holdfast"};
         wrapped.insert(wrapped.end(), cmd.begin(), cmd.end());

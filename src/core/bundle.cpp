@@ -175,6 +175,7 @@ void install_dep(const Profile& p, const DepRecipe& d) {
     RunOptions ro;
     ro.no_cwd = true;
     ro.yes = true;
+    ro.expand_command = false;                                     // the recipe is shell: $ver/$HOME belong to the shell, not expand()
     ro.userland_ready = true;                                      // the userland and its packages are already in place
     ro.command = {"/bin/sh", "-c", script};
     log::info(cat("dep '", d.name, "': an ordinary run of '", p.name, "' with network=", d.net == NetMode::Pasta ? "pasta" : "none",

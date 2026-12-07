@@ -114,6 +114,11 @@ mode = pasta                        # none (the default) | pasta
 run = go install github.com/jesseduffield/lazygit@sh-integration      # one shell line per `run`, in order
 ```
 
+The `run` lines are a **shell script** (the userland's `/bin/sh -c`), so `$HOME`, `$ver`, `${x#v}`, `$(uname -m)` belong to
+that shell and are **not** expanded by holdfast. In particular `$HOME` is the profile's fake home, not your host home.
+The `$VAR` expansion in `docs/PROFILE_REFERENCE.md` applies to profile values (`[fs]`, `[home]`, `[env]`, `command`, ...),
+not to a dep's install lines.
+
 A profile opts in with `[deps] use = lazygit delta ...`. A dep is **an ordinary run of that profile**, produced by the same
 code that runs it day to day, so nothing about the sandbox is special-cased for installs:
 

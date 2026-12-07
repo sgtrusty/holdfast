@@ -141,6 +141,7 @@ int run_profile(Profile p, RunOptions o) {
     PlanCtx c;
     c.user = pr.user; c.paths = pr.paths; c.policy = pr.policy.get(); c.session = sd.path;
     c.cwd = cwd; c.mount_cwd = mount_cwd; c.command_override = o.command;
+    c.expand_command = o.expand_command;
     c.userns_disable_supported = pr.ver.at_least(0, 8, 0);
     c.network = p.net != NetMode::None;
     c.pasta = p.net == NetMode::Pasta;

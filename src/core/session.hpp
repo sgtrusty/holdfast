@@ -12,6 +12,7 @@ struct RunOptions {
     bool refresh = false;               // bundle profiles: redo a changed userland / the dep recipes first
     bool userland_ready = false;        // the caller (bundle_ensure running a dep) already prepared the userland: do not recurse
     bool debug = false;                 // --debug: an interactive shell in this exact sandbox instead of the profile's command
+    bool expand_command = true;         // expand $VAR/~/ in the command words; false when command is profile-author shell
     std::optional<fs::path> cwd;
     std::optional<NetMode> net;
     std::optional<std::string> wg_conf;

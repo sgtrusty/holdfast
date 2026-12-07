@@ -805,6 +805,13 @@ int main() {
             if (fs::exists(trust)) CHECK(has_seq(a, {"--ro-bind-try", trust, trust}));
         CHECK(has_seq(a, {"--setenv", "HOME", "/home/box"}));
         CHECK((pl.b.cmd() == Strings{"sh"}));
+        // command words are profile data and get $VAR/~/ expansion; a dep's `run` lines are shell, so theirs is literal
+        c.command_override = {"/bin/sh", "-c", "ver=x; echo $ver"};
+        THROWS(ProfileError, build_plan(p, c));                    // default: an unknown $var is an error (fail closed)
+        c.expand_command = false;
+        CHECK((build_plan(p, c).b.cmd() == Strings{"/bin/sh", "-c", "ver=x; echo $ver"}));
+        c.command_override.clear();
+        c.expand_command = true;
         for (size_t i = 0; i + 2 < a.size(); ++i)                   // host /etc/passwd must never be bound
             if (a[i] == "--ro-bind" || a[i] == "--bind") CHECK(a[i + 1] != "/etc/passwd");
         // network on => share-net + resolv.conf; ivpn goes through the same path
