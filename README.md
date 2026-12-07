@@ -33,9 +33,11 @@ holdfast doctor       # which optional features this host supports
 
 Install steps, requirements, optional tools and the Ubuntu AppArmor note: `docs/BUILD.md`.
 
-## How it works, in five lines
+## How it works
 
 - A **profile** (`.profile`, INI) declares one sandbox; unknown keys are errors.
+- **Instances**: `holdfast run claude` is the `default` one; `holdfast run claude@work` gets its own `$HOME` and network
+  namespace from the same profile, and the first run copies the default state so the tool is installed once.
 - **Host mode** binds only the listed binaries and library files; **bundle mode** uses a private, hash-pinned Alpine userland.
 - Reusable pieces live in `data/`: `profile/`, `lib/` (what a tool needs) and `os/` (an OS setup).
 - **Network** is `none` by default; `pasta` gives a private namespace with internet; `ivpn` forces a WireGuard tunnel.

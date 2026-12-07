@@ -138,7 +138,16 @@ bool valid_ns_name(const std::string& n) {
     static const std::regex ok("^hf-[a-z0-9_-]{1,40}$");
     return std::regex_match(n, ok);
 }
-std::string derive_ns_name(const std::string& profile) { return "hf-" + profile; }
+std::string derive_ns_name(const std::string& profile, const std::string& instance) {
+    std::string n = cat("hf-", profile, instance.empty() || instance == "default" ? "" : "-" + instance);
+    if (n.size() <= 40) return n;
+    // Two instances of one long-named app must still get distinct, valid names (valid_ns_name caps the part after "hf-").
+    uint32_t h = 2166136261u;
+    for (unsigned char c : n) { h ^= c; h *= 16777619u; }
+    char suffix[9] = {0};
+    std::snprintf(suffix, sizeof suffix, "%08x", h);
+    return n.substr(0, 31) + "-" + suffix;
+}
 
 int derive_octet(const std::string& n) {
     uint32_t h = 2166136261u;

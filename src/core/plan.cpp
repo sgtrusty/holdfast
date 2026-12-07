@@ -274,9 +274,13 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
     for (const auto& t : p.tmpfs) b.tmpfs(expand(t, vc));
 
     // -- persistent fake $HOME --------------------------------------------------
-    make_private_dir(c.paths.home);
-    for (auto s : kXdgSub) make_private_dir(c.paths.home / s);
-    for (auto& d : p.home_dirs) make_private_dir(c.paths.home / d);
+    // print/check build the same plan but must not create state (an empty directory would also defeat the
+    // "seed a new instance from default" check, which looks for an existing home).
+    if (!c.dry) {
+        make_private_dir(c.paths.home);
+        for (auto s : kXdgSub) make_private_dir(c.paths.home / s);
+        for (auto& d : p.home_dirs) make_private_dir(c.paths.home / d);
+    }
     b.bind(c.paths.home, fhome);
 
     for (const auto& m : p.home_binds) {

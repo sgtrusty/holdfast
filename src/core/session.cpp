@@ -1,9 +1,16 @@
 #include "core/session.hpp"
 
-#include <set>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cerrno>
+#include <cctype>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <regex>
 
 #include "core/bundle.hpp"
@@ -45,10 +52,82 @@ struct Prepared {
     BwrapVersion ver;
 };
 
+// One instance's home can only be written by one sandbox at a time (config/sqlite state does not survive two
+// concurrent writers), and it can only be *seeded from* while nothing else is writing it.
+class InstanceLock {
+public:
+    InstanceLock(const fs::path& state, const std::string& label) {
+        make_private_dir(state);
+        const fs::path f = state / "lock";
+        fd_ = ::open(f.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (fd_ < 0) throw Error(cat("cannot create ", f.string(), ": ", std::strerror(errno)));
+        if (::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
+            char buf[32] = {0};
+            const ssize_t n = ::read(fd_, buf, sizeof buf - 1);
+            ::close(fd_);
+            fd_ = -1;
+            // The pid is a hint only (a seeding run does not write one): print it when that process still exists.
+            const std::string pid = n > 0 ? trim(std::string(buf, static_cast<size_t>(n))) : "";
+            const bool alive = !pid.empty() && std::all_of(pid.begin(), pid.end(), [](unsigned char c) { return std::isdigit(c) != 0; })
+                               && ::kill(std::atoi(pid.c_str()), 0) == 0;
+            throw Error(cat("instance '", label, "' is already in use", alive ? cat(" (pid ", pid, ")") : "",
+                            "; one sandbox at a time per home. Wait for it to exit, or run another instance (",
+                            label.substr(0, label.find('@')), "@NAME)."));
+        }
+        if (::ftruncate(fd_, 0) == 0) {
+            const std::string me = std::to_string(::getpid()) + "\n";
+            if (::write(fd_, me.data(), me.size()) < 0) log::warn("cannot record the pid in the instance lock file");
+        }
+    }
+    ~InstanceLock() {
+        if (fd_ < 0) return;
+        ::flock(fd_, LOCK_UN);
+        ::close(fd_);
+    }
+    InstanceLock(const InstanceLock&) = delete;
+    InstanceLock& operator=(const InstanceLock&) = delete;
+
+private:
+    int fd_ = -1;
+};
+
+// A new instance starts as a copy of the profile's "default" state, so the dep install (the expensive part) is reused
+// and only the state is forked. No reflink API here: a plain recursive copy, symlinks not followed.
+void seed_instance(const Paths& paths, const std::string& name, const std::string& instance) {
+    if (instance == "default") return;
+    std::error_code ec;
+    if (fs::exists(paths.home, ec)) return;
+    const fs::path base = paths.data / "profiles" / name;      // the profile's own default instance
+    if (!fs::is_directory(base / "home", ec)) return;          // nothing installed yet: start empty
+    make_private_dir(paths.state);
+    // Seeding reads another instance's live home. Take a shared lock on it for the duration: the writer takes LOCK_EX,
+    // so a copy from a running default (mid-write sqlite/config files) is refused instead of silently corrupted.
+    struct Shared {
+        int fd = -1;
+        ~Shared() { if (fd >= 0) { ::flock(fd, LOCK_UN); ::close(fd); } }
+    } shared;
+    shared.fd = ::open((base / "lock").c_str(), O_RDONLY | O_CLOEXEC);
+    if (shared.fd >= 0 && ::flock(shared.fd, LOCK_SH | LOCK_NB) != 0) {
+        ::close(shared.fd);
+        shared.fd = -1;
+        throw Error(cat("cannot seed instance '", name, "@", instance, "': ", base.string(),
+                        " is being written by a running sandbox. Wait for it to exit and run this instance again."));
+    }
+    for (const char* sub : {"home", "deps"}) {
+        if (!fs::is_directory(base / sub, ec) || fs::exists(paths.state / sub, ec)) continue;
+        fs::copy(base / sub, paths.state / sub, fs::copy_options::recursive | fs::copy_options::copy_symlinks, ec);
+        if (ec)
+            throw Error(cat("cannot seed instance '", name, "@", instance, "' from ", (base / sub).string(), ": ", ec.message(),
+                            "\n  Check that directory's permissions, or delete ", paths.state.string(), " and run again."));
+    }
+    log::info(cat("instance '", name, "@", instance, "' seeded from ", base.string(),
+                  " (the tool and the dep stamps are copied; this instance now has its own private state)"));
+}
+
 Prepared prepare(const Profile& p) {
     Prepared r;
     r.user = resolve_user();
-    r.paths = make_paths(r.user, p.name, p.bundle_id);
+    r.paths = make_paths(r.user, p.name, p.bundle_id, p.instance);
     r.policy = std::make_unique<Policy>(r.user, expanded_denies(p));
     r.bwrap = find_bwrap();
     r.ver = bwrap_version(r.bwrap);
@@ -57,7 +136,7 @@ Prepared prepare(const Profile& p) {
 
 NetnsConfig netns_cfg(const Profile& p, const Prepared& pr, const fs::path& session, const VarCtx& vc) {
     NetnsConfig c;
-    c.ns_name = p.ns_name.empty() ? derive_ns_name(p.name) : p.ns_name;
+    c.ns_name = p.ns_name.empty() ? derive_ns_name(p.name, p.instance) : p.ns_name;
     const std::string conf = expand(p.wg_conf, vc);
     std::error_code ec;
     if (!fs::is_regular_file(conf, ec))
@@ -72,6 +151,15 @@ NetnsConfig netns_cfg(const Profile& p, const Prepared& pr, const fs::path& sess
 }
 
 }  // namespace
+
+void apply_instance(Profile& p, const RunOptions& o) {
+    if (!o.instance) return;
+    // The name becomes a directory below <data>/profiles/<p.name>/instances/ and part of the netns name.
+    static const std::regex inst_ok("^[a-z0-9][a-z0-9_-]{0,31}$");
+    if (!std::regex_match(*o.instance, inst_ok))
+        throw Error(cat("invalid instance '", *o.instance, "': use [a-z0-9][a-z0-9_-]{0,31}, e.g. work or personal"));
+    p.instance = *o.instance;
+}
 
 void validate_profile(const Profile& p, bool has_cmd) {
     static const std::regex user_ok("^[a-z_][a-z0-9_-]{0,31}$"), host_ok("^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$");
@@ -108,17 +196,28 @@ Strings debug_shell(const Profile& p) {
 }
 
 int run_profile(Profile p, RunOptions o) {
+    apply_instance(p, o);
     if (o.net) p.net = *o.net;
     if (o.wg_conf) p.wg_conf = *o.wg_conf;
     if (o.debug) {
         if (!o.command.empty()) throw Error("--debug replaces the command with a shell; drop the words after `--`");
         o.command = debug_shell(p);
-        p.env_set.emplace_back("PS1", cat("(holdfast:", p.name, ") \\w\\$ "));   // so you can tell which sandbox you are in
-        log::info(cat("debug: running ", o.command[0] == "/bin/sh" ? "bash (or sh)" : o.command[0], " in the sandbox of '", p.name,
-                      "' instead of its command; everything else is exactly what the profile gets"));
+        p.env_set.emplace_back("PS1", cat("(holdfast:", state_label(p), ") \\w\\$ "));   // so you can tell which sandbox you are in
+        log::info(cat("debug: running ", o.command[0] == "/bin/sh" ? "bash (or sh)" : o.command[0], " in the sandbox of '",
+                      state_label(p), "' instead of its command; everything else is exactly what the profile gets"));
     }
     validate_profile(p, !o.command.empty());
     Prepared pr = prepare(p);
+
+    // One writer per home, and a new instance is forked from the profile's "default" state so the install is reused.
+    // `print`/dry-run must not create anything, so neither happens there. A dep install is a *nested* run of the same
+    // profile (install_dep sets userland_ready): the outer run already holds the lock, and flock is per open file
+    // description, so a second InstanceLock in the same process would refuse itself.
+    std::unique_ptr<InstanceLock> lock;
+    if (!o.dry && !o.userland_ready) {
+        lock = std::make_unique<InstanceLock>(pr.paths.state, state_label(p));
+        seed_instance(pr.paths, p.name, p.instance);
+    }
 
     if (p.root == RootMode::Bundle && !o.userland_ready)
         bundle_ensure(p, pr.user, pr.paths, o.refresh, o.dry);   // first run builds it, in sandboxes
@@ -135,13 +234,14 @@ int run_profile(Profile p, RunOptions o) {
     }
 
     SessionDir sd;
-    sd.path = make_session_dir(pr.user, pr.paths, p.name);
+    sd.path = make_session_dir(pr.user, pr.paths, state_label(p));
     VarCtx vc; vc.user = &pr.user; vc.paths = &pr.paths; vc.cwd = cwd;
 
     PlanCtx c;
     c.user = pr.user; c.paths = pr.paths; c.policy = pr.policy.get(); c.session = sd.path;
     c.cwd = cwd; c.mount_cwd = mount_cwd; c.command_override = o.command;
     c.expand_command = o.expand_command;
+    c.dry = o.dry;
     c.userns_disable_supported = pr.ver.at_least(0, 8, 0);
     c.network = p.net != NetMode::None;
     c.pasta = p.net == NetMode::Pasta;
@@ -178,7 +278,7 @@ int run_profile(Profile p, RunOptions o) {
     Strings launch = launcher_argv(pr.bwrap, sd.path, plan.b, plan.seccomp);
     if (c.pasta) launch = pasta_argv(pasta, launch);
     Strings full = ns ? ns->wrap(launch, c.pty_proxy) : as_user(pr.user, launch);
-    log::info(cat("starting '", p.name, "' (", p.root == RootMode::Host ? "host-whitelist" : "bundle", " userland, net=",
+    log::info(cat("starting '", state_label(p), "' (", p.root == RootMode::Host ? "host-whitelist" : "bundle", " userland, net=",
                   p.net == NetMode::None ? "none" : p.net == NetMode::Host ? "host" : p.net == NetMode::Pasta ? "pasta" : "ivpn", ")"));
     int rc = run_sandbox(full, p.terminal == TermMode::Filter, ns && c.pty_proxy);
     if (rc != 0) log::info(cat("sandbox exited with code ", rc));
@@ -186,10 +286,11 @@ int run_profile(Profile p, RunOptions o) {
 }
 
 int net_test(Profile p, const RunOptions& o) {
+    apply_instance(p, o);
     p.net = NetMode::Ivpn;
     if (o.wg_conf) p.wg_conf = *o.wg_conf;
     Prepared pr = prepare(p);
-    SessionDir sd; sd.path = make_session_dir(pr.user, pr.paths, p.name);
+    SessionDir sd; sd.path = make_session_dir(pr.user, pr.paths, state_label(p));
     VarCtx vc; vc.user = &pr.user; vc.paths = &pr.paths;
     NetNs ns(pr.user, netns_cfg(p, pr, sd.path, vc));
     ns.up();

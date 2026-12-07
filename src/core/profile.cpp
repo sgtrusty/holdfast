@@ -4,6 +4,7 @@
 
 #include "core/datadefs.hpp"
 #include "core/ini.hpp"
+#include "util/log.hpp"
 #include "util/sys.hpp"
 
 namespace hf {
@@ -46,8 +47,12 @@ Profile parse_profile(const std::string& text, const std::string& o) {
     for (const Line& l : parse_ini(text, o)) {
         const std::string &s = l.section, &k = l.key, &v = l.value;
         if (s == "profile") {
-            if (k == "name") p.name = v;
+            if (k == "name") { p.name = v; p.name_set = true; }
             else if (k == "description") p.description = v;
+            else if (k == "instance" || k == "harness")
+                // An instance is a *run* choice, not a property of the profile: one file serves `claude` and `claude@work`.
+                bad(l, o, "instances are chosen per run: holdfast run PROFILE@NAME (or --instance=NAME); "
+                          "a profile file describes the app once");
             else if (k == "mode") {
                 if (lower(v) == "host") p.root = RootMode::Host;
                 else if (lower(v) == "bundle") p.root = RootMode::Bundle;
@@ -193,12 +198,22 @@ Profile parse_profile(const std::string& text, const std::string& o) {
 }
 
 Profile load_profile_file(const fs::path& path) {
-    Profile p = parse_profile(read_file(path), path.string());
-    if (p.name.empty()) p.name = path.stem().string();
+    const std::string text = read_file(path);
     static const std::regex ok("^[a-z0-9][a-z0-9_-]{0,31}$");
+    Profile p = parse_profile(text, path.string());
+    if (p.name.empty()) p.name = path.stem().string();
     if (!std::regex_match(p.name, ok))
         throw ProfileError(path.string() + ": profile name must match [a-z0-9][a-z0-9_-]{0,31}");
+    // A copied profile that keeps `name = ` pointed at another profile shares that profile's home, netns and dep stamps.
+    if (p.name_set && p.name != path.stem().string())
+        log::warn(cat(path.string(), ": name = '", p.name, "' differs from the file name; its state lives under profile '", p.name,
+                      "' (two profiles with one name share the same home and dep stamps). Rename the copy and its `name` if you "
+                      "wanted separate state, or run one of them as PROFILE@INSTANCE."));
     return p;
+}
+
+std::string state_label(const Profile& p) {
+    return p.instance == "default" ? p.name : cat(p.name, "@", p.instance);
 }
 
 fs::path find_profile(const std::string& n, const std::string& home) {

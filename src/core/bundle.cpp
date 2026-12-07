@@ -29,7 +29,7 @@ void bundle_verify(const Profile& p, const Paths& paths) {
     try { have = trim(read_file(paths.bundle / "spec.stamp")); } catch (...) {}
     try { tar = trim(read_file(paths.bundle / "tarball.sha256")); } catch (...) {}
     const std::string id = paths.bundle.filename().string();
-    const std::string fix = cat("re-run with --refresh to rebuild it (holdfast run --refresh ", p.name, "); changes made inside it are discarded");
+    const std::string fix = cat("re-run with --refresh to rebuild it (holdfast run --refresh ", state_label(p), "); changes made inside it are discarded");
     if (have.empty())
         throw Error(cat("the userland '", id, "' has no spec.stamp (not built by this holdfast?); ", fix));
     if (have != bundle_spec(p))
@@ -204,7 +204,7 @@ void bundle_ensure(const Profile& p, const User& u, const Paths& paths, bool ref
     const bool installed = bundle_installed(paths);
     if (dry) {                                                     // print / check never download or install anything
         if (!installed)
-            throw Error(cat("the Alpine userland for '", p.name, "' is not set up yet; run the profile once (holdfast run ", p.name, ") and it is created"));
+            throw Error(cat("the Alpine userland for '", state_label(p), "' is not set up yet; run the profile once (holdfast run ", state_label(p), ") and it is created"));
         bundle_verify(p, paths);
         return;
     }
@@ -221,8 +221,8 @@ void bundle_ensure(const Profile& p, const User& u, const Paths& paths, bool ref
         const std::string have = read_stamp(dep_stamp_path(paths, d));
         if (refresh || have.empty()) { due.push_back(&d); continue; }
         if (have != dep_stamp(p, d))
-            throw Error(cat("dep '", d.name, "' changed since it was installed into '", p.name, "'; reinstall with: holdfast run --refresh ",
-                            p.name, " (its commands run again)"));
+            throw Error(cat("dep '", d.name, "' changed since it was installed into '", state_label(p), "'; reinstall with: holdfast run --refresh ",
+                            state_label(p), " (its commands run again)"));
     }
     if (!rebuild && !packages_due && due.empty()) return;          // the common case: nothing to do
 

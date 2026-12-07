@@ -14,6 +14,11 @@ NetMode parse_net(const std::string& m) {
     throw Error("--net expects none|pasta|host|ivpn");
 }
 
+// Only these commands take a PROFILE; `holdfast libs OS` and `net-cleanup NAME` arguments are never split on '@'.
+bool takes_profile(const std::string& cmd) {
+    return cmd == "run" || cmd == "print" || cmd == "check" || cmd == "net-test";
+}
+
 }  // namespace
 
 void print_usage(FILE* f) {
@@ -27,7 +32,7 @@ void print_usage(FILE* f) {
     std::fprintf(f, "  holdfast %s<command>%s [options] [PROFILE] [-- CMD...]\n", a.c, a.r);
 
     head("RUN");
-    row("run PROFILE [-- CMD...]", "run a sandbox (CMD overrides the profile)");
+    row("run PROFILE[@INSTANCE] [-- CMD...]", "run a sandbox (CMD overrides the profile)");
     row("run --refresh PROFILE", "bundle profiles: rebuild the Alpine userland first");
     row("print PROFILE", "show the exact bwrap argv, change nothing");
     row("check PROFILE", "validate a profile");
@@ -47,6 +52,7 @@ void print_usage(FILE* f) {
     head("OPTIONS");
     row("-y, --yes", "don't ask before mounting the working tree");
     row("--cwd=DIR, --no-cwd", "mount DIR / mount no working tree");
+    row("--instance=NAME", "use this profile's NAME state dir, e.g. claude@work");
     row("--net=none|pasta|host|ivpn", "override the profile's network mode");
     row("--wg=FILE", "WireGuard config (ivpn)");
     row("--debug", "run: open bash (or sh) in the sandbox, not the command");
@@ -57,6 +63,8 @@ void print_usage(FILE* f) {
 
     std::fprintf(f, "\n%sPROFILE%s is a name or a path to a .profile file. Names are looked up in your own profile dirs, then in the\n"
                     "data that ships with holdfast (next to the binary, e.g. /opt/holdfast/data/profile); `list -v` shows where.\n"
+                    "PROFILE@INSTANCE (or --instance=NAME) picks one named state dir of a profile: `claude` and `claude@work`\n"
+                    "share the profile and the installed tool, never credentials or history. `claude` alone is instance 'default'.\n"
                     "Docs: README.md and docs/. Colour is off when not a terminal, NO_COLOR is set, or TERM=dumb.\n", a.b, a.r);
 }
 
@@ -85,7 +93,20 @@ Cli parse_args(const std::string& cmd, const Strings& rest) {
         else if (a.rfind("--net=", 0) == 0) c.run.net = parse_net(a.substr(6));
         else if (a.rfind("--wg=", 0) == 0) c.run.wg_conf = a.substr(5);
         else if (a.rfind("--cwd=", 0) == 0) c.run.cwd = a.substr(6);
+        else if (a.rfind("--instance=", 0) == 0) {
+            if (c.run.instance) throw Error("give the instance once: PROFILE@INSTANCE or --instance=NAME");
+            c.run.instance = a.substr(11);
+            if (c.run.instance->empty()) throw Error("--instance expects a name, e.g. --instance=work");
+        }
         else if (!a.empty() && a[0] == '-') throw Error("unknown option: " + a + " (see holdfast help)");
+        else if (takes_profile(cmd) && c.pos.empty() && a.find('/') == std::string::npos && a.find('@') != std::string::npos) {
+            // `claude@work`: the same profile with a different instance (state dir). A path may contain '@', a name may not.
+            const auto at = a.rfind('@');
+            if (at == 0 || at + 1 >= a.size()) throw Error("expected PROFILE@INSTANCE, e.g. claude@work");
+            if (c.run.instance) throw Error("give the instance once: PROFILE@INSTANCE or --instance=NAME");
+            c.run.instance = a.substr(at + 1);
+            c.pos.push_back(a.substr(0, at));
+        }
         else c.pos.push_back(a);
     }
     for (; i < rest.size(); ++i) c.run.command.push_back(rest[i]);

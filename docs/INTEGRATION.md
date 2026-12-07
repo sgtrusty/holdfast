@@ -23,6 +23,10 @@ holdfast run [options] PROFILE [-- COMMAND [ARGS...]]
   that says what to run or change. Fix the profile; do not look for a way around the check.
 - Useful options: `-y` (do not ask before mounting the working tree), `--cwd=DIR` (mount DIR, implies yes),
   `--no-cwd`, `--net=none|pasta|host|ivpn`, `-n` (same as `print`), `-v`.
+- Instances: `PROFILE@NAME` (or `--instance=NAME`) selects one named state dir of the same profile, e.g.
+  `holdfast run claude@work`. Without it the profile runs as instance `default`. Each instance has its own `$HOME`, lock
+  and network namespace; the userland and the installed tool stay shared. `PROFILE` is still a name or a path, and a path
+  containing `@` is never split.
 - Dry runs: `holdfast print PROFILE` shows the exact `bwrap` argv and changes nothing; `holdfast check PROFILE` validates.
 - Debugging a profile: `holdfast run --debug PROFILE` opens `bash` (else `sh`) in that exact sandbox instead of its command:
   same mounts, network, seccomp and terminal filter, nothing added. A host profile needs `bash` or `sh` in `[bin] allow`.

@@ -139,7 +139,8 @@ What happens, per dep:
 - Install into `$HOME` (`go install` already does; `cargo install --root "$HOME/go"`). The userland is read-only for a dep,
   so anything written elsewhere simply fails instead of silently landing in the shared rootfs.
 - `needs` is checked first, inside the userland, so a missing `go` is one clear sentence instead of a half-run build.
-- Each dep has its own stamp (`<data>/profiles/<name>/deps/<dep>.stamp`, a hash of the recipe, including its os and network, plus the home path). A dep you
+- Each dep has its own stamp (`<data>/profiles/<name>/deps/<dep>.stamp`, or
+  `<data>/profiles/<name>/instances/<instance>/deps/<dep>.stamp`; a hash of the recipe, including its os and network, plus the home path). A dep you
   add later installs on the next run; an edited recipe is refused until `holdfast run --refresh PROFILE`, which runs the
   recipes again. Delete a stamp, or the folder, to force one.
 - Recipes are trusted shell like any profile's `wm` line: read one before you use it. Deps are only for bundle mode.

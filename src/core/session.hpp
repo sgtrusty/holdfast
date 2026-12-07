@@ -16,11 +16,16 @@ struct RunOptions {
     std::optional<fs::path> cwd;
     std::optional<NetMode> net;
     std::optional<std::string> wg_conf;
+    std::optional<std::string> instance;   // --instance=NAME / PROFILE@NAME: a named state dir ("default" when unset)
     Strings command;                    // overrides [profile] command
 };
 
 // Profile sanity checks that don't need root or a display. Throws ProfileError.
 void validate_profile(const Profile& p, bool has_command_override);
+
+// Apply --instance / PROFILE@INSTANCE (RunOptions::instance) to a loaded profile; throws on a name that cannot be a
+// directory. run/print/net-test call it themselves; check calls it before validating.
+void apply_instance(Profile& p, const RunOptions& o);
 
 // The command `--debug` runs: bash if the profile can run it, else sh. It never adds a binary to the sandbox, because a
 // debug shell that quietly changed what the profile gets would defeat the point. Host mode needs `bash` or `sh` in

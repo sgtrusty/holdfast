@@ -115,7 +115,8 @@ but binaries are still checked against the deny set.
 ## 8. Bundle subsystem
 
 Layout: `<data>/cache/alpine/<arch>/alpine-minirootfs-X.Y.Z-<arch>.tar.gz`,
-`<data>/bundles/<os>/{rootfs,spec.stamp,tarball.sha256}`, `<data>/profiles/<name>/{home,provision.stamp}`; `<data>` =
+`<data>/bundles/<os>/{rootfs,spec.stamp,tarball.sha256}`, `<data>/profiles/<name>/{home,deps/}`, and for a named instance
+`<data>/profiles/<name>/instances/<instance>/{home,deps/}`; `<data>` =
 `$HOLDFAST_HOME` or `~/.local/share/holdfast`. Arch ∈ {x86_64, aarch64}. `<os>` is the `data/os` file the profile names.
 
 `bundle_ensure` (called by `run`; `print`/`check` only verify): nothing installed → set it up; installed and

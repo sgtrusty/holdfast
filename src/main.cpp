@@ -31,7 +31,8 @@ static int cmd_list(const Strings& a, bool verbose) {
     std::string home;
     try { home = resolve_user().home.string(); } catch (...) {}
     const Strings roots = data_roots(home);
-    if (a.size() > 1 || (!a.empty() && a[0] != "libs" && a[0] != "os" && a[0] != "deps" && a[0] != "displays")) throw Error("usage: holdfast list [libs|os|deps|displays] [-v]");
+    if (a.size() > 1 || (!a.empty() && a[0] != "libs" && a[0] != "os" && a[0] != "deps" && a[0] != "displays"))
+        throw Error("usage: holdfast list [libs|os|deps|displays] [-v]");
     // Piped output stays plain, headerless and one entry per line; on a terminal there is a header and colour.
     const Style st = style_for(stdout);
     bool header_done = false;
@@ -47,7 +48,8 @@ static int cmd_list(const Strings& a, bool verbose) {
     };
     if (!a.empty()) {
         const std::string which = a[0];
-        for (const auto& n : list_data(roots, which == "libs" ? "lib" : which == "deps" ? "dep" : which == "displays" ? "display" : "os")) {
+        const std::string kind = which == "libs" ? "lib" : which == "deps" ? "dep" : which == "displays" ? "display" : "os";
+        for (const auto& n : list_data(roots, kind)) {
             try {
                 if (which == "libs") { LibDef d = load_lib(n, roots); line(n, "lib", d.description, d.file); }
                 else if (which == "deps") { DepRecipe d = load_dep(n, roots); line(n, "dep", d.description, find_data(roots, "dep", n).value_or("")); }
@@ -73,7 +75,7 @@ static int cmd_list(const Strings& a, bool verbose) {
             if (!seen.insert(f.stem().string()).second) continue;          // shadowed by an earlier directory
             try {
                 Profile p = load_profile_file(f);
-                line(p.name, p.root == RootMode::Host ? "host" : "bundle", p.description, f);
+                line(state_label(p), p.root == RootMode::Host ? "host" : "bundle", p.description, f);
             } catch (const Error& ex) { line(f.stem().string(), "INVALID", ex.what(), f); }
         }
     }
@@ -115,15 +117,16 @@ int main(int argc, char** argv) {
         if (cmd == "run") return run_profile(p, o);
         if (cmd == "print") { o.dry = true; return run_profile(p, o); }
         if (cmd == "check") {
+            apply_instance(p, o);
             validate_profile(p, true);
             o.dry = true; o.yes = true; o.command = o.command.empty() ? Strings{} : o.command;
             if (p.command.empty()) o.command = {"true"};
-            if (p.root == RootMode::Bundle && !fs::exists(make_paths(resolve_user(), p.name, p.bundle_id).rootfs))
+            if (p.root == RootMode::Bundle && !fs::exists(make_paths(resolve_user(), p.name, p.bundle_id, p.instance).rootfs))
                 std::fprintf(stderr, "note: the Alpine userland is not set up yet; it is created the first time you run this profile\n");
             else
                 run_profile(p, o);
             const Style st = style_for(stderr);
-            std::fprintf(stderr, "profile '%s' %sOK%s\n", p.name.c_str(), st.g, st.r);
+            std::fprintf(stderr, "profile '%s' %sOK%s\n", state_label(p).c_str(), st.g, st.r);
             return 0;
         }
         if (cmd == "net-test") return net_test(p, o);

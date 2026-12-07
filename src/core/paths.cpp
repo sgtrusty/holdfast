@@ -4,18 +4,36 @@
 #include <unistd.h>
 
 #include <cstdlib>
+#include <regex>
 
 namespace hf {
 
-Paths make_paths(const User& u, const std::string& name, const std::string& bundle_id) {
+namespace {
+
+// Everything that becomes a directory name is checked here as well as in the parser: `..` or a slash must never
+// reach a path that holdfast later removes recursively.
+bool safe_component(const std::string& v) {
+    static const std::regex ok("^[a-z0-9][a-z0-9._-]{0,63}$");
+    return std::regex_match(v, ok);
+}
+
+}  // namespace
+
+Paths make_paths(const User& u, const std::string& name, const std::string& bundle_id, const std::string& instance) {
     const std::string id = bundle_id.empty() ? name : bundle_id;
     if (id.empty() || id.find('/') != std::string::npos || id == "." || id == "..")
         throw Error("invalid bundle id: " + id);
+    if (!safe_component(name)) throw Error("invalid profile name for a state directory: '" + name + "'");
+    const std::string inst = instance.empty() ? "default" : instance;
+    if (inst != "default" && !safe_component(inst))
+        throw Error("invalid instance name: '" + inst + "' (it names a directory and a network namespace)");
     Paths p;
     if (const char* e = std::getenv("HOLDFAST_HOME"); e && *e) p.data = e;
     else p.data = u.home / ".local/share/holdfast";
     p.cache = p.data / "cache";
-    p.state = p.data / "profiles" / name;
+    // "default" is the profile's own state dir, exactly where it lived before instances existed: no migration, and a
+    // named instance can only ever be seeded from something that already exists.
+    p.state = inst == "default" ? p.data / "profiles" / name : p.data / "profiles" / name / "instances" / inst;
     p.bundle = p.data / "bundles" / id;
     p.rootfs = p.bundle / "rootfs";
     p.home = p.state / "home";

@@ -14,13 +14,17 @@ namespace hf {
 //   <data>/bundles/<id>/tarball.sha256  sha256 of the verified minirootfs tarball
 //   <data>/profiles/<name>/home         persistent fake $HOME (never shared)
 //   <data>/profiles/<name>/deps/<dep>.stamp   one per installed data/dep recipe
+//   <data>/profiles/<name>/instances/<instance>/home      a named instance's own $HOME (seeded from the one above)
+//   <data>/profiles/<name>/instances/<instance>/deps/...  and its dep stamps (a new instance copies them once)
 // Ephemeral per-run:
 //   <runtime>/holdfast/<name>.<pid>/    passwd, group, hosts, fonts.conf, args, xauth, clip
 struct Paths {
     fs::path data, cache, state, bundle, rootfs, home, run_root;
 };
-// bundle_id empty => the profile name (an unshared bundle).
-Paths make_paths(const User& u, const std::string& profile_name, const std::string& bundle_id = "");
+// bundle_id empty => the profile name (an unshared bundle). instance empty or "default" => <data>/profiles/<name> (the
+// layout that existed before instances); any other name => <data>/profiles/<name>/instances/<instance>.
+Paths make_paths(const User& u, const std::string& profile_name, const std::string& bundle_id = "",
+                 const std::string& instance = "");
 fs::path make_session_dir(const User& u, const Paths& p, const std::string& profile_name);
 
 // $VAR expansion. Unknown variables are an error (fail closed).

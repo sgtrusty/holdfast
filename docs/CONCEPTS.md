@@ -7,6 +7,18 @@ data dir (`docs/DATA.md`), or passed as a path. Unknown sections and keys are er
 `predep install`, so the example profiles run by name with nothing to copy. `holdfast list -v` shows what is visible and
 where it came from; to customise one, copy its file into `~/.config/holdfast/profiles/` and edit it.
 
+## Instances
+
+One profile can hold more than one identity. `holdfast run claude` uses the instance `default`, whose state is the
+profile's own folder (`<data>/profiles/claude/`). `holdfast run claude@work` (or `--instance=work`) uses
+`<data>/profiles/claude/instances/work/`: its own `$HOME`, its own lock, its own network namespace. The profile, the
+userland and the installed tool stay shared, so a second identity costs a state copy, not a second Alpine.
+
+The first run of a new instance copies the `default` instance's `$HOME` and dep stamps and then diverges; a copy is
+refused while `default` is running, and only one sandbox per instance runs at a time. The instance is a choice made per
+run, not a profile key: one file describes the app once. `holdfast print`/`check` name the instance in their output
+(`claude@work`) and create nothing.
+
 ## Userland modes
 
 - **`mode = host`**: a tmpfs root is assembled from
@@ -25,7 +37,8 @@ where it came from; to customise one, copy its file into `~/.config/holdfast/pro
   extra tools into its persistent `$HOME`. Day-to-day runs mount the userland read-only.
   Changing the `data/os` file makes the next run refuse until you `holdfast run --refresh PROFILE` (rebuild; changes made
   inside the userland are discarded); an edited dep recipe is refused the same way and re-run by `--refresh`. It is all plain folders: `holdfast doctor` prints the data directory; to remove a
-  userland or a profile's saved `$HOME`, delete its folder (`bundles/<os>/`, `profiles/<name>/`).
+  userland or a profile's saved `$HOME`, delete its folder (`bundles/<os>/`, `profiles/<name>/`, or one instance's
+  `profiles/<name>/instances/<instance>/`).
 
 ## Network
 

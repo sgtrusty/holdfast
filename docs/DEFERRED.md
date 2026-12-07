@@ -99,6 +99,16 @@ checks (resize, Ctrl-C, mouse, exit) with `lazyvim` and `lazygit-dev`. Specific 
   up a new one. A bundle profile needs `os = NAME` (the inline `[bundle]` version/packages keys are rejected), and
   `alpine_version` must be an exact release.
 
+## Instances
+
+- Seeding a new instance is a plain recursive copy, not a reflink: a large `$HOME` (node_modules, a Go module cache) costs
+  its full size once per instance, and the copy happens on the first `run`, before the sandbox starts.
+- The dep stamps are copied, so an instance does not reinstall on creation. Fixing a broken dep means `--refresh PROFILE`
+  per instance (each one has its own `$HOME` and stamps); there is no "refresh all instances".
+- The lock is `flock` on `<state>/lock`, so it assumes all instances live on a local filesystem that honours `flock`. It
+  keeps two holdfast processes off one home, not a program started outside holdfast.
+- `PROFILE@INSTANCE` is only split for `run`, `print`, `check` and `net-test`; `holdfast libs debian@12` keeps its `@`.
+
 ## Roadmap items still open
 
 nftables backend, Wayland socket passthrough with security-context, per-profile cgroup limits, TOML profiles,

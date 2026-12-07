@@ -47,6 +47,10 @@ struct DisplayDef {
 struct Profile {
     // [profile]
     std::string name, description;
+    // NOT profile data: chosen per run (PROFILE@NAME / --instance=NAME) and applied by apply_instance(). `default` is
+    // the profile's own, original state dir; every other name gets its own under <data>/profiles/<name>/instances/.
+    std::string instance = "default";
+    bool name_set = false;              // NOT profile data: [profile] name was present (copied-profile warning)
     RootMode root = RootMode::Host;
     Strings command;
     std::string hostname = "holdfast";
@@ -113,6 +117,8 @@ struct Profile {
 
 Profile parse_profile(const std::string& text, const std::string& origin);
 Profile load_profile_file(const fs::path& p);
+// "claude" for instance "default", "claude@work" otherwise: what to show in logs and refresh hints.
+std::string state_label(const Profile& p);
 // Resolve "name" or a path to a profile file.
 fs::path find_profile(const std::string& name_or_path, const std::string& home);
 

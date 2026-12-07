@@ -547,6 +547,77 @@ int main() {
         CHECK(!handle_meta({"run"}).has_value());                                    // real commands are not meta commands
     });
 
+    test("profile: instances are chosen per run", [] {
+        Profile d = parse_profile("[profile]\nname=claude\ncommand=claude\n", "t");
+        CHECK(d.instance == "default");                                          // `run claude` => the default instance
+        // A profile file describes the app once; the instance is a run choice, not a file property.
+        THROWS(ProfileError, parse_profile("[profile]\ninstance=work\n", "t"));
+        THROWS(ProfileError, parse_profile("[profile]\nharness=claude\n", "t"));
+        validate_profile(parse_profile("[profile]\nname=x\ncommand=sh\n", "t"), true);
+    });
+
+    test("profile: load a file, name from the stem", [] {
+        char tmpl[] = "/tmp/hf-load-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        write_file(d + "/app.profile", "[profile]\ncommand = app\n", 0644);
+        Profile p = load_profile_file(d + "/app.profile");
+        CHECK(p.name == "app" && p.instance == "default" && state_label(p) == "app");
+        THROWS(Error, load_profile_file(d + "/missing.profile"));
+        fs::remove_all(d);
+    });
+
+    test("profile: apply_instance and state label", [] {
+        Profile p = parse_profile("[profile]\nname=claude\ncommand=claude\n", "t");
+        RunOptions o;
+        apply_instance(p, o);
+        CHECK(p.instance == "default" && state_label(p) == "claude");
+        o.instance = "work";
+        apply_instance(p, o);
+        CHECK(p.instance == "work" && state_label(p) == "claude@work");
+        // The name becomes a directory below the profile's state dir and part of the network namespace name.
+        for (std::string bad : {std::string("Work"), std::string("a/b"), std::string(), std::string("../x"),
+                                std::string("-x"), std::string(33, 'a')}) {
+            o.instance = bad;
+            THROWS(Error, apply_instance(p, o));
+        }
+    });
+
+    test("paths: instances", [] {
+        User u = fake_user();
+        Paths def = make_paths(u, "claude", "alpine-x", "default");
+        CHECK(def.state == def.data / "profiles" / "claude");                   // the layout that existed before instances
+        CHECK(def.home == def.state / "home" && def.rootfs == def.data / "bundles" / "alpine-x" / "rootfs");
+        CHECK(make_paths(u, "claude").state == def.state);                     // instance unset == "default"
+        CHECK(make_paths(u, "claude", "", "").state == def.state);
+        Paths work = make_paths(u, "claude", "alpine-x", "work");
+        CHECK(work.home == work.data / "profiles" / "claude" / "instances" / "work" / "home");
+        CHECK(work.home != def.home && work.bundle == def.bundle);             // state forked, userland still shared
+        THROWS(Error, make_paths(u, "../x"));
+        THROWS(Error, make_paths(u, "x", "", "../x"));                         // an instance is never a path
+        THROWS(Error, make_paths(u, "x", "", "Work"));
+        CHECK(derive_ns_name("claude") == "hf-claude");
+        CHECK(derive_ns_name("claude", "default") == "hf-claude");
+        CHECK(derive_ns_name("claude", "work") == "hf-claude-work");           // instances never share a netns
+        const std::string long_name(60, 'a');
+        const std::string ns = derive_ns_name(long_name, long_name);
+        CHECK(ns.size() <= 40 && valid_ns_name(ns));
+    });
+
+    test("cli: PROFILE@INSTANCE", [] {
+        Cli a = parse_args("run", {"claude@work"});
+        CHECK((a.pos == Strings{"claude"}) && a.run.instance == std::string("work"));
+        Cli b = parse_args("run", {"--instance=personal", "claude"});
+        CHECK((b.pos == Strings{"claude"}) && b.run.instance == std::string("personal"));
+        Cli c = parse_args("run", {"/tmp/my dir/claude@x.profile"});        // a path may contain '@'
+        CHECK(!c.run.instance && c.pos.size() == 1);
+        THROWS(Error, parse_args("run", {"claude@work", "--instance=personal"}));   // say it once
+        THROWS(Error, parse_args("run", {"--instance=personal", "claude@work"}));
+        THROWS(Error, parse_args("run", {"--instance="}));
+        THROWS(Error, parse_args("run", {"claude@"}));
+        THROWS(Error, parse_args("run", {"@work"}));
+        CHECK((parse_args("libs", {"debian@12"}).pos == Strings{"debian@12"}));   // only a PROFILE is split
+    });
+
     test("ivpn: handshake diagnosis", [] {
         const std::string fwd =
             "Chain FORWARD (policy DROP 0 packets, 0 bytes)\n"
