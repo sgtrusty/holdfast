@@ -27,6 +27,13 @@ fs::path find_pasta() {
     throw Error("pasta not found; install passt (apt/dnf/pacman: passt) or choose another [network] mode");
 }
 
+fs::path find_nft() {
+    if (auto p = which("nft")) return *p;
+    std::error_code ec;
+    if (fs::exists("/usr/sbin/nft", ec)) return "/usr/sbin/nft";   // not on an ordinary user's PATH on Debian
+    throw Error("nft not found; install nftables (it keeps pasta off your LAN and enforces [network] allow), or use lan = yes / --lan to run unfiltered");
+}
+
 std::string pasta_resolv_conf() { return cat("nameserver ", kPastaDns, "\n"); }
 
 Strings pasta_argv(const fs::path& pasta, const Strings& inner) {
@@ -60,15 +67,18 @@ BwrapVersion bwrap_version(const fs::path& bwrap) {
     return v;
 }
 
-Strings launcher_argv(const fs::path& bwrap, const fs::path& session, const ArgBuilder& b, const fs::path& seccomp) {
+Strings launcher_argv(const fs::path& bwrap, const fs::path& session, const ArgBuilder& b, const fs::path& seccomp,
+                      const fs::path& nft, const fs::path& rules) {
     fs::path args = session / "bwrap.args";
     write_file(args, b.serialize(), 0600);
     static const char* script =
-        "a=$1; s=$2; b=$3; shift 3\n"
+        "a=$1; s=$2; b=$3; n=$4; r=$5; shift 5\n"
+        // Inside pasta's namespace, before bwrap drops the capability to change it. No filter, no sandbox.
+        "if [ -n \"$r\" ]; then \"$n\" -f \"$r\" || { echo 'holdfast: could not install the network filter (nft); not starting' >&2; exit 126; }; fi\n"
         "exec 3<\"$a\" || exit 126\n"
         "if [ -n \"$s\" ]; then exec 4<\"$s\" || exit 126; exec \"$b\" --seccomp 4 --args 3 -- \"$@\"; fi\n"
         "exec \"$b\" --args 3 -- \"$@\"\n";
-    Strings v = {"/bin/sh", "-c", script, "holdfast", args.string(), seccomp.string(), bwrap.string()};
+    Strings v = {"/bin/sh", "-c", script, "holdfast", args.string(), seccomp.string(), bwrap.string(), nft.string(), rules.string()};
     v.insert(v.end(), b.cmd().begin(), b.cmd().end());
     return v;
 }

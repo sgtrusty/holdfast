@@ -17,7 +17,10 @@ void require_bwrap(const BwrapVersion& v);   // throws below the minimum (0.11.0
 // bwrap. A file is used instead of an inherited pipe because sudo/setpriv close
 // unknown file descriptors. The trampoline script is constant: no user data is ever
 // interpolated into shell text.
-Strings launcher_argv(const fs::path& bwrap, const fs::path& session, const ArgBuilder& b, const fs::path& seccomp);
+// `rules` (with `nft`) is an nftables file loaded first; only meaningful when run inside pasta's namespace.
+Strings launcher_argv(const fs::path& bwrap, const fs::path& session, const ArgBuilder& b, const fs::path& seccomp,
+                      const fs::path& nft = {}, const fs::path& rules = {});
+fs::path find_nft();                         // throws if missing
 
 // pasta (from the passt package) gives the sandbox a *private* network namespace with outbound
 // connectivity. Unlike net=host this does not share the host's abstract unix sockets (X11, D-Bus), and

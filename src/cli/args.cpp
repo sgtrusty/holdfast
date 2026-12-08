@@ -1,5 +1,9 @@
 #include "cli/args.hpp"
 
+#include <algorithm>
+
+#include "net/allow.hpp"
+
 #include "util/style.hpp"
 
 namespace hf {
@@ -12,6 +16,16 @@ NetMode parse_net(const std::string& m) {
     if (m == "host") return NetMode::Host;
     if (m == "ivpn") return NetMode::Ivpn;
     throw Error("--net expects none|pasta|host|ivpn");
+}
+
+// --allow=host,host
+Strings parse_allow(std::string v) {
+    std::replace(v.begin(), v.end(), ',', ' ');
+    const Strings hosts = split_ws(v);
+    for (const auto& h : hosts)
+        if (!valid_allow_host(h)) throw Error("--allow expects host names separated by commas: " + h);
+    if (hosts.empty()) throw Error("--allow expects host names separated by commas");
+    return hosts;
 }
 
 // Only these commands take a PROFILE; `holdfast libs OS` and `net-cleanup NAME` arguments are never split on '@'.
@@ -54,6 +68,8 @@ void print_usage(FILE* f) {
     row("--cwd=DIR, --no-cwd", "mount DIR / mount no working tree");
     row("--instance=NAME", "use this profile's NAME state dir, e.g. claude@work");
     row("--net=none|pasta|host|ivpn", "override the profile's network mode");
+    row("--allow=HOST,...", "pasta: reach only these hosts");
+    row("--lan", "pasta: also reach your local network");
     row("--wg=FILE", "WireGuard config (ivpn)");
     row("--debug", "run: open bash (or sh) in the sandbox, not the command");
     row("-n, --dry-run", "same as print");
@@ -91,6 +107,8 @@ Cli parse_args(const std::string& cmd, const Strings& rest) {
         else if (a == "--check") c.check = true;
         else if (a == "--debug") c.run.debug = true;
         else if (a.rfind("--net=", 0) == 0) c.run.net = parse_net(a.substr(6));
+        else if (a.rfind("--allow=", 0) == 0) c.run.allow = parse_allow(a.substr(8));
+        else if (a == "--lan") c.run.lan = true;
         else if (a.rfind("--wg=", 0) == 0) c.run.wg_conf = a.substr(5);
         else if (a.rfind("--cwd=", 0) == 0) c.run.cwd = a.substr(6);
         else if (a.rfind("--instance=", 0) == 0) {

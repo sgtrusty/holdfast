@@ -1,6 +1,7 @@
 // holdfast - declarative sandbox profile (INI-style, strict: unknown keys fail)
 #pragma once
 #include <utility>
+#include <vector>
 
 #include "util/common.hpp"
 
@@ -90,6 +91,9 @@ struct Profile {
 
     // [network]
     NetMode net = NetMode::None;
+    Strings net_allow;             // [network] allow (pasta): only these hosts; empty = any internet host
+    bool net_lan = false;          // [network] lan (pasta): also reach the local network
+    std::vector<int> net_ports = {443};   // [network] ports: TCP ports open to the allowed hosts
     std::string wg_conf, ns_name;
     bool net_verify = true;
     int subnet_octet = 0;          // 0 => derived from ns name

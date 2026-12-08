@@ -15,6 +15,8 @@ struct RunOptions {
     bool expand_command = true;         // expand $VAR/~/ in the command words; false when command is profile-author shell
     std::optional<fs::path> cwd;
     std::optional<NetMode> net;
+    std::optional<Strings> allow;       // --allow: replaces [network] allow for this run
+    bool lan = false;                   // --lan: as [network] lan = yes
     std::optional<std::string> wg_conf;
     std::optional<std::string> instance;   // --instance=NAME / PROFILE@NAME: a named state dir ("default" when unset)
     Strings command;                    // overrides [profile] command

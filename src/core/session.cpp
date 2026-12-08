@@ -17,6 +17,7 @@
 #include "core/datadefs.hpp"
 #include "core/launch.hpp"
 #include "core/seccomp.hpp"
+#include "net/allow.hpp"
 #include "net/netns.hpp"
 #include "protocol/display/display.hpp"
 #include "protocol/portal/screencast.hpp"
@@ -192,6 +193,12 @@ void validate_profile(const Profile& p, bool has_cmd) {
     if (!p.display && p.audio != AudioMode::None) log::warn("audio without display: allowed, but unusual");
 }
 
+static std::string join_ports(const std::vector<int>& ports) {
+    Strings words;
+    for (int p : ports) words.push_back(std::to_string(p));
+    return join(words, ",");
+}
+
 Strings debug_shell(const Profile& p) {
     if (p.root == RootMode::Bundle)   // constant script, nothing interpolated
         return {"/bin/sh", "-c", "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi"};
@@ -209,6 +216,14 @@ int run_profile(Profile p, RunOptions o) {
     apply_instance(p, o);
     if (o.net) p.net = *o.net;
     if (o.wg_conf) p.wg_conf = *o.wg_conf;
+    if (o.lan) {
+        if (p.net != NetMode::Pasta) throw Error("--lan needs pasta networking: add --net=pasta");
+        p.net_lan = true;
+    }
+    if (o.allow) {
+        if (p.net != NetMode::Pasta) throw Error("--allow needs pasta networking: add --net=pasta");
+        p.net_allow = *o.allow;
+    }
     if (o.debug) {
         if (!o.command.empty()) throw Error("--debug replaces the command with a shell; drop the words after `--`");
         o.command = debug_shell(p);
@@ -256,8 +271,29 @@ int run_profile(Profile p, RunOptions o) {
     c.network = p.net != NetMode::None;
     c.pasta = p.net == NetMode::Pasta;
     c.pty_proxy = p.terminal == TermMode::Filter && terminal_proxy_possible();
-    fs::path pasta;
+    c.net_filtered = c.pasta && !p.net_allow.empty();
+    fs::path pasta, nft, rules;
     if (c.pasta && !o.dry) pasta = find_pasta();
+    if (c.pasta && p.net_lan) {
+        if (!p.net_allow.empty())
+            throw Error("lan access and an allow list do not combine: drop [network] allow (or --allow), or lan / --lan");
+        log::warn("lan: programs in the sandbox can reach every machine on your local network");
+    } else if (c.pasta) {
+        if (c.net_filtered) log::info(cat("net: only ", join(p.net_allow, " "), " (tcp ", join_ports(p.net_ports), ")"));
+        if (!o.dry) {                                  // print / check look nothing up and write nothing
+            nft = find_nft();
+            std::string ruleset;
+            if (c.net_filtered) {
+                const auto addrs = resolve_allow(p.net_allow, pr.paths.cache / "pasta-iplist.toml", std::time(nullptr), o.refresh, system_resolve);
+                c.pinned_hosts = pinned_hosts(addrs);
+                ruleset = nft_ruleset(addrs, p.net_ports);
+            } else {
+                ruleset = nft_lan_block(local_prefixes());
+            }
+            rules = sd.path / "net.nft";
+            write_file(rules, ruleset, 0600);
+        }
+    }
 
     std::unique_ptr<NetNs> ns;
     std::unique_ptr<display::Backend> disp;
@@ -296,7 +332,7 @@ int run_profile(Profile p, RunOptions o) {
     }
     if (p.clipboard_out) cb = std::make_unique<ClipboardBridge>(pr.user, sd.path / "clip", p.clipboard_sanitize);
 
-    Strings launch = launcher_argv(pr.bwrap, sd.path, plan.b, plan.seccomp);
+    Strings launch = launcher_argv(pr.bwrap, sd.path, plan.b, plan.seccomp, nft, rules);
     if (c.pasta) launch = pasta_argv(pasta, launch);
     Strings full = ns ? ns->wrap(launch, c.pty_proxy) : as_user(pr.user, launch);
     log::info(cat("starting '", state_label(p), "' (", p.root == RootMode::Host ? "host-whitelist" : "bundle", " userland, net=",

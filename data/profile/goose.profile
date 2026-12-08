@@ -55,8 +55,8 @@ dirs = .cache .local/state
 
 [network]
 # pasta: private network namespace with outbound internet, so cloud LLM calls
-# work while host loopback ports and services stay unreachable. Your LAN is
-# still reachable. Override per run with --net=none or --net=host.
+# work while host loopback ports, services and your LAN stay unreachable (`lan = yes`
+# opens the LAN). Override per run with --net=none or --net=host.
 mode = pasta
 
 [git]

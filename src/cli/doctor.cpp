@@ -18,7 +18,7 @@ struct FeatureSpec { const char* name; Strings tools; };
 // What each optional capability needs from the host. Add a feature here and it shows up in `doctor`.
 const std::vector<FeatureSpec>& feature_specs() {
     static const std::vector<FeatureSpec> v = {
-        {"net = pasta",       {"pasta"}},
+        {"net = pasta",       {"pasta", "nft"}},
         {"bundle profiles",   {"pasta", "curl", "tar", "gzip", "sha256sum"}},
         {"net = ivpn",        {"ip", "iptables", "wg-quick", "wg", "ping", "sudo", "setpriv", "setsid", "?ip6tables"}},
         {"display = x11 nested",  {"Xephyr"}},
@@ -32,7 +32,7 @@ const std::vector<FeatureSpec>& feature_specs() {
 const char* package_for(const std::string& tool) {
     static const std::vector<std::pair<const char*, const char*>> m = {
         {"bwrap", "bubblewrap"}, {"pasta", "passt"}, {"wg-quick", "wireguard-tools"}, {"wg", "wireguard-tools"},
-        {"Xephyr", "xserver-xephyr"}, {"ip", "iproute2"}, {"iptables", "iptables"}, {"setpriv", "util-linux"},
+        {"Xephyr", "xserver-xephyr"}, {"ip", "iproute2"}, {"nft", "nftables"}, {"iptables", "iptables"}, {"setpriv", "util-linux"},
         {"xclip", "xclip"}, {"wl-copy", "wl-clipboard"},
     };
     for (const auto& [t, pkg] : m) if (tool == t) return pkg;

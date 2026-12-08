@@ -399,6 +399,8 @@ void install_dep(const Profile& p, const DepRecipe& d, const User& u, const Path
 Profile dep_profile(const Profile& p, const DepRecipe& d) {
     Profile r = p;
     r.net = d.net;
+    r.net_allow.clear();      // install steps fetch from many places (mirrors, module proxies), but never from the LAN
+    r.net_lan = false;
     r.cwd = CwdMode::None;
     r.display.reset();
     r.display_use.clear();

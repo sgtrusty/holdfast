@@ -94,7 +94,7 @@ void mount_identity(ArgBuilder& b, const Profile& p, const PlanCtx& c) {
                "nobody:x:65534:65534:nobody:/:/sbin/nologin\n", 0644);
     write_file(c.session / "group", "root:x:0:\n" + U + ":x:" + gid + ":\nnogroup:x:65534:\n", 0644);
     write_file(c.session / "nsswitch.conf", "passwd: files\ngroup: files\nshadow: files\nhosts: files dns\n", 0644);
-    write_file(c.session / "hosts", "127.0.0.1 localhost " + p.hostname + "\n::1 localhost\n", 0644);
+    write_file(c.session / "hosts", "127.0.0.1 localhost " + p.hostname + "\n::1 localhost\n" + c.pinned_hosts, 0644);
     b.ro_bind(c.session / "passwd", "/etc/passwd");
     b.ro_bind(c.session / "group", "/etc/group");
     b.ro_bind(c.session / "nsswitch.conf", "/etc/nsswitch.conf");
@@ -105,7 +105,7 @@ void mount_identity(ArgBuilder& b, const Profile& p, const PlanCtx& c) {
 // resolver on 127.0.0.x is not reachable from inside the private namespace.
 void bind_resolv_conf(ArgBuilder& b, const PlanCtx& c) {
     if (c.pasta) {
-        write_file(c.session / "resolv.conf", pasta_resolv_conf(), 0644);
+        write_file(c.session / "resolv.conf", c.net_filtered ? "# holdfast: no DNS; [network] allow names are in /etc/hosts\n" : pasta_resolv_conf(), 0644);
         b.ro_bind(c.session / "resolv.conf", "/etc/resolv.conf");
     } else if (fs::exists("/etc/resolv.conf")) {
         b.ro_bind("/etc/resolv.conf", "/etc/resolv.conf");

@@ -115,6 +115,29 @@ checks (resize, Ctrl-C, mouse, exit) with `lazyvim` and `lazygit-dev`. Specific 
   keeps two holdfast processes off one home, not a program started outside holdfast.
 - `PROFILE@INSTANCE` is only split for `run`, `print`, `check` and `net-test`; `holdfast libs debian@12` keeps its `@`.
 
+## Network allow list: why not a proxy (yet)
+
+Decided December 2026. `[network] allow` is an nftables filter on **addresses** inside pasta's namespace. Rejected:
+
+- **Routes only to the allowed addresses.** Not a boundary: a socket bound with `SO_BINDTODEVICE` (unprivileged) is sent
+  "on link" when no route matches, and pasta carries it.
+- **A filtering proxy** (sandbox with no network, a host-side CONNECT/SOCKS proxy on a unix socket). Stronger, but much
+  more code in the trusted path, and git may need a relay inside the sandbox (the musl bundles cannot run a host binary).
+
+Build the proxy if one of these starts to matter:
+
+- **Raw host names**: wildcards (`*.githubusercontent.com`), or names whose addresses change within a session.
+- **CDN limitation**: sites sharing an address with an allowed host are reachable.
+- **TLS only**: `ports` limits TCP ports, not protocol; nothing checks that port 443 carries TLS or which name (SNI) it asks for.
+
+A proxy would not stop uploads to an attacker's account on an allowed host either.
+
+The default (no `allow`) is the internet minus private ranges and the host's subnets as they were at start: a network
+joined later with public addresses is not covered. Userland setup (rootfs download, `apk`/`apt-get`) is not filtered yet.
+
+Untested: the nft filter has only been unit-tested as text. It still needs a real run with `pasta` and `bwrap`,
+including that pasta's child may load nftables rules on the host kernel (it fails closed if not).
+
 ## Roadmap items still open
 
 nftables backend, Wayland socket passthrough with security-context, per-profile cgroup limits, TOML profiles,

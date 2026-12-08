@@ -27,6 +27,7 @@
 #include "protocol/portal/screencast.hpp"
 #include "ui/clipboard.hpp"
 #include "ui/termfilter.hpp"
+#include "net/allow.hpp"
 #include "net/netns.hpp"
 #include "util/sys.hpp"
 
@@ -794,6 +795,83 @@ int main() {
         THROWS(ProfileError, resolve_profile_data(detect, {r.d + "/nonexistent"}));
     });
 
+    test("net allow: profile keys and --allow", [] {
+        const std::string head = "[profile]\nname=t\ncommand=sh\n[network]\n";
+        Profile d = parse_profile(head + "mode=pasta\n", "t");
+        CHECK(d.net_allow.empty() && (d.net_ports == std::vector<int>{443}));             // default: no list, no LAN
+        CHECK(!d.net_lan && parse_profile(head + "mode=pasta\nlan = true\n", "t").net_lan);
+        Profile p = parse_profile(head + "mode=pasta\nallow = GitHub.com codeberg.org\nallow = gitlab.com\nports = 443 22\n", "t");
+        CHECK((p.net_allow == Strings{"github.com", "codeberg.org", "gitlab.com"}) && (p.net_ports == std::vector<int>{443, 22}));
+        for (const char* bad : {"allow=*.github.com", "allow=10.0.0.1", "allow=github.com:22", "allow=localhost", "allow=any", "lan=maybe", "allow=github.com\nlan=yes", "ports=22",
+                                "ports=0", "ports=65536", "ports=https", "ports="})
+            THROWS(ProfileError, parse_profile(head + "mode=pasta\n" + bad + "\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "mode=host\nallow=github.com\n", "t"));
+        CHECK((*parse_args("run", {"--allow=github.com,gitlab.com", "p"}).run.allow == Strings{"github.com", "gitlab.com"}));
+        THROWS(Error, parse_args("run", {"--allow=", "p"}));
+        THROWS(Error, parse_args("run", {"--allow=any", "p"}));
+        CHECK(parse_args("run", {"--lan", "p"}).run.lan && !parse_args("run", {"p"}).run.lan);
+        p.net_lan = true;
+        DepRecipe dep = parse_dep("[dep]\nos = alpine-x\n[network]\nmode = pasta\n[install]\nrun = a\n", "t", "x");
+        CHECK(dep_profile(p, dep).net_allow.empty() && !dep_profile(p, dep).net_lan);    // install steps: internet, no LAN
+        dep.net = NetMode::None;
+        CHECK(dep_profile(p, dep).net_allow.empty());
+        if (fs::is_directory("data/profile")) {
+            const Strings forges = {"github.com", "codeberg.org", "gitlab.com"};
+            for (const char* n : {"lazygit", "lazygit-dev"})
+                CHECK(parse_profile(read_file(std::string("data/profile/") + n + ".profile"), n).net_allow == forges);
+        }
+    });
+
+    test("net allow: addresses, cache and ruleset", [] {
+        for (const char* a : {"140.82.121.3", "172.65.251.78", "2606:4700:90:0:f22e:fbec:5bed:a9b9"}) CHECK(is_public_address(a));
+        for (const char* a : {"0.0.0.0", "10.1.2.3", "100.64.0.1", "127.0.0.1", "169.254.1.1", "172.16.0.1", "192.0.2.53", "192.168.1.1",
+                              "224.0.0.1", "255.255.255.255", "::1", "fe80::1", "fd00::1", "::ffff:10.0.0.1", "64:ff9b::a00:1",
+                              "2002:a00:1::1", "2001:db8::1", "github.com", ""})
+            CHECK(!is_public_address(a));
+
+        char tmpl[] = "/tmp/hf-allow-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        const fs::path cache = d + "/cache/pasta-iplist.toml";
+        int calls = 0;
+        const Resolver ok = [&](const std::string&) { ++calls; return Strings{"140.82.121.3", "192.168.1.1", "140.82.121.3"}; };
+        const Resolver down = [](const std::string&) { return Strings{}; };
+        auto r = resolve_allow({"github.com"}, cache, 1000, false, ok);
+        CHECK((r["github.com"] == Strings{"140.82.121.3"}) && calls == 1);                 // LAN answer dropped, duplicates merged
+        CHECK(resolve_allow({"github.com"}, cache, 1000 + kIpListTtl - 1, false, down) == r);   // fresh: no lookup
+        THROWS(Error, resolve_allow({"github.com"}, cache, 1000 + kIpListTtl, false, down));    // stale is never reused
+        resolve_allow({"github.com"}, cache, 1001, true, ok);
+        CHECK(calls == 2);                                                                 // forced
+        resolve_allow({"github.com"}, cache, 500, false, ok);
+        CHECK(calls == 3);                                                                 // clock moved back
+        THROWS(Error, resolve_allow({"lan.example.com"}, cache, 1000, false, [](const std::string&) { return Strings{"10.0.0.1"}; }));
+
+        IpList l = parse_ip_list("[\"github.com\"]\nresolved = 1\nexpires = 2\naddresses = [\"10.0.0.1\", \"140.82.121.3\"]\njunk\n");
+        CHECK((l["github.com"].addresses == Strings{"140.82.121.3"}) && l["github.com"].expires == 2);   // edited cache cannot open the LAN
+        CHECK(parse_ip_list(render_ip_list(l))["github.com"].addresses == l["github.com"].addresses);
+
+        CHECK(network_prefix("192.168.1.7", "255.255.255.0") == "192.168.1.0/24");
+        CHECK(network_prefix("2a02:1234:5:6::9", "ffff:ffff:ffff:ffff::") == "2a02:1234:5:6::/64");
+        CHECK(network_prefix("10.0.0.1", "0.0.0.0").empty() && network_prefix("x", "y").empty());
+        const std::string open = nft_lan_block({"2a02:1234:5:6::/64"});
+        CHECK(open.find("policy accept") != std::string::npos);
+        for (const char* rule : {"ip daddr 192.168.0.0/16 reject", "ip daddr 10.0.0.0/8 reject", "ip6 daddr fe80::/10 reject", "ip6 daddr 2a02:1234:5:6::/64 reject"})
+            CHECK(open.find(rule) != std::string::npos);
+        CHECK(open.find("udp dport 53 accept") < open.find("reject"));                    // DNS first: its address is in a reserved range
+        const std::string none = nft_ruleset({}, {443});
+        CHECK(none.find("policy drop") != std::string::npos && none.find("daddr") == std::string::npos);
+        const std::string rules = nft_ruleset({{"a.example.com", {"140.82.121.3", "2606:4700::1"}}}, {443, 22});
+        CHECK(rules.find("ip daddr { 140.82.121.3 } tcp dport { 443, 22 } accept") != std::string::npos);
+        CHECK(rules.find("ip6 daddr { 2606:4700::1 } tcp dport { 443, 22 } accept") != std::string::npos);
+        CHECK(pinned_hosts(r) == "140.82.121.3 github.com\n");
+
+        ArgBuilder b;
+        b.command({"true"});
+        const Strings v = launcher_argv("/usr/bin/bwrap", d, b, "", "/usr/bin/nft", d + "/net.nft");
+        CHECK(has_seq(v, {"/usr/bin/bwrap", "/usr/bin/nft", d + "/net.nft", "true"}));
+        CHECK(v[2].find("-f \"$r\" ||") < v[2].find("exec \"$b\""));                       // filter first, or no sandbox
+        fs::remove_all(d);
+    });
+
     test("cli: option parsing", [] {
         Cli c = parse_args("run", {"-y", "--net=pasta", "--cwd=/proj", "prof", "--", "sh", "-c", "echo --net=host -y"});
         CHECK(c.cmd == "run" && c.yes && c.run.yes);
@@ -966,7 +1044,7 @@ int main() {
             for (const auto& f : v) if (f.name == name) return f;
             return FeatureStatus{};
         };
-        const std::set<std::string> some = {"pasta", "curl", "tar", "gzip", "sha256sum", "wl-copy"};
+        const std::set<std::string> some = {"pasta", "nft", "curl", "tar", "gzip", "sha256sum", "wl-copy"};
         auto fs_ = evaluate_features([&](const std::string& t) { return some.count(t) != 0; });
         CHECK(find(fs_, "net = pasta").ready());
         CHECK(find(fs_, "bundle profiles").ready());

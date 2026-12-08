@@ -3,8 +3,8 @@
 # writable tree is the current repository.
 # Replaces: running lazygit directly on the host.
 #
-#   cd ~/repo && holdfast run lazygit                 # local work (offline)
-#   holdfast run --net=pasta lazygit                  # fetch/pull/push (private netns)
+#   cd ~/repo && holdfast run lazygit                 # fetch/pull/push work (private netns)
+#   holdfast run --net=none lazygit                   # strictly offline
 #
 # .git stays writable on purpose: lazygit stages, commits and rewrites refs.
 
@@ -53,9 +53,13 @@ dirs = .config/lazygit .local/state/lazygit
 # set = GIT_COMMITTER_EMAIL=you@example.com
 
 [network]
-# HTTPS remotes work with --net=pasta. SSH remotes also need `ssh` in [bin],
-# and ~/.ssh is on the deny-list, so keys stay outside by design.
-mode = none                   # override per run with --net=pasta for remotes
+# HTTPS remotes work. SSH remotes also need `ssh` in [bin], and ~/.ssh is on
+# the deny-list, so keys stay outside by design.
+# Only the hosts in `allow` are reachable, on tcp 443 (needs nftables on the host).
+# WARNING: anything run in here (git hooks, custom commands) can still send the
+# mounted repository to an account on one of those hosts.
+mode = pasta                  # override per run with --net=none
+allow = github.com codeberg.org gitlab.com
 
 [git]
 protect = no                  # lazygit must write .git (index, refs, objects)

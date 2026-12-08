@@ -4,6 +4,7 @@
 
 #include "core/datadefs.hpp"
 #include "core/ini.hpp"
+#include "net/allow.hpp"
 #include "util/log.hpp"
 #include "util/sys.hpp"
 
@@ -153,6 +154,22 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                 else if (x == "ivpn" || x == "wireguard") p.net = NetMode::Ivpn;
                 else bad(l, o, "expected none|pasta|host|ivpn");
             }
+            else if (k == "allow") {
+                for (const auto& h : split_ws(lower(v))) {
+                    if (!valid_allow_host(h)) bad(l, o, "expected host names (no IPs, wildcards or ports): " + h);
+                    p.net_allow.push_back(h);
+                }
+            }
+            else if (k == "lan") p.net_lan = as_bool(l, o);
+            else if (k == "ports") {
+                p.net_ports.clear();
+                for (const auto& w : split_ws(v)) {
+                    if (w.size() > 5 || w.find_first_not_of("0123456789") != std::string::npos || std::stoi(w) < 1 || std::stoi(w) > 65535)
+                        bad(l, o, "expected TCP ports 1..65535");
+                    p.net_ports.push_back(std::stoi(w));
+                }
+                if (p.net_ports.empty()) bad(l, o, "expected at least one port");
+            }
             else if (k == "wg_conf") p.wg_conf = v;
             else if (k == "ns_name") p.ns_name = v;
             else if (k == "verify") p.net_verify = as_bool(l, o);
@@ -226,6 +243,11 @@ Profile parse_profile(const std::string& text, const std::string& o) {
             throw ProfileError(cat(o, ":", l.no, ": unknown section [", s, "]"));
         }
     }
+    if (p.net_allow.empty() && p.net_ports != std::vector<int>{443}) throw ProfileError(o + ": [network] ports only limits an allow list");
+    if (p.net_lan && !p.net_allow.empty()) throw ProfileError(o + ": [network] lan = yes does not combine with allow");
+    if (p.net_lan && (p.net == NetMode::Host || p.net == NetMode::Ivpn)) throw ProfileError(o + ": [network] lan only applies to mode = pasta");
+    if (!p.net_allow.empty() && (p.net == NetMode::Host || p.net == NetMode::Ivpn))
+        throw ProfileError(o + ": [network] allow only works with mode = pasta (or none, for --net=pasta)");
     return p;
 }
 

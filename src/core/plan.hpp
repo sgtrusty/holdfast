@@ -23,6 +23,8 @@ struct PlanCtx {
     bool network = false;             // sandbox shares a (possibly netns-restricted) network
     bool pty_proxy = false;           // the terminal is proxied through a pty: bwrap must NOT also setsid (--new-session)
     bool pasta = false;               // that network is a pasta namespace (own resolv.conf, uid mapping)
+    bool net_filtered = false;        // pasta with an allow list: no DNS, allowed names are pinned in /etc/hosts
+    std::string pinned_hosts;         // the lines added to /etc/hosts then
     bool dry = false;                 // print/check: build the argv but create no directories (a dry run must change nothing)
 };
 

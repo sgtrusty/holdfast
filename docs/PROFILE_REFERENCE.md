@@ -53,11 +53,38 @@ The fake home is persistent at `<data>/profiles/<name>/home` (a named instance: 
 The environment is otherwise cleared.
 
 ## [network]
-`mode = none|pasta|host|ivpn` · `wg_conf` (ivpn) · `ns_name` (default `hf-<name>`) · `subnet` (1-254, default derived) · `verify = yes|no`.
+`mode = none|pasta|host|ivpn` · `lan`, `allow` and `ports` (pasta) · `wg_conf` (ivpn) · `ns_name` (default `hf-<name>`) · `subnet` (1-254, default derived) · `verify = yes|no`.
 
 `pasta`: private network namespace with outbound internet via `pasta` (package `passt`). Host loopback services and
 inbound ports are unreachable, and host *abstract* unix sockets (X11, D-Bus) are not shared. `host` shares the host
-network namespace and therefore those sockets: prefer `pasta`. The LAN is reachable in both.
+network namespace and therefore those sockets: prefer `pasta`.
+
+### What pasta can reach
+
+| setting | reachable |
+|---|---|
+| default | the internet, **not your LAN** |
+| `lan = yes` (or `--lan`) | the internet and your LAN |
+| `allow = github.com codeberg.org` | only TCP to those names' addresses, on `ports` (default `443`) |
+
+"LAN" means private, link-local, CGNAT and multicast ranges, plus the subnets of your host's interfaces when the run
+starts (which covers LAN machines with public IPv6 addresses).
+
+`allow` takes exact host names: no wildcards, IP addresses or ports. `ports = 443 22` replaces the default. `allow` and
+`lan = yes` do not combine. `--allow=HOST,...` replaces the list for one run.
+
+How it works: holdfast loads an `nftables` output filter inside pasta's namespace before the sandbox starts (it needs
+`nft`; if loading fails, nothing starts). Only `lan = yes` runs without a filter. With `allow`, holdfast also looks the
+names up on the host and pins the same addresses in the sandbox's `/etc/hosts`; the sandbox then has no DNS server, and
+non-public addresses in a DNS answer are ignored.
+
+Lookups are cached for one hour in `<data>/cache/pasta-iplist.toml` (`run --refresh` looks them up again). An expired
+entry is never reused: if the lookup fails, the run fails. A running session keeps the addresses it started with.
+
+**This restricts addresses, not names.** Another site sharing an address (common behind a CDN) is reachable, and code in
+the sandbox can still upload to its own account on an allowed host. See `docs/DEFERRED.md`, "Network allow list".
+
+Dep recipes get the default (internet, no LAN). Userland setup (rootfs download, `apk`/`apt-get`) is not filtered yet.
 
 ### Default seccomp filter
 `seccomp = default` returns EPERM for: kexec/module/reboot, `bpf`, `perf_event_open`, `userfaultfd`, `io_uring_*`,

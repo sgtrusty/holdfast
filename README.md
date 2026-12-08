@@ -19,7 +19,7 @@ holdfast doctor                   # what this host can do, and where holdfast ke
 
 Coding agents run in a private Alpine userland with their own persistent `$HOME`, and see only the current
 repository (`.git` read-only): `holdfast run goose`, `claude`, `opencode`, `crush`, `forgecode`, `kilocode`,
-`qwencode`, `antigravity`. They are online by default (`--net=pasta`); pass `--net=none` to cut them off, and
+`qwencode`, `antigravity`. They are online by default (`pasta`: internet, no LAN); pass `--net=none` to cut them off, and
 `pass = <KEY>` in the profile's `[env]` to give one provider key. The first run installs the agent into the
 profile's `$HOME`, so it survives across runs without touching your real config.
 
@@ -41,7 +41,7 @@ Install steps, requirements, optional tools and the Ubuntu AppArmor note: `docs/
   namespace from the same profile, and the first run copies the default state so the tool is installed once.
 - **Host mode** binds only the listed binaries and library files; **bundle mode** uses a private, hash-pinned Alpine or Debian userland.
 - Reusable pieces live in `data/`: `profile/`, `lib/` (what a tool needs) and `os/` (an OS setup).
-- **Network** is `none` by default; `pasta` gives a private namespace with internet; `ivpn` forces a WireGuard tunnel.
+- **Network** is `none` by default; `pasta` is a private namespace with internet but no LAN (`allow` narrows it to listed hosts); `ivpn` forces a WireGuard tunnel.
 - Every host path goes through a symlink-safe **policy** (`~/.ssh`, credentials, sockets, `$HOME`, `/` are refused).
 
 ## Documentation
