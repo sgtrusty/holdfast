@@ -71,7 +71,7 @@ terminal type replies into your shell (title/answerback reports) and leave mouse
 With `terminal = filter` the sandbox runs on a pty and its output goes through an allowlist parser. Passed: text, UTF-8,
 colours (SGR), cursor movement, erase/scroll, alternate screen, mouse/focus/bracketed-paste/sync modes, safe queries
 (DA, cursor position, XTVERSION, DECRQM, kitty keyboard, fg/bg colour query), charset designation, window titles
-(sanitised and prefixed `[sandbox]`). Dropped: all other OSC (52 clipboard, 8 hyperlinks, 7, 9, 99, 777, 1337, colour
+(sanitised and prefixed `[sandbox]`). Dropped: all other OSC (52 clipboard unless `[clipboard] mode = out`, 8 hyperlinks, 7, 9, 99, 777, 1337, colour
 setting, ...), DCS/APC/PM/SOS (sixel, kitty graphics, tmux passthrough), XTWINOPS (`CSI t`: title reports, resize, move),
 RIS, keyboard lock, media copy, 8-bit/C1 controls, ENQ and other C0 controls. When the sandbox ends, modes it left on are reset.
 Not covered: what the program *draws* (it can still print misleading text), and bidi overrides in terminal output.
@@ -108,6 +108,11 @@ already works through X.
 `instances = NAME …` (in `[camera]` and `[screencast]`, each on its own) limits that section to those instances; every
 other one gets `none`. Without the key all instances get it. The plain `run PROFILE` is the instance `default`.
 ## [clipboard]  `mode = none|out` · `path` (in-sandbox file, default `/tmp/clip_pipe`) · `sanitize = yes|no` (default `yes`: strip control characters, incl. ESC/CR/DEL/C1 and bidi overrides; `\n` and `\t` are kept).
+`out` takes text from two places: the file at `path`, and OSC 52 writes a terminal program prints (needs
+`terminal = filter`; how coding agents and editors copy). Either way holdfast sets your clipboard with `wl-copy` or
+`xclip`; the escape sequence never reaches your terminal, and the sandbox cannot read the clipboard.
+At most one copy per second reaches the host (the latest wins). `sanitize = yes` also drops trailing line breaks, and
+`wl-copy` is told the content is plain text rather than left to guess a type.
 ## [git]  `protect = yes|no` – re-bind every `.git` read-only under the mounted tree.
 ## [fonts]  `allow = family …` – substring match on font file paths; only these are visible.
 

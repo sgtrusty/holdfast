@@ -61,3 +61,8 @@ mode = pasta
 
 [git]
 protect = yes
+
+[clipboard]
+# Copying in the agent sets your host clipboard (needs wl-copy or xclip on the host). It cannot read it.
+# WARNING: it can replace the clipboard at any time: check what you paste. Set to none to forbid.
+mode = out

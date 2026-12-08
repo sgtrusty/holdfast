@@ -472,6 +472,7 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
     if (p.clipboard_out) {
         write_file(c.session / "clip", "", 0600);
         b.bind(c.session / "clip", p.clipboard_path);
+        log::warn("clipboard=out: programs in the sandbox can replace your host clipboard at any time; check what you paste");
     }
 
     // -- environment (--clearenv was emitted at the top: see the comment there) ----------------

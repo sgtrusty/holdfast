@@ -1,5 +1,7 @@
 // holdfast - bwrap discovery and launching
 #pragma once
+#include <functional>
+
 #include "core/argbuilder.hpp"
 #include "util/sys.hpp"
 
@@ -37,6 +39,8 @@ int run_with_signals(const Strings& argv);
 // because sudo's ticket is tied to it: a new session here would make sudo ask for the password a second time. The
 // pty then becomes the controlling terminal further in (`setsid -w -c`, see NetNs::wrap) instead of in this child.
 bool terminal_proxy_possible();
-int run_sandbox(const Strings& argv, bool filter, bool wrapper_makes_ctty = false);
+// `on_copy`: when set, the program's OSC 52 clipboard writes are handed to it (only with the filter active).
+int run_sandbox(const Strings& argv, bool filter, bool wrapper_makes_ctty = false,
+                const std::function<void(const std::string&)>& on_copy = {});
 
 }  // namespace hf

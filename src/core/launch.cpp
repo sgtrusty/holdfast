@@ -150,7 +150,7 @@ int exit_code(int status) {
 
 bool terminal_proxy_possible() { return isatty(STDIN_FILENO) && isatty(STDOUT_FILENO); }
 
-int run_sandbox(const Strings& argv, bool filter, bool wrapper_makes_ctty) {
+int run_sandbox(const Strings& argv, bool filter, bool wrapper_makes_ctty, const std::function<void(const std::string&)>& on_copy) {
     if (!filter || !terminal_proxy_possible()) return run_with_signals(argv);
 
     termios tio{};
@@ -208,6 +208,7 @@ int run_sandbox(const Strings& argv, bool filter, bool wrapper_makes_ctty) {
         RawTerm raw;
         raw.enter();
         TermFilter filt;
+        if (on_copy) filt.accept_clipboard();
         char buf[16384];
         bool in_open = true, master_open = true;
         auto pump = [&]() {                                    // pty -> filter -> terminal
@@ -215,6 +216,8 @@ int run_sandbox(const Strings& argv, bool filter, bool wrapper_makes_ctty) {
             if (r > 0) {
                 std::string o = filt.feed(buf, static_cast<size_t>(r));
                 if (!write_all(STDOUT_FILENO, o.data(), o.size())) { kill(pid, SIGHUP); master_open = false; }
+                // At most one copy per read, however many the program printed.
+                if (const std::string c = filt.take_clipboard(); !c.empty()) on_copy(c);
                 return true;
             }
             if (r < 0 && (errno == EINTR || errno == EAGAIN)) return true;

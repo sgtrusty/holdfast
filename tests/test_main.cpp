@@ -225,6 +225,29 @@ int main() {
         CHECK(!parse_profile("[profile]\nname=t\ncommand=sh\n[clipboard]\nmode=out\nsanitize=no\n", "t").clipboard_sanitize);
     });
 
+    test("clipboard: trailing newlines, rate limit, plain-text type", [] {
+        CHECK(sanitize_clipboard("rm x\n") == "rm x");
+        CHECK(sanitize_clipboard("rm x\r\n\n \t") == "rm x");                  // blanks after the newline do not save it
+        CHECK(sanitize_clipboard("a\n  b  ") == "a\n  b  ");                   // no trailing newline: left alone
+        CHECK(sanitize_clipboard("\n\n").empty());
+
+        using std::chrono::milliseconds;
+        CopyLimiter l;
+        const CopyLimiter::Clock::time_point t0{};
+        CHECK(l.take(t0).empty());
+        l.offer("one");
+        CHECK(l.take(t0) == "one");                                             // the first copy is immediate
+        l.offer("two");
+        l.offer("three");
+        CHECK(l.take(t0 + milliseconds(999)).empty());
+        CHECK(l.take(t0 + milliseconds(1000)) == "three");                      // latest wins
+        CHECK(l.take(t0 + milliseconds(5000)).empty());                         // and is copied once
+        l.offer("last");
+        CHECK(l.drain() == "last" && l.drain().empty());
+
+        CHECK((copy_argv(true) == Strings{"wl-copy", "--type", "text/plain;charset=utf-8"}));
+    });
+
     test("profile: pasta, libs, seccomp keys", [] {
         Profile d = parse_profile("[profile]\nname=t\ncommand=sh\n", "t");
         CHECK(d.libs == LibsMode::Minimal && d.seccomp == "default" && d.net == NetMode::None);
@@ -425,6 +448,21 @@ int main() {
         std::string o = split.feed("a\033]5");
         o += split.feed("2;c;eA\007x");
         CHECK(o == "ax");
+    });
+
+    test("terminal filter: OSC 52 is collected only when the clipboard is allowed, and never printed", [] {
+        TermFilter off;
+        CHECK(off.feed("a\033]52;c;Zm9v\007b") == "ab" && off.take_clipboard().empty());
+        TermFilter t;
+        t.accept_clipboard();
+        CHECK(t.feed("a\033]52;c;Zm9v\007b") == "ab" && t.take_clipboard() == "foo");
+        CHECK(t.take_clipboard().empty());                                      // handed over once
+        CHECK(t.feed("\033]52;;Zm9vYg==\033\\").empty() && t.take_clipboard() == "foob");
+        CHECK(t.feed("\033]52;c;Zm").empty() && t.feed("9v\007").empty() && t.take_clipboard() == "foo");   // split reads
+        for (const char* bad : {"\033]52;c;?\007", "\033]52;c;Zm9v!\007", "\033]52;c;Zg==Zg\007", "\033]52;x;Zm9v\007", "\033]52;Zm9v\007"})
+            CHECK(t.feed(bad).empty() && t.take_clipboard().empty());
+        CHECK(t.feed("\033]52;c;" + std::string(8000, 'A') + "\007").empty() && t.take_clipboard().size() == 6000);   // longer than other OSCs
+        CHECK(t.feed("\033]52;c;" + std::string(TermFilter::kMaxClipOsc + 8, 'A') + "\007").empty() && t.take_clipboard().empty());
     });
 
     test("terminal filter: hostile sequences are dropped", [] {

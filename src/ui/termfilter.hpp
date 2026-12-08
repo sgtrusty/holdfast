@@ -20,13 +20,22 @@ public:
     std::string feed(const std::string& s) { return feed(s.data(), s.size()); }
     std::string restore() const;                         // undo modes the program left enabled
 
+    // [clipboard] mode = out: collect OSC 52 writes. They are still never forwarded to the terminal, and the query
+    // form (which would read your clipboard back into the sandbox) stays dropped.
+    void accept_clipboard() { clipboard_ = true; }
+    // The text of the latest write since the last call, decoded but NOT sanitised; empty if none.
+    std::string take_clipboard() { std::string t; t.swap(copied_); return t; }
+
     static constexpr size_t kMaxCsi = 128, kMaxOsc = 4096, kMaxDrop = 65536, kMaxTitle = 200;
+    static constexpr size_t kMaxClipOsc = 1u << 20;      // an accepted OSC 52 only: base64 of about 768 KiB
 
 private:
     enum class St { Ground, Esc, EscInter, Csi, Osc, OscEsc, Drop, DropEsc };
     St st_ = St::Ground;
     std::string seq_;           // current escape sequence, introducer included
     std::string osc_;           // OSC payload
+    bool clipboard_ = false;
+    std::string copied_;
     size_t drop_len_ = 0;
     bool overflow_ = false;
     int utf8_cont_ = 0;         // continuation bytes still expected
