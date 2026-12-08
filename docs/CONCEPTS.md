@@ -12,7 +12,7 @@ where it came from; to customise one, copy its file into `~/.config/holdfast/pro
 One profile can hold more than one identity. `holdfast run claude` uses the instance `default`, whose state is the
 profile's own folder (`<data>/profiles/claude/`). `holdfast run claude@work` (or `--instance=work`) uses
 `<data>/profiles/claude/instances/work/`: its own `$HOME`, its own lock, its own network namespace. The profile, the
-userland and the installed tool stay shared, so a second identity costs a state copy, not a second Alpine.
+userland stays shared; the tool in `$HOME` is a copy per instance, so a second identity costs disk space, not a second userland.
 
 The first run of a new instance copies the `default` instance's `$HOME` and dep stamps and then diverges; a copy is
 refused while `default` is running, and only one sandbox per instance runs at a time. The instance is a choice made per
@@ -28,11 +28,11 @@ run, not a profile key: one file describes the app once. `holdfast print`/`check
   - the files you list in `[fs]`.
 
   Anything not listed does not exist.
-- **`mode = bundle`**: the userland is a private Alpine minirootfs, `~/.local/share/holdfast/bundles/<os>/rootfs`,
+- **`mode = bundle`**: the userland is a private Alpine or Debian rootfs, `~/.local/share/holdfast/bundles/<os>/rootfs`,
   shared by every profile that names the same `os`. There is no setup command: the first `holdfast run` creates it.
   Everything that touches the downloaded bytes runs inside sandboxes (no host process handles the tarball): a throwaway
   network-restricted sandbox downloads it over HTTPS, checks the sha256 (pin it in the `data/os` file) and extracts it,
-  then another runs `apk add` for the os packages (the one step that needs a writable userland and userns-root), and each
+  then another runs `apk add` or `apt-get` for the os packages (the one step that needs a writable userland and userns-root), and each
   `[deps] use` recipe (`data/dep`) runs as an ordinary run of the profile itself, with the recipe's own network, to install
   extra tools into its persistent `$HOME`. Day-to-day runs mount the userland read-only.
   Changing the `data/os` file makes the next run refuse until you `holdfast run --refresh PROFILE` (rebuild; changes made

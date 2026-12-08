@@ -36,11 +36,48 @@ std::string dep_stamp(const Profile& p, const DepRecipe& d) {
     return sha256_str(s);
 }
 
-// Everything the OS file declares (version, mirror, pinned hash, packages). Deps are per profile and are not part of
+// Everything the OS file declares (release or URL, pinned hash, packages). Deps are per profile and are not part of
 // it. All profiles naming the same os read the same file, so a mismatch means the file changed after the bundle was
 // built (or two data directories define the same os name differently).
 std::string bundle_spec(const Profile& p) {
-    return sha256_str(cat(p.alpine_version, "|", p.alpine_mirror, "|", p.alpine_sha256, "|", join(p.apk_packages, " ")));
+    // The Alpine text must stay exactly as it was before Debian existed, or every built userland would turn stale.
+    const std::string source = p.distro == Distro::Debian ? cat("debian|", p.debian_url, "|", p.debian_sha256)
+                                                          : cat(p.alpine_version, "|", p.alpine_mirror, "|", p.alpine_sha256);
+    return sha256_str(cat(source, "|", join(p.os_packages, " ")));
+}
+
+UserlandTarball userland_tarball(const Profile& p) {
+    if (p.distro == Distro::Debian) {
+        // A pinned tarball is one architecture's. Elsewhere the install would only fail later with "Exec format error".
+        if (host_arch() != "x86_64")
+            throw Error(cat("Debian userlands are x86_64 only so far (data/os/", p.os, ".profile); this host is ", host_arch()));
+        if (p.debian_url.rfind("https://", 0) != 0) throw ProfileError("debian_url must be an https:// URL: " + p.debian_url);
+        if (p.debian_sha256.empty()) throw ProfileError(cat("debian_sha256 is required (data/os/", p.os, ".profile)"));
+        // The cache name carries the pin: every Debian build is called rootfs.tar.gz upstream.
+        return {p.debian_url, cat("debian-rootfs-", p.debian_sha256, ".tar.gz"), p.debian_sha256, "debian"};
+    }
+    std::string branch;
+    if (!is_exact_alpine_release(p.alpine_version, &branch))
+        throw ProfileError(cat("alpine_version '", p.alpine_version, "' must be an exact release such as 3.24.3 (data/os/", p.os, ".profile)"));
+    if (p.alpine_mirror.rfind("https://", 0) != 0) throw ProfileError("alpine_mirror must be an https:// URL: " + p.alpine_mirror);
+    const std::string arch = alpine_arch();
+    const std::string ver = p.alpine_version.front() == 'v' ? p.alpine_version.substr(1) : p.alpine_version;
+    const std::string name = cat("alpine-minirootfs-", ver, "-", arch, ".tar.gz");
+    return {cat(p.alpine_mirror, "/", branch, "/releases/", arch, "/", name), name, p.alpine_sha256, "alpine"};
+}
+
+const char* package_manager(const Profile& p) { return p.distro == Distro::Debian ? "apt" : "apk"; }
+
+std::string package_install_script(const Profile& p, const Strings& packages) {
+    std::string list;
+    for (const auto& pk : packages) list += " " + shell_quote(pk);
+    if (p.distro != Distro::Debian) return "apk update\napk add --no-cache" + list + "\n";
+    // Sandbox::User: apt would drop to _apt to download, and with one mapped uid there is nobody to become.
+    // Error-Mode: `apt-get update` otherwise exits 0 when it could not fetch the indexes.
+    return "export DEBIAN_FRONTEND=noninteractive\n"
+           "apt-get -o APT::Sandbox::User=root -o APT::Update::Error-Mode=any update\n"
+           "apt-get -o APT::Sandbox::User=root install -y --no-install-recommends --" + list + "\n"
+           "apt-get clean\n";
 }
 
 void bundle_verify(const Profile& p, const Paths& paths) {
@@ -52,10 +89,11 @@ void bundle_verify(const Profile& p, const Paths& paths) {
     if (have.empty())
         throw Error(cat("the userland '", id, "' has no spec.stamp (not built by this holdfast?); ", fix));
     if (have != bundle_spec(p))
-        throw Error(cat("the userland '", id, "' was built from a different data/os/", id, ".profile (version, mirror, sha256 or packages) "
+        throw Error(cat("the userland '", id, "' was built from a different data/os/", id, ".profile (release, URL, sha256 or packages) "
                         "than the one now in use; ", fix));
-    if (!p.alpine_sha256.empty() && tar != p.alpine_sha256)
-        throw Error(cat("the userland '", id, "' was built from tarball ", tar, " but data/os/", id, ".profile pins ", p.alpine_sha256, "; ", fix));
+    const std::string& pin = p.distro == Distro::Debian ? p.debian_sha256 : p.alpine_sha256;
+    if (!pin.empty() && tar != pin)
+        throw Error(cat("the userland '", id, "' was built from tarball ", tar, " but data/os/", id, ".profile pins ", pin, "; ", fix));
 }
 
 bool bundle_installed(const Paths& paths) { return fs::exists(paths.rootfs / "bin/busybox") || fs::exists(paths.rootfs / "bin/sh"); }
@@ -78,12 +116,12 @@ if [ -f "$HF_NAME" ] && [ -n "$HF_SHA" ] && echo "$HF_SHA  $HF_NAME" | sha256sum
 else
   rm -f "$HF_NAME"
   echo "downloading $HF_NAME" >&2
-  curl -fsSL --proto =https --tlsv1.2 --retry 2 -o "$HF_NAME" "$HF_BASE/$HF_NAME"
+  curl -fsSL --proto =https --tlsv1.2 --retry 2 -o "$HF_NAME" "$HF_URL"
 fi
 want="$HF_SHA"
 if [ -z "$want" ]; then
   echo "warning: no alpine_sha256 pinned; trusting the mirror's .sha256 (integrity only, not authenticity)" >&2
-  want=$(curl -fsSL --proto =https --tlsv1.2 --retry 2 "$HF_BASE/$HF_NAME.sha256" | cut -d' ' -f1)
+  want=$(curl -fsSL --proto =https --tlsv1.2 --retry 2 "$HF_URL.sha256" | cut -d' ' -f1)
 fi
 if ! echo "$want  $HF_NAME" | sha256sum -c - >&2; then
   rm -f "$HF_NAME"
@@ -94,23 +132,17 @@ cd /work
 chmod -R u+rwX rootfs rootfs.tmp 2>/dev/null || true
 rm -rf rootfs rootfs.tmp spec.stamp tarball.sha256
 mkdir rootfs.tmp
-tar -C rootfs.tmp --no-same-owner --exclude='./dev/*' -xzf "/cache/$HF_NAME"
+tar -C rootfs.tmp --no-same-owner --exclude='./dev/*' --exclude='dev/*' -xzf "/cache/$HF_NAME"
 [ -d rootfs.tmp/bin ] || { echo "tarball does not look like a rootfs" >&2; exit 4; }
 mv rootfs.tmp rootfs
 printf '%s\n' "$want" > tarball.sha256
 echo "userland ready" >&2
 )SH";
 
-// Download, verify and extract the Alpine minirootfs INSIDE a throwaway sandbox: the host only supplies the
+// Download, verify and extract the rootfs tarball INSIDE a throwaway sandbox: the host only supplies the
 // curl/tar/sha256sum binaries, and the sandbox sees nothing of your files, only the two folders it writes.
 void fetch_and_extract(const Profile& p, const User& u, const Paths& paths, const fs::path& session) {
-    std::string branch;
-    if (!is_exact_alpine_release(p.alpine_version, &branch))
-        throw ProfileError(cat("alpine_version '", p.alpine_version, "' must be an exact release such as 3.24.3 (data/os/", p.os, ".profile)"));
-    if (p.alpine_mirror.rfind("https://", 0) != 0) throw ProfileError("alpine_mirror must be an https:// URL: " + p.alpine_mirror);
-    const std::string arch = alpine_arch();
-    const std::string ver = p.alpine_version.front() == 'v' ? p.alpine_version.substr(1) : p.alpine_version;
-    const std::string name = cat("alpine-minirootfs-", ver, "-", arch, ".tar.gz");
+    const UserlandTarball t = userland_tarball(p);
 
     ArgBuilder b;
     b.flag("--unshare-all").flag("--unshare-user").flag("--share-net").flag("--die-with-parent");
@@ -132,27 +164,27 @@ void fetch_and_extract(const Profile& p, const User& u, const Paths& paths, cons
         if (fs::exists(d)) b.ro_bind_try(d, d);                    // CA certificates for https
     write_file(session / "resolv.conf", pasta_resolv_conf(), 0644);   // network is pasta's private namespace
     b.ro_bind(session / "resolv.conf", "/etc/resolv.conf");
-    const fs::path cache = paths.cache / "alpine" / arch;
+    const fs::path cache = paths.cache / t.cache_dir / host_arch();
     make_private_dir(cache);
     make_private_dir(paths.bundle);
     b.bind(cache, "/cache").bind(paths.bundle, "/work");
     b.flag("--clearenv").setenv("HOME", "/tmp").setenv("PATH", "/usr/bin");
-    b.setenv("HF_BASE", cat(p.alpine_mirror, "/", branch, "/releases/", arch)).setenv("HF_NAME", name).setenv("HF_SHA", p.alpine_sha256);
+    b.setenv("HF_URL", t.url).setenv("HF_NAME", t.name).setenv("HF_SHA", t.sha256);
     b.command({"/bin/sh", "-c", kBootstrapScript});
 
     fs::path seccomp;
     if (p.seccomp != "none") { seccomp = session / "seccomp.bpf"; write_default_seccomp(seccomp); }
-    log::info(cat("fetching ", name, " inside a sandbox (network via pasta)"));
+    log::info(cat("fetching ", t.url, " inside a sandbox (network via pasta)"));
     const int rc = run_sandbox(as_user(u, pasta_argv(find_pasta(), launcher_argv(find_bwrap(), session, b, seccomp))),
                                p.terminal == TermMode::Filter);
-    if (rc == 3) throw Error(cat("sha256 mismatch for ", name, ": the download does not match the hash in data/os/", p.os, ".profile; nothing was installed"));
-    if (rc != 0) throw Error(cat("fetching the Alpine userland failed (exit ", rc, "); see the messages above"));
+    if (rc == 3) throw Error(cat("sha256 mismatch for ", t.url, ": the download does not match the hash in data/os/", p.os, ".profile; nothing was installed"));
+    if (rc != 0) throw Error(cat("fetching the userland failed (exit ", rc, "); see the messages above"));
 }
 
 ArgBuilder writable_args(const Profile& p, const fs::path& root, const Paths& paths, const fs::path& session) {
     ArgBuilder b;
     b.flag("--unshare-all").flag("--unshare-user").flag("--share-net").flag("--die-with-parent");
-    b.raw({"--uid", "0", "--gid", "0"});                          // apk needs to chown as "root" (userns-mapped to you)
+    b.raw({"--uid", "0", "--gid", "0"});                          // apk/apt need to be "root" (userns-mapped to you)
     b.raw({"--hostname", "holdfast-provision"});
     b.bind(root, "/");
     b.raw({"--proc", "/proc"}).raw({"--dev", "/dev"}).tmpfs("/tmp");
@@ -168,17 +200,24 @@ ArgBuilder writable_args(const Profile& p, const fs::path& root, const Paths& pa
     return b;
 }
 
-// The ONE step that is not an ordinary profile run: `apk add` for the os packages. A package manager must own the whole
+// Debian maintainer scripts need the ownership-faking filter (see seccomp.hpp); apk needs none.
+fs::path install_filter(const Profile& p, const fs::path& session) {
+    if (p.distro != Distro::Debian) return {};
+    const fs::path f = session / "install-seccomp.bpf";
+    write_install_seccomp(f);
+    return f;
+}
+
+// The ONE step that is not an ordinary profile run: installing the os packages. A package manager must own the whole
 // userland, so this sandbox is deliberately different and says so: the rootfs is bound WRITABLE at /, `--uid 0` makes it
 // userns-root (your uid mapped to 0, no real privilege), and the network is pasta's private namespace. Deps do not
 // use this; they run as the profile itself (see dep_profile).
 void install_os_packages(const Profile& p, const User& u, const Paths& paths, const fs::path& session) {
-    std::string script = "set -e\napk update\napk add --no-cache";
-    for (auto& pk : p.apk_packages) script += " " + shell_quote(pk);
-    log::info(cat("installing the os packages with apk: writable rootfs, userns-root, network via pasta (data/os/", p.os, ".profile)"));
+    log::info(cat("installing the os packages with ", package_manager(p), ": writable rootfs, userns-root, network via pasta (data/os/", p.os, ".profile)"));
     ArgBuilder b = writable_args(p, paths.rootfs, paths, session);
-    b.command({"/bin/sh", "-c", script + "\n"});
-    const int rc = run_sandbox(as_user(u, pasta_argv(find_pasta(), launcher_argv(find_bwrap(), session, b, ""))), p.terminal == TermMode::Filter);
+    b.command({"/bin/sh", "-c", "set -e\n" + package_install_script(p, p.os_packages)});
+    const int rc = run_sandbox(as_user(u, pasta_argv(find_pasta(), launcher_argv(find_bwrap(), session, b, install_filter(p, session)))),
+                               p.terminal == TermMode::Filter);
     if (rc != 0) throw Error(cat("installing the os packages failed (exit ", rc, "); see the messages above and check data/os/", p.os, ".profile"));
 }
 
@@ -241,9 +280,10 @@ static bool entry_exists(const fs::path& p) {
 // The layer of installing into `installed` over `base`, in overlayfs upper-dir form: new and changed entries as they
 // are (symlinks stay symlinks and resolve inside the sandbox), and a 0:0 character device (a "whiteout") for every
 // entry the install removed. Parent directories exist only as far as needed to hold those.
-// Bookkeeping dirs (apk's db/cache) and the places the install sandbox itself mounts are never part of a layer.
+// Bookkeeping dirs (the package manager's db/cache) and the places the install sandbox itself mounts are never part of a layer.
 void write_delta(const fs::path& base, const fs::path& installed, const fs::path& delta_root) {
     static const std::set<std::string> kExclude = {"lib/apk", "usr/lib/apk", "var/lib/apk", "var/cache/apk", "var/log", "etc/apk",
+                                                   "var/lib/dpkg", "var/lib/apt", "var/cache/apt", "var/cache/debconf", "etc/apt",
                                                    "dev", "proc", "sys", "tmp", "run", "home", "root", "var/tmp", "var/run"};
     // The only top-level directories plan.cpp mounts. A change anywhere else would be silently lost, so it is refused.
     static const std::set<std::string> kRoots = {"bin", "sbin", "lib", "lib64", "usr", "etc", "var", "opt", "srv"};
@@ -305,20 +345,19 @@ void write_delta(const fs::path& base, const fs::path& installed, const fs::path
 
 void install_package_dep(const Profile& p, const DepRecipe& d, const User& u, const Paths& paths, const fs::path& session) {
     const fs::path copy = session / "userland-copy";
-    log::info(cat("dep '", d.name, "': installing ", join(d.packages, " "), " into a COPY of the userland (apk, writable, "
-                  "userns-root, pasta); the shared userland stays untouched"));
+    log::info(cat("dep '", d.name, "': installing ", join(d.packages, " "), " into a COPY of the userland (", package_manager(p),
+                  ", writable, userns-root, pasta); the shared userland stays untouched"));
     copy_tree(paths.rootfs, copy);
     std::string script = "set -e\n";
     for (const auto& n : d.needs)
         script += cat("command -v ", shell_quote(n), " >/dev/null 2>&1 || { echo ",
                       shell_quote(cat("dep '", d.name, "' needs '", n, "' in the userland: add its package to data/os/", p.os, ".profile")),
                       " >&2; exit 5; }\n");
-    script += "apk update\napk add --no-cache";
-    for (auto& pk : d.packages) script += " " + shell_quote(pk);
-    script += "\n";
+    script += package_install_script(p, d.packages);
     ArgBuilder b = writable_args(p, copy, paths, session);
     b.command({"/bin/sh", "-c", script});
-    const int rc = run_sandbox(as_user(u, pasta_argv(find_pasta(), launcher_argv(find_bwrap(), session, b, ""))), p.terminal == TermMode::Filter);
+    const int rc = run_sandbox(as_user(u, pasta_argv(find_pasta(), launcher_argv(find_bwrap(), session, b, install_filter(p, session)))),
+                               p.terminal == TermMode::Filter);
     if (rc != 0)
         throw Error(cat("dep '", d.name, "' failed (exit ", rc, "); see the messages above, fix data/dep/", d.name, ".profile and run again"));
     const fs::path dep_dir = paths.state / "deps" / d.name;
@@ -375,7 +414,7 @@ void bundle_ensure(const Profile& p, const User& u, const Paths& paths, bool ref
     const bool installed = bundle_installed(paths);
     if (dry) {                                                     // print / check never download or install anything
         if (!installed)
-            throw Error(cat("the Alpine userland for '", state_label(p), "' is not set up yet; run the profile once (holdfast run ", state_label(p), ") and it is created"));
+            throw Error(cat("the userland for '", state_label(p), "' is not set up yet; run the profile once (holdfast run ", state_label(p), ") and it is created"));
         bundle_verify(p, paths);
         return;
     }
@@ -400,14 +439,14 @@ void bundle_ensure(const Profile& p, const User& u, const Paths& paths, bool ref
     make_private_dir(paths.state);
     struct Scratch { fs::path d; ~Scratch() { std::error_code ec; fs::remove_all(d, ec); } } sc{make_session_dir(u, paths, p.name + "-setup")};
     if (rebuild) {
-        log::info(installed ? "rebuilding the Alpine userland (its definition changed)" : "first run: setting up the Alpine userland");
+        log::info(installed ? "rebuilding the userland (its definition changed)" : "first run: setting up the userland");
         fetch_and_extract(p, u, paths, sc.d);
         write_file(paths.bundle / "spec.stamp", bundle_spec(p) + "\n", 0600);
         std::error_code ec;
         fs::remove(paths.bundle / "packages.stamp", ec);           // a fresh rootfs has none of the packages
     }
     if (packages_due) {
-        if (!p.apk_packages.empty()) install_os_packages(p, u, paths, sc.d);
+        if (!p.os_packages.empty()) install_os_packages(p, u, paths, sc.d);
         write_file(paths.bundle / "packages.stamp", bundle_spec(p) + "\n", 0600);
     }
     for (const DepRecipe* d : due) {

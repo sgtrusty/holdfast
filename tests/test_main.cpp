@@ -1,9 +1,15 @@
 // Minimal dependency-free test runner.
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <set>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "cli/args.hpp"
@@ -335,6 +341,77 @@ int main() {
 #endif
     });
 
+    test("seccomp: the Debian install filter fakes ownership calls and keeps the denylist", [] {
+        const Strings& fake = seccomp_fake_root_calls();
+        for (const auto& n : fake) CHECK(std::find(seccomp_denylist().begin(), seccomp_denylist().end(), n) == seccomp_denylist().end());
+#ifdef HOLDFAST_HAVE_SECCOMP
+        char tmpl[] = "/tmp/hf-sci-XXXXXX";
+        std::string dir = mkdtemp(tmpl);
+        write_install_seccomp(dir + "/i.bpf");
+        write_file(dir + "/owned", "x", 0600);
+        std::string bpf = read_file(dir + "/i.bpf");
+        std::vector<sock_filter> code(bpf.size() / sizeof(sock_filter));
+        std::memcpy(code.data(), bpf.data(), code.size() * sizeof(sock_filter));
+        const std::string file = dir + "/owned";
+        const pid_t pid = fork();                                              // a filter cannot be removed: load it in a child
+        if (pid == 0) {
+            sock_fprog prog{static_cast<unsigned short>(code.size()), code.data()};
+            if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) != 0) _exit(77);
+            const uid_t uid = getuid();
+            struct stat st{};
+            if (chown(file.c_str(), uid + 1, uid + 1) != 0) _exit(1);          // reports success ...
+            if (stat(file.c_str(), &st) != 0 || st.st_uid != uid) _exit(2);    // ... and did nothing
+            if (setuid(uid + 1) != 0 || getuid() != uid) _exit(3);
+            if (syscall(SYS_kexec_load, 0, 0, nullptr, 0) != -1 || errno != EPERM) _exit(4);
+            _exit(0);
+        }
+        int status = 0;
+        CHECK(pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status));
+        if (WEXITSTATUS(status) == 77) std::printf("  skipped: this kernel/sandbox does not allow loading a filter\n");
+        else CHECK(WEXITSTATUS(status) == 0);
+        fs::remove_all(dir);
+#else
+        THROWS(Error, write_install_seccomp("/tmp/never"));
+#endif
+    });
+
+    test("data/os: a Debian userland is pinned, fetched and installed with apt", [] {
+        const std::string sha(64, 'b'), url = "https://example.org/rootfs.tar.gz";
+        const std::string head = "[os]\nkind = bundle\n", good = head + "debian_url = " + url + "\ndebian_sha256 = " + sha + "\npackages = i3-wm\n";
+        OsDef o = parse_os(good, "t", "deb");
+        CHECK(o.distro == Distro::Debian && o.debian_url == url && o.debian_sha256 == sha && o.packages == Strings{"i3-wm"});
+        THROWS(ProfileError, parse_os(head + "debian_url = " + url + "\n", "t", "x"));                     // no pin, no userland
+        THROWS(ProfileError, parse_os(head + "debian_sha256 = " + sha + "\n", "t", "x"));
+        THROWS(ProfileError, parse_os(head + "debian_url = http://example.org/r.tar.gz\ndebian_sha256 = " + sha + "\n", "t", "x"));
+        THROWS(ProfileError, parse_os(head + "debian_url = " + url + "\ndebian_sha256 = abc\n", "t", "x"));
+        THROWS(ProfileError, parse_os(good + "alpine_version = 3.24.3\n", "t", "x"));                      // one family only
+        THROWS(ProfileError, parse_os(good + "alpine_mirror = https://x\n", "t", "x"));
+        THROWS(ProfileError, parse_os("[os]\nkind = host\nid = a\ndebian_url = " + url + "\n", "t", "x"));
+
+        Profile a;                                                             // Alpine
+        a.alpine_version = "3.24.3"; a.alpine_sha256 = sha; a.os_packages = {"git", "curl"};
+        // The exact pre-Debian text: changing it would force every existing userland to be rebuilt.
+        CHECK(bundle_spec(a) == sha256_str("3.24.3|https://dl-cdn.alpinelinux.org/alpine|" + sha + "|git curl"));
+        CHECK(userland_tarball(a).cache_dir == "alpine");
+        CHECK(userland_tarball(a).url.rfind("https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/", 0) == 0);
+        CHECK((package_install_script(a, {"git"}) == "apk update\napk add --no-cache git\n") && std::string(package_manager(a)) == "apk");
+
+        Profile d;
+        d.distro = Distro::Debian; d.debian_url = url; d.debian_sha256 = sha; d.os_packages = o.packages;
+        Profile d2 = d; d2.debian_url += "x";
+        CHECK(bundle_spec(d) != bundle_spec(a) && bundle_spec(d) != bundle_spec(d2));
+        if (host_arch() == "x86_64") {
+            const UserlandTarball t = userland_tarball(d);
+            CHECK(t.url == url && t.sha256 == sha && t.cache_dir == "debian" && t.name.find(sha) != std::string::npos);
+        } else {
+            THROWS(Error, userland_tarball(d));
+        }
+        const std::string s = package_install_script(d, {"a", "b; rm -rf /"});
+        CHECK(std::string(package_manager(d)) == "apt");
+        CHECK(s.find("install -y --no-install-recommends -- a 'b; rm -rf /'\n") != std::string::npos);   // quoted, after --
+        CHECK(s.find("APT::Sandbox::User=root") != std::string::npos && s.find("APT::Update::Error-Mode=any") != std::string::npos);
+    });
+
     test("terminal filter: allowlist passes what TUIs need", [] {
         auto f = [](const std::string& in) { TermFilter t; return t.feed(in); };
         for (const char* ok : {"hello\r\n\t\033[1;31mred\033[0m", "\033[1;38;2;1;2;3mx\033[4:3mu\033[0m", "\033[?1049h\033[2J\033[H\033[?1049l",
@@ -529,6 +606,8 @@ int main() {
         fs::create_symlink("tool", base / "usr/bin/ret");
         fs::create_symlink("/bin/busybox", inst / "usr/bin/ret");              // retargeted
         fs::create_directories(inst / "lib/apk/db");                           // bookkeeping
+        fs::create_directories(inst / "var/lib/dpkg");
+        write_file(inst / "var/lib/dpkg/status", "db", 0644);
         write_file(inst / "lib/apk/db/installed", "db", 0644);
         fs::create_directories(inst / "home/u");                               // the install sandbox's own mount point
         std::string big(20u << 20, 'a');                                      // a binary past read_file's limit
@@ -546,6 +625,7 @@ int main() {
         CHECK(!fs::exists(delta / "etc/same"));
         CHECK(fs::symlink_status(delta / "usr/bin/same").type() == fs::file_type::not_found);
         CHECK(!fs::exists(delta / "lib/apk"));
+        CHECK(!fs::exists(delta / "var/lib/dpkg"));
         CHECK(!fs::exists(delta / "home"));
         CHECK(!fs::exists(delta / "usr/bin/big-same"));
         CHECK(fs::file_size(delta / "usr/bin/big-changed") == big.size());
@@ -585,7 +665,7 @@ int main() {
         Profile p = parse_profile(a, "t"), q = parse_profile("[profile]\nname=two\nmode=bundle\ncommand=sh\nos=alpine-x\n[deps]\nuse = hello hello\n", "t");
         Profile y = parse_profile("[profile]\nname=three\nmode=bundle\ncommand=sh\nos=alpine-y\n", "t");
         for (Profile* x : {&p, &q, &y}) resolve_profile_data(*x, {r.d});
-        CHECK(p.alpine_version == "3.24.3" && p.alpine_sha256 == std::string(64, 'a') && p.apk_packages == (Strings{"git", "curl"}) && p.bundle_id == "alpine-x");
+        CHECK(p.alpine_version == "3.24.3" && p.alpine_sha256 == std::string(64, 'a') && p.os_packages == (Strings{"git", "curl"}) && p.bundle_id == "alpine-x");
         User u = fake_user();
         Paths pa = make_paths(u, p.name, p.bundle_id), pb = make_paths(u, q.name, q.bundle_id);
         CHECK(pa.rootfs == pb.rootfs && pa.home != pb.home);                               // userland shared, $HOME never
@@ -598,7 +678,7 @@ int main() {
         CHECK(dep_stamp(q, q.deps[0]) != dep_stamp(other_home, q.deps[0]));                // installed into $HOME: the path is part of the stamp
         {   // a `packages` dep is a diff over the userland, so its stamp also covers the os spec it was diffed against
             DepRecipe pd = parse_dep("[dep]\nos = alpine-x\npackages = x\n[network]\nmode = pasta\n", "t", "pkg");
-            Profile other_os = p; other_os.apk_packages = {"git", "curl", "extra"};
+            Profile other_os = p; other_os.os_packages = {"git", "curl", "extra"};
             CHECK(dep_stamp(p, pd) != dep_stamp(other_os, pd));                            // different os packages => re-diff
             DepRecipe pd2 = q.deps[0]; pd2.packages = {"x"}; pd2.run.clear(); pd2.net = NetMode::Pasta;
             pd2.digest = sha256_str("pkg|pasta|x||");                                      // digest is internal: keep consistent
@@ -827,6 +907,13 @@ int main() {
             if (e.path().extension() != ".profile") continue;
             Profile q = parse_profile(read_file(e.path()), e.path().string());
             if (!q.display_use.empty()) CHECK(fs::exists("data/display/" + q.display_use + ".profile"));
+        }
+        for (const auto& e : fs::directory_iterator("data/profile")) {                    // bundle profiles: os and deps agree
+            if (e.path().extension() != ".profile") continue;
+            Profile q = parse_profile(read_file(e.path()), e.path().string());
+            if (q.root != RootMode::Bundle) continue;
+            try { resolve_profile_data(q, {"data"}); validate_profile(q, false); }
+            catch (const Error& ex) { CHECK(!"shipped profile must resolve"); std::printf("  %s: %s\n", e.path().c_str(), ex.what()); }
         }
         Profile lw = parse_profile(read_file("data/profile/librewolf-ivpn.profile"), "librewolf-ivpn");
         CHECK(lw.disable_userns);                                                         // the browser never gets nested user namespaces

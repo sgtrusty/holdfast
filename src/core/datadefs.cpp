@@ -103,6 +103,7 @@ OsDef parse_os(const std::string& text, const std::string& origin, const std::st
             kind_seen = true;
         }
     if (!kind_seen) throw ProfileError(origin + ": [os] kind = host|bundle is required");
+    bool alpine_keys = false;
     for (const IniLine& l : lines) {
         if (l.section == "os") {
             if (l.key == "kind") continue;
@@ -116,11 +117,19 @@ OsDef parse_os(const std::string& text, const std::string& origin, const std::st
                 o.version = l.value;
             } else if (o.kind == OsKind::Bundle && l.key == "alpine_version") {
                 o.alpine_version = l.value;
+                alpine_keys = true;
             } else if (o.kind == OsKind::Bundle && l.key == "alpine_mirror") {
                 o.alpine_mirror = l.value;
+                alpine_keys = true;
             } else if (o.kind == OsKind::Bundle && l.key == "alpine_sha256") {
                 o.alpine_sha256 = lower(l.value);
+                alpine_keys = true;
                 if (!is_hex(o.alpine_sha256, 64)) bad(l, origin, "must be 64 hex chars");
+            } else if (o.kind == OsKind::Bundle && l.key == "debian_url") {
+                o.debian_url = l.value;
+            } else if (o.kind == OsKind::Bundle && l.key == "debian_sha256") {
+                o.debian_sha256 = lower(l.value);
+                if (!is_hex(o.debian_sha256, 64)) bad(l, origin, "must be 64 hex chars");
             } else if (o.kind == OsKind::Bundle && l.key == "packages") {
                 words(o.packages, l.value);
             } else {
@@ -143,7 +152,13 @@ OsDef parse_os(const std::string& text, const std::string& origin, const std::st
     }
     if (o.kind == OsKind::Host && o.id.empty())
         throw ProfileError(origin + ": [os] id (the /etc/os-release ID) is required for kind = host");
-    if (o.kind == OsKind::Bundle) {
+    if (!o.debian_url.empty() || !o.debian_sha256.empty()) o.distro = Distro::Debian;   // only legal for kind = bundle
+    if (o.kind == OsKind::Bundle && o.distro == Distro::Debian) {
+        if (alpine_keys) throw ProfileError(origin + ": [os] alpine_* and debian_* describe different userlands; keep one family");
+        if (o.debian_url.rfind("https://", 0) != 0) throw ProfileError(origin + ": [os] debian_url must be an https:// URL of a rootfs .tar.gz");
+        // Unlike Alpine there is no mirror-side .sha256 to fall back on: the pin alone says what you meant to run.
+        if (o.debian_sha256.empty()) throw ProfileError(origin + ": [os] debian_sha256 is required (sha256sum of the tarball)");
+    } else if (o.kind == OsKind::Bundle) {
         if (!is_exact_alpine_release(o.alpine_version))
             throw ProfileError(origin + ": [os] alpine_version must be an exact release such as 3.24.3 "
                                         "(moving aliases like latest-stable cannot be pinned or shared)");
@@ -194,9 +209,9 @@ DepRecipe parse_dep(const std::string& text, const std::string& origin, const st
         throw ProfileError(origin + ": [dep] needs [install] run = ... (a $HOME install) or packages = ... (a userland package install)");
     if (!d.packages.empty() && !d.run.empty())
         throw ProfileError(origin + ": [dep] cannot combine packages = ... and run = ...: packages installs into a copy of the userland, run installs into $HOME");
-    // packages mode installs with apk over the network into a copy of the userland; refuse a silent offline install.
+    // packages mode installs with apk or apt over the network into a copy of the userland; refuse a silent offline install.
     if (!d.packages.empty() && d.net != NetMode::Pasta)
-        throw ProfileError(origin + ": [dep] packages = ... installs with apk over the network, so it needs [network] mode = pasta");
+        throw ProfileError(origin + ": [dep] packages = ... installs over the network, so it needs [network] mode = pasta");
     d.digest = sha256_str(cat(d.os, "|", d.net == NetMode::Pasta ? "pasta" : "none", "|", join(d.packages, " "), "|",
                               join(d.needs, " "), "|", join(d.run, "\n")));
     return d;
@@ -357,10 +372,13 @@ void resolve_profile_data(Profile& p, const Strings& roots) {
             throw ProfileError(cat("bundle profile '", p.name, "' needs [profile] os = NAME (a kind = bundle file in data/os/)"));
         OsDef o = load_os(p.os, roots);
         if (o.kind != OsKind::Bundle) throw ProfileError(cat("os '", p.os, "' is a host OS definition; a bundle profile needs kind = bundle"));
+        p.distro = o.distro;
+        p.debian_url = o.debian_url;
+        p.debian_sha256 = o.debian_sha256;
         p.alpine_version = o.alpine_version;
         p.alpine_mirror = o.alpine_mirror;
         p.alpine_sha256 = o.alpine_sha256;
-        p.apk_packages = o.packages;
+        p.os_packages = o.packages;
         p.bundle_id = o.name;                       // every profile naming this os shares one userland
         std::set<std::string> seen_dep;
         p.deps.clear();

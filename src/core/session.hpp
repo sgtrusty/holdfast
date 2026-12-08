@@ -29,7 +29,7 @@ void apply_instance(Profile& p, const RunOptions& o);
 
 // The command `--debug` runs: bash if the profile can run it, else sh. It never adds a binary to the sandbox, because a
 // debug shell that quietly changed what the profile gets would defeat the point. Host mode needs `bash` or `sh` in
-// [bin] allow (Error otherwise); a bundle userland brings its own shell (Alpine: busybox sh, bash if installed).
+// [bin] allow (Error otherwise); a bundle userland brings its own shell (Alpine: busybox sh, bash if installed; Debian: dash, bash).
 Strings debug_shell(const Profile& p);
 
 int run_profile(Profile p, RunOptions o);

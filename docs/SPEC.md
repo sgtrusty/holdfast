@@ -27,7 +27,7 @@ src/
   core/plan.{hpp,cpp}     Profile+PlanCtx -> bwrap argv (rootfs, identity, home, mounts, git guard,
                           fonts, display, audio, clipboard, env); git/font/xauth helpers
   core/launch.{hpp,cpp}   bwrap discovery/version, args-file trampoline, signal-forwarding runner
-  core/bundle.{hpp,cpp}   Alpine fetch/verify/extract, provisioning stage, stamp, purge
+  core/bundle.{hpp,cpp}   Alpine/Debian fetch/verify/extract, provisioning stage, stamp, purge
   core/session.{hpp,cpp}  run_profile orchestration, validate_profile, net_test, doctor
   net/netns.{hpp,cpp}     WireGuard config parsing/sanitising, NetNs lifecycle, kill switch, self-test
   protocol/display/       display.{hpp,cpp} (Setup/Backend/open/validate), x11.{hpp,cpp} (Xephyr, host X11, xauth), wayland.{hpp,cpp} (host socket)
@@ -113,6 +113,10 @@ Binaries and system defaults are bound by holdfast itself and bypass the user-mo
 but binaries are still checked against the deny set.
 
 ## 8. Bundle subsystem
+
+The description below is for Alpine. A Debian userland (`debian_url` + `debian_sha256`, cache `<data>/cache/debian/`)
+goes through the same bootstrap sandbox and stamps (`spec.stamp = sha256("debian"|url|pin|packages)`), and installs with
+`apt-get`; see `docs/DATA.md`.
 
 Layout: `<data>/cache/alpine/<arch>/alpine-minirootfs-X.Y.Z-<arch>.tar.gz`,
 `<data>/bundles/<os>/{rootfs,spec.stamp,tarball.sha256}`, `<data>/profiles/<name>/{home,deps/}`, and for a named instance

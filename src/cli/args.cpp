@@ -33,7 +33,7 @@ void print_usage(FILE* f) {
 
     head("RUN");
     row("run PROFILE[@INSTANCE] [-- CMD...]", "run a sandbox (CMD overrides the profile)");
-    row("run --refresh PROFILE", "bundle profiles: rebuild the Alpine userland first");
+    row("run --refresh PROFILE", "bundle profiles: rebuild the userland first");
     row("print PROFILE", "show the exact bwrap argv, change nothing");
     row("check PROFILE", "validate a profile");
 

@@ -7,7 +7,7 @@ an extra tool gets installed**, so that nothing host-specific is copied into pro
 data/
   profile/NAME.profile   intent: mounts, network, display, [bin] allow, [libs] use, [deps] use, [profile] os
   lib/NAME.profile       what one tool/library family needs (hand-written, distro-neutral)
-  os/NAME.profile        one OS setup: a bundle's pinned Alpine + packages, or a host distro's resolved library files
+  os/NAME.profile        one OS setup: a bundle's pinned Alpine or Debian + packages, or a host distro's resolved library files
   dep/NAME.profile       one install step for a bundle profile (build or fetch a tool into its $HOME)
   display/NAME.profile   one kind of display: a private Xephyr (+ window manager) or your real session
 ```
@@ -60,7 +60,7 @@ fails with the "scan this system" message instead of an empty section.
 
 ## `data/os/NAME.profile`
 
-**Bundle** (the shared Alpine userland; replaces the old inline `[bundle]` keys):
+**Bundle** (a shared userland, Alpine or Debian; replaces the old inline `[bundle]` keys):
 
 ```ini
 [os]
@@ -70,9 +70,24 @@ alpine_sha256  = f8e1caf...        # pin the tarball (strongly recommended; with
 packages = ca-certificates build-base git bash curl go rust cargo
 ```
 
+**Debian bundle** (glibc, for apps that only publish glibc builds, which cannot run on Alpine's musl):
+
+```ini
+[os]
+kind = bundle
+debian_url    = https://.../<commit>/trixie/slim/oci/blobs/rootfs.tar.gz   # one exact rootfs .tar.gz, https only
+debian_sha256 = 40748add...                                                # required: there is no other check
+packages = ca-certificates curl libgtk-3-0t64
+```
+
+`debian_*` and `alpine_*` keys cannot be mixed. x86_64 only. Packages are installed with `apt-get install
+--no-install-recommends`. That one install sandbox also gets a seccomp filter (the default denylist plus ownership and
+identity calls that do nothing and report success), because it maps a single uid and Debian maintainer scripts `chown`
+to system users. No profile run ever uses that filter. Shipped: `debian-13-gui`.
+
 Every profile with `[profile] os = NAME` shares `<data>/bundles/NAME/rootfs`; the fake `$HOME` and the deps installed into
 it stay per profile. The first `holdfast run` of any of them creates the userland (inside sandboxes), and
-each later run verifies it was built from this file's current version/mirror/sha256/packages, refusing otherwise. After
+each later run verifies it was built from this file's current release or URL, sha256 and packages, refusing otherwise. After
 editing the file, `holdfast run --refresh PROFILE` rebuilds it for every profile sharing it (changes made inside are discarded).
 
 **Host** (the saved file list: which concrete files each lib needs on one distro and architecture):
@@ -141,7 +156,7 @@ What happens, per dep:
 
 ### `packages = ...`: a package layer instead of a $HOME install
 
-`[dep] packages = foo bar` installs those apk packages into a **throwaway copy** of the profile's os userland (the same
+`[dep] packages = foo bar` installs those packages (apk or apt, by the userland) into a **throwaway copy** of the profile's os userland (the same
 writable, userns-root, pasta sandbox that installs the os packages — still no host root, no `sudo`), then keeps **only the
 files that changed** as the dep's artifact:
 
@@ -167,7 +182,7 @@ files that changed** as the dep's artifact:
 
 `holdfast list deps` shows what is available.
 
-**The one special step is not a dep:** installing the `data/os` file's `packages` with `apk add`. A package manager must own
+**The one special step is not a dep:** installing the `data/os` file's `packages` with `apk add` or `apt-get`. A package manager must own
 the whole userland, so that sandbox is deliberately different: the rootfs is writable, `--uid 0` makes it userns-root (your
 uid mapped to 0, no real privilege), and the network is pasta's. holdfast says so when it runs; it lives in
 `install_os_packages()` in `src/core/bundle.cpp`.

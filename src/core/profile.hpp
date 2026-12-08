@@ -7,6 +7,7 @@
 namespace hf {
 
 enum class RootMode { Host, Bundle };
+enum class Distro { Alpine, Debian };             // what a bundle userland is built from (musl/apk or glibc/apt)
 enum class NetMode { None, Host, Pasta, Ivpn };
 enum class LibsMode { Minimal, Full };
 enum class TermMode { Filter, Passthrough };
@@ -29,7 +30,7 @@ struct DepRecipe {
     std::string os;                // the userland it is built for; the using profile must name the same os
     NetMode net = NetMode::None;   // [network] mode: none (default) or pasta
     Strings needs;                 // commands that must already exist in the userland (its packages come from data/os)
-    Strings packages;              // [dep] packages: apk names installed into a COPY of the userland; the diff becomes the dep
+    Strings packages;              // [dep] packages: apk/apt names installed into a COPY of the userland; the diff becomes the dep
     Strings run;                   // shell lines, run once with the profile's identity and $HOME
     std::string digest;            // hash of os+net+needs+run: a changed recipe is detected, never silently re-run
 };
@@ -110,10 +111,13 @@ struct Profile {
     // Everything below is NOT parsed from the profile: resolve_profile_data() fills it from the profile's data/os file
     // (bundle kind) and its data/dep recipes, so one OS setup and each install step are declared exactly once.
     std::string bundle_id;         // = the os name; every profile naming the same os shares one userland
+    Distro distro = Distro::Alpine;
     std::string alpine_version;
     std::string alpine_mirror = "https://dl-cdn.alpinelinux.org/alpine";
     std::string alpine_sha256;     // optional pin of the minirootfs tarball
-    Strings apk_packages;
+    std::string debian_url;        // Debian: https URL of one exact rootfs tarball
+    std::string debian_sha256;     // and its required pin
+    Strings os_packages;           // installed with the userland's own package manager
     std::vector<DepRecipe> deps;   // in `use` order
 };
 

@@ -122,7 +122,7 @@ int main(int argc, char** argv) {
             o.dry = true; o.yes = true; o.command = o.command.empty() ? Strings{} : o.command;
             if (p.command.empty()) o.command = {"true"};
             if (p.root == RootMode::Bundle && !fs::exists(make_paths(resolve_user(), p.name, p.bundle_id, p.instance).rootfs))
-                std::fprintf(stderr, "note: the Alpine userland is not set up yet; it is created the first time you run this profile\n");
+                std::fprintf(stderr, "note: the userland is not set up yet; it is created the first time you run this profile\n");
             else
                 run_profile(p, o);
             const Style st = style_for(stderr);

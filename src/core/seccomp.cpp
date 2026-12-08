@@ -45,7 +45,19 @@ const Strings& seccomp_denylist() {
     return v;
 }
 
-void write_default_seccomp(const fs::path& out) {
+// Ownership and identity changes a Debian maintainer script may make. The install sandbox maps exactly one uid, so the
+// kernel would refuse them (EINVAL) and dpkg would abort.
+const Strings& seccomp_fake_root_calls() {
+    static const Strings v = {
+        "chown", "fchown", "lchown", "fchownat", "setuid", "setgid", "setreuid", "setregid",
+        "setresuid", "setresgid", "setfsuid", "setfsgid", "setgroups",
+    };
+    return v;
+}
+
+namespace {
+
+void write_filter(const fs::path& out, bool fake_root) {
 #ifdef HOLDFAST_HAVE_SECCOMP
     scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_ALLOW);
     if (!ctx) throw Error("seccomp_init failed");
@@ -56,6 +68,14 @@ void write_default_seccomp(const fs::path& out) {
         int nr = seccomp_syscall_resolve_name(name.c_str());
         if (nr < 0) continue;                                   // unknown or not implemented on this architecture
         if (int rc = seccomp_rule_add(ctx, SCMP_ACT_ERRNO(EPERM), nr, 0); rc < 0) fail(name.c_str(), rc);
+    }
+    if (fake_root) {
+        for (const std::string& name : seccomp_fake_root_calls()) {
+            int nr = seccomp_syscall_resolve_name(name.c_str());
+            if (nr < 0) continue;
+            // errno 0: the call is not executed and reports success.
+            if (int rc = seccomp_rule_add(ctx, SCMP_ACT_ERRNO(0), nr, 0); rc < 0) fail(name.c_str(), rc);
+        }
     }
     // TIOCSTI / TIOCLINUX inject keystrokes into the controlling terminal. --new-session already blocks this,
     // but profiles may set new_session = no (interactive shells), so close it here as well.
@@ -79,9 +99,15 @@ void write_default_seccomp(const fs::path& out) {
     if (rc < 0) fail("export", rc);
 #else
     (void)out;
+    (void)fake_root;
     throw Error("this holdfast was built without libseccomp, so the default seccomp filter is unavailable; "
                 "rebuild with libseccomp-dev installed (see README), or set `seccomp = none` in the profile to run without a filter");
 #endif
 }
+
+}  // namespace
+
+void write_default_seccomp(const fs::path& out) { write_filter(out, false); }
+void write_install_seccomp(const fs::path& out) { write_filter(out, true); }
 
 }  // namespace hf

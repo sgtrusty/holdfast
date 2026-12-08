@@ -9,6 +9,7 @@ warning.
 holdfast run lazyvim              # offline editor, current dir mounted at /shared, .git read-only
 holdfast run --net=pasta lazyvim  # same, online ("sync" mode) through a private pasta netns
 holdfast run librewolf-ivpn       # amnesic browser, nested X, all traffic via a WireGuard netns
+holdfast run waterfox@work        # browser in a private Debian userland; waterfox@fun is a separate identity
 holdfast run lazygit-dev          # first run sets up its private Alpine userland (in sandboxes), then runs in it
 holdfast run lazygit              # host lazygit: only the current repo is mounted, .git stays writable
 holdfast run --debug lazyvim      # a shell (bash, else sh) inside that exact sandbox, to test or configure
@@ -38,7 +39,7 @@ Install steps, requirements, optional tools and the Ubuntu AppArmor note: `docs/
 - A **profile** (`.profile`, INI) declares one sandbox; unknown keys are errors.
 - **Instances**: `holdfast run claude` is the `default` one; `holdfast run claude@work` gets its own `$HOME` and network
   namespace from the same profile, and the first run copies the default state so the tool is installed once.
-- **Host mode** binds only the listed binaries and library files; **bundle mode** uses a private, hash-pinned Alpine userland.
+- **Host mode** binds only the listed binaries and library files; **bundle mode** uses a private, hash-pinned Alpine or Debian userland.
 - Reusable pieces live in `data/`: `profile/`, `lib/` (what a tool needs) and `os/` (an OS setup).
 - **Network** is `none` by default; `pasta` gives a private namespace with internet; `ivpn` forces a WireGuard tunnel.
 - Every host path goes through a symlink-safe **policy** (`~/.ssh`, credentials, sockets, `$HOME`, `/` are refused).

@@ -13,8 +13,8 @@ describes the app once and `default`/`work` are separate state dirs. See `docs/C
 |---|---|---|
 | name | file stem | `[a-z0-9][a-z0-9_-]{0,31}`; names state dirs and the netns |
 | description | | shown by `list` |
-| mode | `host` | `host` (whitelist host binaries/libs) or `bundle` (private Alpine) |
-| os | | `data/os/NAME.profile`. **Bundle profiles: required**, names the shared Alpine userland (version, pinned hash, packages). Host profiles: optional pin of the OS lock to use; default is the entry matching the host's `/etc/os-release`. |
+| mode | `host` | `host` (whitelist host binaries/libs) or `bundle` (private Alpine or Debian userland) |
+| os | | `data/os/NAME.profile`. **Bundle profiles: required**, names the shared userland (release or URL, pinned hash, packages). Host profiles: optional pin of the OS lock to use; default is the entry matching the host's `/etc/os-release`. |
 | command | | argv, shell-style quoting; replaced by `-- CMD…` on the CLI |
 | hostname | `holdfast` | UTS hostname inside |
 | terminal | `filter` | `filter`: when stdin/stdout are terminals the program runs on a fresh pty (its own controlling tty) and everything it prints is filtered, see "Terminal filter" below. `passthrough`: the sandbox writes straight to your terminal (not recommended). |
@@ -101,13 +101,13 @@ once as an ordinary run of this profile (its userland read-only, its `$HOME`, yo
 only the network and the command taken from the recipe, and is stamped on its own: a newly added dep installs on the next run;
 an edited recipe is refused until `holdfast run --refresh PROFILE` runs the recipes again. The recipe's `os` must equal this
 profile's. A host-mode profile cannot use deps. A recipe may instead declare `packages = name …` (requires `[network] mode =
-pasta`): holdfast installs those apk packages into a *copy* of the userland and keeps only the changed files as a read-only
+pasta`): holdfast installs those apk/apt packages into a *copy* of the userland and keeps only the changed files as a read-only
 layer mounted over the shared userland — the shared userland is never modified, and the layer's stamp also covers the os spec.
 `packages` and `run` are mutually exclusive. Format, the exact list of overrides and `needs`: `docs/DATA.md`.
 
 ## Bundle mode: where the rest went
 There is no `[bundle]` section any more. The inline `provision` lines became `data/dep` recipes (`[deps] use`), and the userland
-itself (`alpine_version`, `alpine_mirror`, `alpine_sha256`, `packages`) lives once in `data/os/NAME.profile` (`kind = bundle`);
+itself (`alpine_*` or `debian_*` keys, and `packages`) lives once in `data/os/NAME.profile` (`kind = bundle`);
 profiles say `os = NAME`. Every profile naming the same file shares one rootfs under `<data>/bundles/NAME`. There is no setup
 command: the first `run` creates it (inside sandboxes) and later runs verify it was built from the current file;
 `holdfast run --refresh PROFILE` rebuilds it if its definition changed. The old keys are errors that point here.

@@ -241,7 +241,7 @@ void mount_host_rootfs(ArgBuilder& b, const Profile& p, const PlanCtx& c, const 
 void mount_bundle_rootfs(ArgBuilder& b, const Profile& p, const PlanCtx& c) {
     const fs::path R = c.paths.rootfs;
     if (!fs::is_directory(R / "usr"))
-        throw Error(cat("the Alpine userland for profile '", p.name, "' is not set up yet; run the profile once (holdfast run ", p.name, ") and it is created"));
+        throw Error(cat("the userland for profile '", p.name, "' is not set up yet; run the profile once (holdfast run ", p.name, ") and it is created"));
     const std::vector<fs::path> layers = package_layers(p, c);
     for (const char* t : {"bin", "sbin", "lib", "lib64", "usr"}) mount_stacked(b, c, layers, t);
     // Not part of the shared userland's runtime view: only what a layer touches appears. /var is mounted per child so

@@ -79,7 +79,8 @@ checks (resize, Ctrl-C, mouse, exit) with `lazyvim` and `lazygit-dev`. Specific 
 - Dependency analysis is `DT_NEEDED` only; anything loaded with `dlopen` must be declared in the lib's `paths`/`sonames`
   (see `data/lib/*.profile`). Toolchains (`gcc`, `rustc`, `cargo`, ...) need `libs = full`.
 - The lib/os/profile files use the INI-style syntax; TOML is a later rename, not a redesign.
-- Bundles are Alpine only. The shared `os` mechanism is not Alpine-specific, but no other distro is fetched or verified.
+- Bundles are Alpine or Debian. Debian is x86_64 only, and its rootfs is pinned by URL and hash only (no signature check;
+  apt verifies the packages). The `apt-get` install and its ownership-faking filter have not been run under a real bwrap yet.
 - The Alpine tarball hash comes from the same mirror unless you pin `alpine_sha256` in the `data/os` file; GPG verification is not implemented.
 - Dep recipes install into `$HOME`: the userland is read-only for them, so a write elsewhere fails (packages go in the
   `data/os` file). A recipe that needs a tool whose cache or output is not under `$HOME` or `/tmp` will fail until it is
@@ -87,7 +88,8 @@ checks (resize, Ctrl-C, mouse, exit) with `lazyvim` and `lazygit-dev`. Specific 
 - A dep's stamp covers its recipe, not the userland it was built against: after `--refresh` rebuilds the userland (a new Go,
   say), already-installed deps are kept until their own recipe changes or you delete their stamp. `needs` only checks that
   a command exists, not its version.
-- The `apk add` sandbox (writable userland, userns-root, network) runs without the default seccomp filter. Dep recipes do
+- The `apk add` sandbox (writable userland, userns-root, network) runs without the default seccomp filter (the Debian
+  install sandbox has it, plus ownership faking). Dep recipes do
   get the profile's filter, since they are ordinary runs. Adding it to `apk` needs a real run to see what it needs.
 - The fetch/extract sandbox still uses host binaries (`curl tar gzip sha256sum`) with the host's `/usr/lib` mounted read-only.
   It sees none of your files, but it is not a minimal-libs sandbox.
