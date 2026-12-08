@@ -120,7 +120,7 @@ goes through the same bootstrap sandbox and stamps (`spec.stamp = sha256("debian
 `apt-get`; see `docs/DATA.md`.
 
 Layout: `<data>/cache/alpine/<arch>/alpine-minirootfs-X.Y.Z-<arch>.tar.gz`,
-`<data>/bundles/<os>/{rootfs,spec.stamp,tarball.sha256}`, `<data>/profiles/<name>/{home,deps/}`, and for a named instance
+`<data>/bundles/<os>/{rootfs,spec.stamp,tarball.sha256}`, `<data>/profiles/<name>/{home,deps/,tool.squashfs}`, and for a named instance
 `<data>/profiles/<name>/instances/<instance>/{home,deps/}`; `<data>` =
 `$HOLDFAST_HOME` or `~/.local/share/holdfast`. Arch ∈ {x86_64, aarch64}. `<os>` is the `data/os` file the profile names.
 

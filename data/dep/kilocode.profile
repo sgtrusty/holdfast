@@ -20,3 +20,4 @@ run = tar -xzf /tmp/kilo.tar.gz -C /tmp/kilo
 run = cp /tmp/kilo/kilo "$HOME/.local/bin/kilo"
 run = chmod 0755 "$HOME/.local/bin/kilo"
 run = rm -rf /tmp/kilo /tmp/kilo.tar.gz
+tool = .local/bin

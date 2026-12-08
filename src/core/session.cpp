@@ -17,6 +17,7 @@
 #include "core/datadefs.hpp"
 #include "core/launch.hpp"
 #include "core/seccomp.hpp"
+#include "core/toolimg.hpp"
 #include "net/allow.hpp"
 #include "net/netns.hpp"
 #include "protocol/display/display.hpp"
@@ -56,7 +57,8 @@ struct Prepared {
 };
 
 // One instance's home can only be written by one sandbox at a time (config/sqlite state does not survive two
-// concurrent writers), and it can only be *seeded from* while nothing else is writing it.
+// concurrent writers). Nothing ever reads another instance's live home: instances start with empty state and share
+// only the userland and the tool image, so there is no cross-instance copy to lock.
 class InstanceLock {
 public:
     InstanceLock(const fs::path& state, const std::string& label) {
@@ -69,7 +71,7 @@ public:
             const ssize_t n = ::read(fd_, buf, sizeof buf - 1);
             ::close(fd_);
             fd_ = -1;
-            // The pid is a hint only (a seeding run does not write one): print it when that process still exists.
+            // The pid is a hint only (a dep-install nested run does not write one): print it when that process still exists.
             const std::string pid = n > 0 ? trim(std::string(buf, static_cast<size_t>(n))) : "";
             const bool alive = !pid.empty() && std::all_of(pid.begin(), pid.end(), [](unsigned char c) { return std::isdigit(c) != 0; })
                                && ::kill(std::atoi(pid.c_str()), 0) == 0;
@@ -94,39 +96,9 @@ private:
     int fd_ = -1;
 };
 
-// A new instance starts as a copy of the profile's "default" state, so the dep install (the expensive part) is reused
-// and only the state is forked. No reflink API here: a plain recursive copy, symlinks not followed.
-void seed_instance(const Paths& paths, const std::string& name, const std::string& instance) {
-    if (instance == "default") return;
-    std::error_code ec;
-    if (fs::exists(paths.home, ec)) return;
-    const fs::path base = paths.data / "profiles" / name;      // the profile's own default instance
-    if (!fs::is_directory(base / "home", ec)) return;          // nothing installed yet: start empty
-    make_private_dir(paths.state);
-    // Seeding reads another instance's live home. Take a shared lock on it for the duration: the writer takes LOCK_EX,
-    // so a copy from a running default (mid-write sqlite/config files) is refused instead of silently corrupted.
-    struct Shared {
-        int fd = -1;
-        ~Shared() { if (fd >= 0) { ::flock(fd, LOCK_UN); ::close(fd); } }
-    } shared;
-    shared.fd = ::open((base / "lock").c_str(), O_RDONLY | O_CLOEXEC);
-    if (shared.fd >= 0 && ::flock(shared.fd, LOCK_SH | LOCK_NB) != 0) {
-        ::close(shared.fd);
-        shared.fd = -1;
-        throw Error(cat("cannot seed instance '", name, "@", instance, "': ", base.string(),
-                        " is being written by a running sandbox. Wait for it to exit and run this instance again."));
-    }
-    for (const char* sub : {"home", "deps"}) {
-        if (!fs::is_directory(base / sub, ec) || fs::exists(paths.state / sub, ec)) continue;
-        fs::copy(base / sub, paths.state / sub, fs::copy_options::recursive | fs::copy_options::copy_symlinks, ec);
-        if (ec)
-            throw Error(cat("cannot seed instance '", name, "@", instance, "' from ", (base / sub).string(), ": ", ec.message(),
-                            "\n  Check that directory's permissions, or delete ", paths.state.string(), " and run again."));
-    }
-    log::info(cat("instance '", name, "@", instance, "' seeded from ", base.string(),
-                  " (the tool and the dep stamps are copied; this instance now has its own private state)"));
-}
-
+// A new instance starts with empty writable state: its config/history belong to itself, never copied from another
+// identity. The tool comes from the shared squashfs image when this build packs one (toolimg), otherwise each
+// instance installs its own deps on its first run.
 Prepared prepare(const Profile& p) {
     Prepared r;
     r.user = resolve_user();
@@ -238,15 +210,17 @@ int run_profile(Profile p, RunOptions o) {
     validate_profile(p, !o.command.empty());
     Prepared pr = prepare(p);
 
-    // One writer per home, and a new instance is forked from the profile's "default" state so the install is reused.
+    // One writer per home. A new instance starts with empty writable state (its tool comes from the shared squashfs
+    // image, or is installed per instance when built without it); nothing is ever copied from another identity.
     // `print`/dry-run must not create anything, so neither happens there. A dep install is a *nested* run of the same
     // profile (install_dep sets userland_ready): the outer run already holds the lock, and flock is per open file
     // description, so a second InstanceLock in the same process would refuse itself.
     std::unique_ptr<InstanceLock> lock;
-    if (!o.dry && !o.userland_ready) {
+    if (!o.dry && !o.userland_ready)
         lock = std::make_unique<InstanceLock>(pr.paths.state, state_label(p));
-        seed_instance(pr.paths, p.name, p.instance);
-    }
+    // A real run installs a missing tool image itself (the first run of any instance packs it, in bundle_ensure
+    // above). A dry run cannot install anything, so it fails closed on a missing image, like a missing userland.
+    if (o.dry) require_tool_image(pr.paths, p.name, p.instance, has_tool_deps(p));
 
     if (p.root == RootMode::Bundle && !o.userland_ready)
         bundle_ensure(p, pr.user, pr.paths, o.refresh, o.dry);   // first run builds it, in sandboxes
@@ -302,6 +276,7 @@ int run_profile(Profile p, RunOptions o) {
     std::unique_ptr<NetNs> ns;
     std::unique_ptr<display::Backend> disp;
     std::unique_ptr<ClipboardBridge> cb;
+    std::unique_ptr<ToolMount> tool;
 
     if (p.net == NetMode::Ivpn) {
         NetnsConfig nc = netns_cfg(p, pr, sd.path, vc);
@@ -349,6 +324,16 @@ int run_profile(Profile p, RunOptions o) {
         const ssh::Trusted trusted = ssh::trusted_hosts(p.ssh_hosts, ssh::trust_file(pr.user.home), pr.user.home / ".ssh/known_hosts", src);
         write_file(c.ssh_known_hosts, trusted.lines, 0644);
         if (!o.dry) agent = std::make_unique<ssh::Agent>(pr.user, c.ssh_agent, key, c.ssh_known_hosts, trusted.hosts);
+    }
+
+    // A named instance reads the tool from the shared squashfs image (the declared tool dirs ro-bound by the plan).
+    // `print` shows the binds without mounting; a real run mounts it, and the RAII unmount happens before the session
+    // dir is removed. The tool dirs the first run installed into its own home stay there, shadowed by the image bind:
+    // they are the user's to delete, like any stale experiment state.
+    if (toolimg_enabled() && has_tool_deps(p) && p.instance != "default") {
+        c.tool_mnt = sd.path / "tool";
+        c.tool_dirs = tool_dirs(p);
+        if (!o.dry) tool = std::make_unique<ToolMount>(tool_image_path(pr.paths, p.name), c.tool_mnt);
     }
 
     Plan plan = build_plan(p, c);

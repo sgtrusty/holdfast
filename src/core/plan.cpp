@@ -369,14 +369,20 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
     for (const auto& t : p.tmpfs) b.tmpfs(expand(t, vc));
 
     // -- persistent fake $HOME --------------------------------------------------
-    // print/check build the same plan but must not create state (an empty directory would also defeat the
-    // "seed a new instance from default" check, which looks for an existing home).
+    // print/check build the same plan but must not create state (an empty directory would also change what a first
+    // real run does).
     if (!c.dry) {
         make_private_dir(c.paths.home);
         for (auto s : kXdgSub) make_private_dir(c.paths.home / s);
         for (auto& d : p.home_dirs) make_private_dir(c.paths.home / d);
     }
     b.bind(c.paths.home, fhome);
+
+    // A named instance's tool comes from the shared squashfs image (read-only), mounted at the declared $HOME-relative
+    // tool dirs; the writable config/history state of $HOME (.local/share, .config, ...) stays in the instance home.
+    // The default instance owns a writable tool copy.
+    for (const auto& d : c.tool_dirs)
+        if (!c.tool_mnt.empty()) b.ro_bind(c.tool_mnt / d, fhome / d);
 
     for (const auto& m : p.home_binds) {
         fs::path src = c.user.home / expand(m.src, vc);

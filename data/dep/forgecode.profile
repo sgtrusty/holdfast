@@ -13,3 +13,4 @@ run = test -n "$ver"
 run = mkdir -p "$HOME/.local/bin"
 run = curl -fsSL --proto =https --tlsv1.2 -o "$HOME/.local/bin/forge" "https://github.com/tailcallhq/forgecode/releases/download/$ver/forge-${arch}-unknown-linux-musl"
 run = chmod 0755 "$HOME/.local/bin/forge"
+tool = .local/bin

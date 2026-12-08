@@ -24,3 +24,4 @@ run = mkdir -p "$HOME/.local/opt/palemoon/defaults/pref"
 run = printf '%s\n' 'pref("app.update.enabled", false);' > "$HOME/.local/opt/palemoon/defaults/pref/holdfast.js"
 run = ln -sf ../opt/palemoon/palemoon "$HOME/.local/bin/palemoon"
 run = rm -rf "$tmp"
+tool = .local/opt .local/bin

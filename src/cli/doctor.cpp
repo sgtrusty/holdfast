@@ -6,6 +6,7 @@
 #include "core/datadefs.hpp"
 #include "core/launch.hpp"
 #include "core/seccomp.hpp"
+#include "core/toolimg.hpp"
 #include "util/style.hpp"
 #include "util/sys.hpp"
 
@@ -17,15 +18,20 @@ struct FeatureSpec { const char* name; Strings tools; };
 
 // What each optional capability needs from the host. Add a feature here and it shows up in `doctor`.
 const std::vector<FeatureSpec>& feature_specs() {
-    static const std::vector<FeatureSpec> v = {
-        {"net = pasta",       {"pasta", "nft"}},
-        {"bundle profiles",   {"pasta", "curl", "tar", "gzip", "sha256sum"}},
-        {"net = ivpn",        {"ip", "iptables", "wg-quick", "wg", "ping", "sudo", "setpriv", "setsid", "?ip6tables"}},
-        {"display = x11 nested",  {"Xephyr"}},
-        {"screencast = portal",   {"xdg-dbus-proxy"}},
-        {"--ssh-key",             {"ssh-agent", "ssh-add", "ssh-keygen"}},
-        {"clipboard = out",   {"xclip|wl-copy"}},
-    };
+    static const std::vector<FeatureSpec> v = [] {
+        std::vector<FeatureSpec> out = {
+            {"net = pasta",       {"pasta", "nft"}},
+            {"bundle profiles",   {"pasta", "curl", "tar", "gzip", "sha256sum"}},
+            {"net = ivpn",        {"ip", "iptables", "wg-quick", "wg", "ping", "sudo", "setpriv", "setsid", "?ip6tables"}},
+            {"display = x11 nested",  {"Xephyr"}},
+            {"screencast = portal",   {"xdg-dbus-proxy"}},
+            {"--ssh-key",             {"ssh-agent", "ssh-add", "ssh-keygen"}},
+            {"clipboard = out",   {"xclip|wl-copy"}},
+        };
+        if (toolimg_enabled())
+            out.push_back({"squashfs tool images", {"squashfuse", "fusermount", "?mksquashfs"}});
+        return out;
+    }();
     return v;
 }
 
@@ -34,7 +40,8 @@ const char* package_for(const std::string& tool) {
     static const std::vector<std::pair<const char*, const char*>> m = {
         {"bwrap", "bubblewrap"}, {"pasta", "passt"}, {"wg-quick", "wireguard-tools"}, {"wg", "wireguard-tools"},
         {"Xephyr", "xserver-xephyr"}, {"ip", "iproute2"}, {"nft", "nftables"}, {"ssh-agent", "openssh-client"}, {"ssh-add", "openssh-client"}, {"ssh-keygen", "openssh-client"}, {"iptables", "iptables"}, {"setpriv", "util-linux"},
-        {"xclip", "xclip"}, {"wl-copy", "wl-clipboard"},
+        {"xclip", "xclip"}, {"wl-copy", "wl-clipboard"}, {"squashfuse", "squashfuse"}, {"fusermount", "fuse3"},
+        {"mksquashfs", "squashfs-tools"},
     };
     for (const auto& [t, pkg] : m) if (tool == t) return pkg;
     return nullptr;

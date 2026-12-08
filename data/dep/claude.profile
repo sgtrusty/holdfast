@@ -14,3 +14,4 @@ run = curl -fsSL --proto =https --tlsv1.2 -o /tmp/claude-install.sh https://clau
 run = HOME="$HOME" bash /tmp/claude-install.sh stable
 run = rm -f /tmp/claude-install.sh
 run = test -x "$HOME/.local/bin/claude"
+tool = .local/bin

@@ -38,7 +38,10 @@ Install steps, requirements, optional tools and the Ubuntu AppArmor note: `docs/
 
 - A **profile** (`.profile`, INI) declares one sandbox; unknown keys are errors.
 - **Instances**: `holdfast run claude` is the `default` one; `holdfast run claude@work` gets its own `$HOME` and network
-  namespace from the same profile, and the first run copies the default state so the tool is installed once.
+  namespace from the same profile. The dep-installed tool is packed once into a shared read-only squashfs image that
+  named instances bind from (the recipe's declared `[install] tool` dirs; a compile-time option, on by default;
+  `HOLDFAST_SQUASHFS=OFF` keeps a copy per instance). A new instance starts with empty state of its own; nothing is
+  ever copied from another identity.
 - **Host mode** binds only the listed binaries and library files; **bundle mode** uses a private, hash-pinned Alpine or Debian userland.
 - Reusable pieces live in `data/`: `profile/`, `lib/` (what a tool needs) and `os/` (an OS setup).
 - **Network** is `none` by default; `pasta` is a private namespace with internet but no LAN (`allow` narrows it to listed hosts); `ivpn` forces a WireGuard tunnel.

@@ -17,3 +17,4 @@ run = tar -xzf /tmp/crush.tar.gz --strip-components=1 -C /tmp/crush
 run = cp /tmp/crush/crush "$HOME/.local/bin/crush"
 run = chmod 0755 "$HOME/.local/bin/crush"
 run = rm -rf /tmp/crush /tmp/crush.tar.gz
+tool = .local/bin

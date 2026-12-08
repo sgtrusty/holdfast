@@ -6,7 +6,8 @@ Booleans: `yes/no/true/false/on/off/1/0`. Variables: `$HOME $USER $UID $GID $XDG
 Mount syntax: `SRC` or `SRC => DEST` (DEST defaults to SRC). Globs (`* ? [..]`) are allowed in `[fs]` sources.
 
 An instance is **not** a key: it is chosen per run (`holdfast run PROFILE@NAME`, or `--instance=NAME`), so one file
-describes the app once and `default`/`work` are separate state dirs. See `docs/CONCEPTS.md`.
+describes the app once and `default`/`work` are separate state dirs. A new instance starts with empty state of its
+own (the tool comes from the shared squashfs image; nothing is copied from another identity). See `docs/CONCEPTS.md`.
 
 ## [profile]
 | key | default | meaning |
@@ -194,6 +195,14 @@ profile's. A host-mode profile cannot use deps. A recipe may instead declare `pa
 pasta`): holdfast installs those apk/apt packages into a *copy* of the userland and keeps only the changed files as a read-only
 layer mounted over the shared userland — the shared userland is never modified, and the layer's stamp also covers the os spec.
 `packages` and `run` are mutually exclusive. Format, the exact list of overrides and `needs`: `docs/DATA.md`.
+A `run` recipe may also declare `[install] tool = DIR …` ($HOME-relative dirs it writes, e.g. `.local/bin`, `go`).
+With squashfs tool images (the default build; `HOLDFAST_SQUASHFS=OFF` disables it), those dirs are installed only on
+the **first run of any instance** and packed once into `<data>/profiles/<name>/tool.squashfs`; every instance then
+binds exactly those dirs read-only from the image, and everything else in `$HOME` stays writable per instance. A
+cold `holdfast run PROFILE@NAME` therefore just installs the tool and packs it. The tool dirs of a named instance
+are read-only, so a tool that self-updates there must be updated via `holdfast run --refresh PROFILE` (any instance:
+it reinstalls and re-packs). A recipe whose install is not separable into `tool` dirs (it writes into XDG dirs) stays
+a per-instance install and declares no `tool`; the shipped recipes all install into clean `tool` dirs.
 
 ## Bundle mode: where the rest went
 There is no `[bundle]` section any more. The inline `provision` lines became `data/dep` recipes (`[deps] use`), and the userland

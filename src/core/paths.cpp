@@ -32,8 +32,8 @@ Paths make_paths(const User& u, const std::string& name, const std::string& bund
     if (const char* e = std::getenv("HOLDFAST_HOME"); e && *e) p.data = e;
     else p.data = u.home / ".local/share/holdfast";
     p.cache = p.data / "cache";
-    // "default" is the profile's own state dir, exactly where it lived before instances existed: no migration, and a
-    // named instance can only ever be seeded from something that already exists.
+    // "default" is the profile's own state dir, exactly where it lived before instances existed: no migration. A named
+    // instance is independent: empty state, with the userland and the tool image shared.
     p.state = inst == "default" ? p.data / "profiles" / name : p.data / "profiles" / name / "instances" / inst;
     p.bundle = p.data / "bundles" / id;
     p.rootfs = p.bundle / "rootfs";

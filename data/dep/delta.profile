@@ -8,3 +8,4 @@ mode = pasta
 
 [install]
 run = cargo install --git https://github.com/stefanhaller/delta.git --branch osc-1717-metadata --root "$HOME/go"
+tool = go

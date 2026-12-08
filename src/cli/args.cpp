@@ -82,7 +82,10 @@ void print_usage(FILE* f) {
     std::fprintf(f, "\n%sPROFILE%s is a name or a path to a .profile file. Names are looked up in your own profile dirs, then in the\n"
                     "data that ships with holdfast (next to the binary, e.g. /opt/holdfast/data/profile); `list -v` shows where.\n"
                     "PROFILE@INSTANCE (or --instance=NAME) picks one named state dir of a profile: `claude` and `claude@work`\n"
-                    "share the profile and the installed tool, never credentials or history. `claude` alone is instance 'default'.\n"
+                    "share the profile, never credentials or history: a new instance starts with empty state and the\n"
+                    "dep-installed tool is packed once into a shared read-only squashfs image by the first run of any\n"
+                    "instance, from the recipe's declared `[install] tool` dirs (a compile-time option, on by default). `claude`\n"
+                    "alone is instance 'default'.\n"
                     "Docs: README.md and docs/. Colour is off when not a terminal, NO_COLOR is set, or TERM=dumb.\n", a.b, a.r);
 }
 

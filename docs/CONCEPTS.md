@@ -11,13 +11,24 @@ where it came from; to customise one, copy its file into `~/.config/holdfast/pro
 
 One profile can hold more than one identity. `holdfast run claude` uses the instance `default`, whose state is the
 profile's own folder (`<data>/profiles/claude/`). `holdfast run claude@work` (or `--instance=work`) uses
-`<data>/profiles/claude/instances/work/`: its own `$HOME`, its own lock, its own network namespace. The profile, the
-userland stays shared; the tool in `$HOME` is a copy per instance, so a second identity costs disk space, not a second userland.
+`<data>/profiles/claude/instances/work/`: its own `$HOME`, its own lock, its own network namespace. The profile and the
+userland stay shared.
 
-The first run of a new instance copies the `default` instance's `$HOME` and dep stamps and then diverges; a copy is
-refused while `default` is running, and only one sandbox per instance runs at a time. The instance is a choice made per
-run, not a profile key: one file describes the app once. `holdfast print`/`check` name the instance in their output
-(`claude@work`) and create nothing.
+The dep-installed tool is packed once into a shared read-only **squashfs image**
+(`<data>/profiles/<name>/tool.squashfs`, needs `squashfs-tools` + `squashfuse` on the host; a compile-time option, on
+by default, `HOLDFAST_SQUASHFS=OFF`/`premake5 gmake --no-squashfs` restores a per-instance copy). The **first run of
+any instance** installs the tool (into that instance's home) and packs the image; from then on every instance binds
+the recipe's declared tool dirs read-only from it. Everything else in `$HOME` (`.config`, `.cache`, `.local/share`,
+`.local/state`, `~/.claude`, …) stays writable and private per instance, so a second identity costs state, not a
+second tool copy. Updating the tool means `holdfast run --refresh PROFILE` (the run reinstalls and re-packs). With
+squashfs off, each instance installs its own copy.
+
+A new instance starts with an empty `$HOME`: writable state of its own. The tool comes from the shared image, packed
+by the first run of any instance (so a cold `holdfast run claude@work` just installs it and packs it). Nothing is
+ever copied from another identity — each instance's config and history are its own. Only one sandbox per instance
+runs at a time. The
+instance is a choice made per run, not a profile key: one file describes the app once. `holdfast print`/`check` name
+the instance in their output (`claude@work`) and create nothing.
 
 ## Userland modes
 

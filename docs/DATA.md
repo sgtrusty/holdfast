@@ -178,6 +178,12 @@ files that changed** as the dep's artifact:
   `<data>/profiles/<name>/instances/<instance>/deps/<dep>.stamp`; a hash of the recipe, including its os and network, plus the home path). A dep you
   add later installs on the next run; an edited recipe is refused until `holdfast run --refresh PROFILE`, which runs the
   recipes again. Delete a stamp, or the folder, to force one.
+- With the default squashfs build, a `run` dep that declares `[install] tool = DIR …` is installed on the first run
+  of any instance and packed once into `<data>/profiles/<name>/tool.squashfs`; every instance binds exactly those
+  dirs read-only. The image is re-packed by `holdfast run --refresh PROFILE`. `HOLDFAST_SQUASHFS=OFF` (or
+  `premake5 gmake --no-squashfs`) restores per-instance installs. A recipe that declares no `tool` always installs
+  per instance; the shipped recipes all install into clean `tool` dirs (e.g. `qwencode` installs the Node runtime and
+  npm prefix under `$HOME/.local/node` and symlinks into `$HOME/.local/bin`).
 - Recipes are trusted shell like any profile's `wm` line: read one before you use it. Deps are only for bundle mode.
 
 `holdfast list deps` shows what is available.

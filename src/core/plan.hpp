@@ -27,6 +27,8 @@ struct PlanCtx {
     std::string pinned_hosts;         // the lines added to /etc/hosts then
     fs::path ssh_agent;               // --ssh-key: socket of the private agent; empty = none
     fs::path ssh_known_hosts;         // with it: the trusted host keys, mounted as the system known_hosts
+    fs::path tool_mnt;                // named instance: host-side mount of the shared tool squashfs; empty = none
+    Strings tool_dirs;                // with it: the $HOME-relative dirs ro-bound from the image (e.g. .local/bin)
     bool dry = false;                 // print/check: build the argv but create no directories (a dry run must change nothing)
 };
 

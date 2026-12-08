@@ -66,6 +66,25 @@ local SHARED_DEFINES = {
 if seccomp then
   table.insert(SHARED_DEFINES, "HOLDFAST_HAVE_SECCOMP=1")
 end
+
+-- The dep-installed tool can be packed into a read-only squashfs image once per profile and shared by every
+-- instance (instead of a copy per instance). Needs squashfs-tools (mksquashfs) and squashfuse on the host.
+--   HOLDFAST_SQUASHFS=OFF predep       (or: premake5 gmake --no-squashfs)
+newoption {
+  trigger = "no-squashfs",
+  description = "Build without squashfs tool images (dep-installed tools stay per-instance copies)",
+}
+local squashfs = true
+local senv2 = os.getenv("HOLDFAST_SQUASHFS")
+if senv2 == "OFF" or senv2 == "0" or senv2 == "off" then
+  squashfs = false
+end
+if _OPTIONS["no-squashfs"] then
+  squashfs = false
+end
+if squashfs then
+  table.insert(SHARED_DEFINES, "HOLDFAST_SQUASHFS=1")
+end
 local SYSLIBS = { "pthread" }
 if seccomp then
   table.insert(SYSLIBS, "seccomp")

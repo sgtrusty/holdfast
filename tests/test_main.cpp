@@ -6,8 +6,10 @@
 #include <functional>
 #include <set>
 #include <sstream>
+#ifdef HOLDFAST_HAVE_SECCOMP
 #include <linux/filter.h>
 #include <linux/seccomp.h>
+#endif
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -18,6 +20,8 @@
 #include "cli/doctor.hpp"
 #include "util/style.hpp"
 #include "core/plan.hpp"
+#include "core/toolimg.hpp"
+#include "core/launch.hpp"
 #include "core/elf.hpp"
 #include "core/libs.hpp"
 #include "core/launch.hpp"
@@ -1035,6 +1039,67 @@ int main() {
         THROWS(Error, parse_args("run", {"claude@"}));
         THROWS(Error, parse_args("run", {"@work"}));
         CHECK((parse_args("libs", {"debian@12"}).pos == Strings{"debian@12"}));   // only a PROFILE is split
+    });
+
+    test("toolimg: the shared squashfs tool layer", [] {
+        auto ok = [](const auto& f) { try { f(); return true; } catch (...) { return false; } };
+#ifdef HOLDFAST_SQUASHFS
+        CHECK(toolimg_enabled());
+#else
+        CHECK(!toolimg_enabled());
+#endif
+        // a run-recipe declaring tool dirs is shareable; a `packages` dep or a run-recipe without tool dirs is not
+        Profile r = parse_profile("[profile]\nname=t\nmode=bundle\nos=alpine-x\ncommand=sh\n[deps]\nuse = r p\n", "t");
+        DepRecipe run = parse_dep("[dep]\nos = alpine-x\n[install]\nrun = echo hi\ntool = .local/bin\n[network]\nmode = pasta\n", "o", "r");
+        DepRecipe run2 = parse_dep("[dep]\nos = alpine-x\n[install]\nrun = echo hi\n[network]\nmode = pasta\n", "o", "r2");
+        DepRecipe pkg = parse_dep("[dep]\nos = alpine-x\npackages = x\n[network]\nmode = pasta\n", "o", "p");
+        CHECK(is_tool_dep(run) && !is_tool_dep(run2) && !is_tool_dep(pkg));
+        r.deps = {run, run2, pkg};
+        CHECK(has_tool_deps(r));
+        r.deps = {run2, pkg};
+        CHECK(!has_tool_deps(r));                                             // nothing declares tool dirs
+        r.deps = {run, pkg};
+        CHECK((tool_dirs(r) == Strings{".local/bin"}));
+        THROWS(ProfileError, parse_dep("[dep]\nos = alpine-x\n[install]\ntool = /abs\nrun = x\n", "o", "b"));
+        THROWS(ProfileError, parse_dep("[dep]\nos = alpine-x\n[install]\ntool = ../x\nrun = x\n", "o", "b"));
+        User u = fake_user();
+        Paths paths = make_paths(u, "t", "alpine-x");
+        CHECK(tool_image_path(paths, "t") == paths.data / "profiles" / "t" / "tool.squashfs");
+#ifdef HOLDFAST_SQUASHFS
+        // a named instance without the shared image is refused (fail closed); default and no-tool profiles are not
+        char tmpl[] = "/tmp/hf-tool-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        paths.data = d;
+        THROWS(Error, require_tool_image(paths, "t", "work", true));
+        CHECK(ok([&] { require_tool_image(paths, "t", "default", true); }));
+        CHECK(ok([&] { require_tool_image(paths, "t", "work", false); }));
+        make_private_dir(tool_image_path(paths, "t").parent_path());
+        write_file(tool_image_path(paths, "t"), "", 0600);
+        CHECK(ok([&] { require_tool_image(paths, "t", "work", true); }));
+        fs::remove_all(d);
+#else
+        CHECK(ok([&] { require_tool_image(make_paths(u, "t", "alpine-x"), "t", "work", true); }));   // no-op build
+#endif
+    });
+
+    test("plan: a named instance ro-binds the declared tool dirs from the shared image", [] {
+        char tmpl[] = "/tmp/hf-plan3-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.home = d + "/home"; fs::create_directories(u.home);
+        u.runtime_dir = d + "/run";
+        Policy pol(u, {});
+        Profile p = parse_profile("[profile]\nname=b\nmode=bundle\ncommand=sh\nos=alpine-x\n", "t");
+        PlanCtx c; c.user = u; c.paths = make_paths(u, "b", "alpine-x");
+        c.paths.data = d + "/data"; c.paths.home = d + "/data/home"; c.paths.state = d + "/data/profiles/b";
+        c.paths.rootfs = d + "/rootfs"; c.paths.bundle = d + "/rootfs";
+        c.policy = &pol; c.session = d + "/sess"; fs::create_directories(c.session);
+        fs::create_directories(c.paths.rootfs / "usr/bin"); fs::create_directories(c.paths.rootfs / "etc/ssl");
+        fs::create_symlink("usr/bin", c.paths.rootfs / "bin");
+        c.tool_mnt = c.session / "tool"; c.tool_dirs = {".local/bin", "go"}; fs::create_directories(c.tool_mnt);
+        Strings a = build_plan(p, c).b.args();
+        CHECK(has_seq(a, {"--ro-bind", (c.session / "tool" / ".local/bin").string(), "/home/sandbox/.local/bin"}));
+        CHECK(has_seq(a, {"--ro-bind", (c.session / "tool" / "go").string(), "/home/sandbox/go"}));
+        fs::remove_all(d);
     });
 
     test("ivpn: handshake diagnosis", [] {

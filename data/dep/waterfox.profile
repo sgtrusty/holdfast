@@ -24,3 +24,4 @@ run = mkdir -p "$HOME/.local/opt/waterfox/distribution"
 run = printf '%s\n' '{"policies":{"DisableAppUpdate":true}}' > "$HOME/.local/opt/waterfox/distribution/policies.json"
 run = ln -sf ../opt/waterfox/waterfox "$HOME/.local/bin/waterfox"
 run = rm -rf "$tmp"
+tool = .local/opt .local/bin

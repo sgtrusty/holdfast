@@ -14,3 +14,4 @@ mode = pasta                # Downloading the release needs the internet; omit f
 run = curl -fsSL --proto =https --tlsv1.2 -o /tmp/goose-install.sh https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh
 # For a reproducible install, pin a release: GOOSE_VERSION=vX.Y.Z CONFIGURE=false bash /tmp/goose-install.sh
 run = CONFIGURE=false bash /tmp/goose-install.sh
+tool = .local/bin

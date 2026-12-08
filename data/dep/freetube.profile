@@ -21,3 +21,4 @@ run = mkdir -p "$HOME/.local/opt/freetube" "$HOME/.local/bin"
 run = unzip -q "$tmp/app.zip" -d "$HOME/.local/opt/freetube"
 run = ln -sf ../opt/freetube/freetube "$HOME/.local/bin/freetube"
 run = rm -rf "$tmp"
+tool = .local/opt .local/bin

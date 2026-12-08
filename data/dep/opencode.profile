@@ -20,3 +20,4 @@ run = tar -xzf /tmp/opencode.tar.gz -C /tmp/opencode
 run = cp /tmp/opencode/opencode "$HOME/.local/bin/opencode"
 run = chmod 0755 "$HOME/.local/bin/opencode"
 run = rm -rf /tmp/opencode /tmp/opencode.tar.gz
+tool = .local/bin

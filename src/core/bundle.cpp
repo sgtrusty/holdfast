@@ -14,6 +14,7 @@
 #include "core/plan.hpp"
 #include "core/seccomp.hpp"
 #include "core/session.hpp"
+#include "core/toolimg.hpp"
 #include "util/log.hpp"
 
 namespace hf {
@@ -431,15 +432,30 @@ void bundle_ensure(const Profile& p, const User& u, const Paths& paths, bool ref
         catch (const Error&) { if (!refresh) throw; rebuild = true; }
     }
     const bool packages_due = rebuild || read_stamp(paths.bundle / "packages.stamp") != bundle_spec(p);
+    // The tool image is shared per profile. With it ready, run-deps (the tool) are already packed and a named
+    // instance must not reinstall its own copy. With it missing, the FIRST run of ANY instance installs the tool
+    // into its own home and packs the image, so `holdfast run claude@work` cold just works. `packages` layers stay
+    // per instance as before.
+    const bool has_tool = toolimg_enabled() && has_tool_deps(p);
+    bool image_ready = false;
+    if (has_tool) {
+        std::error_code ec;
+        image_ready = fs::is_regular_file(tool_image_path(paths, p.name), ec);
+    }
+    const bool shared_tool = has_tool && p.instance != "default" && image_ready;
+    const bool need_pack = has_tool && !image_ready;
     std::vector<const DepRecipe*> due;
     for (const auto& d : p.deps) {
+        if (shared_tool && is_tool_dep(d)) continue;          // the tool is shared via the image, not installed here
         const std::string have = read_stamp(dep_stamp_path(paths, d));
         if (refresh || have.empty()) { due.push_back(&d); continue; }
         if (have != dep_stamp(p, d))
             throw Error(cat("dep '", d.name, "' changed since it was installed into '", state_label(p), "'; reinstall with: holdfast run --refresh ",
                             state_label(p), " (its commands run again)"));
     }
-    if (!rebuild && !packages_due && due.empty()) return;          // the common case: nothing to do
+    // The common case (nothing to do) must still fire when the image is missing or was deleted: a run that is only
+    // here to pack it must not early-return.
+    if (!rebuild && !packages_due && due.empty() && !need_pack) return;
 
     make_private_dir(paths.state);
     struct Scratch { fs::path d; ~Scratch() { std::error_code ec; fs::remove_all(d, ec); } } sc{make_session_dir(u, paths, p.name + "-setup")};
@@ -454,11 +470,16 @@ void bundle_ensure(const Profile& p, const User& u, const Paths& paths, bool ref
         if (!p.os_packages.empty()) install_os_packages(p, u, paths, sc.d);
         write_file(paths.bundle / "packages.stamp", bundle_spec(p) + "\n", 0600);
     }
+    bool installed_tool = false;
     for (const DepRecipe* d : due) {
+        if (is_tool_dep(*d)) installed_tool = true;
         install_dep(p, *d, u, paths, sc.d);
         make_private_dir(paths.state / "deps");
         write_file(dep_stamp_path(paths, *d), dep_stamp(p, *d) + "\n", 0600);
     }
+    // Pack the shared tool image: whoever installed the tool (the first run of any instance, or a refresh that added
+    // or changed a tool dep) rebuilds it so every instance can share the result read-only.
+    if (need_pack || installed_tool) build_tool_image(paths, p.name, paths.home, tool_dirs(p));
     log::info("userland ready: " + paths.rootfs.string());
 }
 

@@ -15,8 +15,9 @@ namespace hf {
 //   <data>/bundles/<id>/tarball.sha256  sha256 of the verified minirootfs tarball
 //   <data>/profiles/<name>/home         persistent fake $HOME (never shared)
 //   <data>/profiles/<name>/deps/<dep>.stamp   one per installed data/dep recipe
-//   <data>/profiles/<name>/instances/<instance>/home      a named instance's own $HOME (seeded from the one above)
-//   <data>/profiles/<name>/instances/<instance>/deps/...  and its dep stamps (a new instance copies them once)
+//   <data>/profiles/<name>/tool.squashfs      run-deps packed once by the default instance, shared read-only
+//   <data>/profiles/<name>/instances/<instance>/home      a named instance's own $HOME (state only; .local is the image)
+//   <data>/profiles/<name>/instances/<instance>/deps/...  and its dep stamps (each instance installs its own)
 // Ephemeral per-run:
 //   <runtime>/holdfast/<name>.<pid>/    passwd, group, hosts, fonts.conf, args, xauth, clip
 struct Paths {

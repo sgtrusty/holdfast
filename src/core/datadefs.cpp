@@ -197,9 +197,20 @@ DepRecipe parse_dep(const std::string& text, const std::string& origin, const st
             else if (m == "pasta") d.net = NetMode::Pasta;
             else bad(l, origin, "a dep may use none or pasta (host would share abstract sockets, ivpn needs root)");
         } else if (l.section == "install") {
-            if (l.key != "run") bad(l, origin, "unknown key (expected run)");
-            if (l.value.empty()) bad(l, origin, "empty command");
-            d.run.push_back(l.value);
+            if (l.key == "run") {
+                if (l.value.empty()) bad(l, origin, "empty command");
+                d.run.push_back(l.value);
+            } else if (l.key == "tool") {
+                // $HOME-relative dirs the recipe writes, e.g. .local/bin or go. Only these are packed into the shared
+                // squashfs image; everything else in $HOME stays writable per instance. Rejected: absolute or escaping.
+                Strings v; words(v, l.value);
+                for (const auto& t : v)
+                    if (t.empty() || t.front() == '/' || t.front() == '~' || t.find("..") != std::string::npos)
+                        bad(l, origin, "tool dirs are relative to $HOME, e.g. .local/bin or go");
+                d.tool.insert(d.tool.end(), v.begin(), v.end());
+            } else {
+                bad(l, origin, "unknown key (expected run, tool)");
+            }
         } else {
             throw ProfileError(cat(origin, ":", l.no, ": unknown section [", l.section, "]"));
         }

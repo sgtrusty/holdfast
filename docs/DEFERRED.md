@@ -107,10 +107,18 @@ checks (resize, Ctrl-C, mouse, exit) with `lazyvim` and `lazygit-dev`. Specific 
 
 ## Instances
 
-- Seeding a new instance is a plain recursive copy, not a reflink: a large `$HOME` (node_modules, a Go module cache) costs
-  its full size once per instance, and the copy happens on the first `run`, before the sandbox starts.
-- The dep stamps are copied, so an instance does not reinstall on creation. Fixing a broken dep means `--refresh PROFILE`
-  per instance (each one has its own `$HOME` and stamps); there is no "refresh all instances".
+- The tool image is built with `mksquashfs` and mounted with `squashfuse` (host-side FUSE) once per named-instance run;
+  a host without `/dev/fuse` must rebuild with `HOLDFAST_SQUASHFS=OFF`. The feature is a compile-time option
+  (`premake5 gmake --no-squashfs`), so the tools are only required by builds that use the image. The first run of any
+  instance installs the tool and packs the image; only one such install happens per profile.
+- A named instance's declared tool dirs (`[install] tool = …`) are read-only (the shared image). A tool that
+  self-updates there (e.g. `claude update`) must be updated via `holdfast run --refresh PROFILE` (any instance:
+  it reinstalls the tool and re-packs the image); there is no per-instance tool refresh. Each instance
+  still owns its writable config/history state. Every shipped recipe installs into one or two `tool` dirs; a custom
+  recipe that scatters its install into XDG dirs should either do the same or stay a per-instance install (no `tool`).
+- Instances never copy state from another identity: each one starts empty (with squashfs the tool comes from the
+  shared image). Creating an identity is just `holdfast run PROFILE@NAME` at any time, while others keep running; the
+  per-home `flock` is the only limit (one sandbox per instance).
 - The lock is `flock` on `<state>/lock`, so it assumes all instances live on a local filesystem that honours `flock`. It
   keeps two holdfast processes off one home, not a program started outside holdfast.
 - `PROFILE@INSTANCE` is only split for `run`, `print`, `check` and `net-test`; `holdfast libs debian@12` keeps its `@`.

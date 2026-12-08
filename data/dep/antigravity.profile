@@ -14,3 +14,4 @@ run = curl -fsSL --proto =https --tlsv1.2 -o /tmp/antigravity-install.sh https:/
 run = HOME="$HOME" bash /tmp/antigravity-install.sh --dir "$HOME/.local/bin"
 run = rm -f /tmp/antigravity-install.sh
 run = test -x "$HOME/.local/bin/agy"
+tool = .local/bin

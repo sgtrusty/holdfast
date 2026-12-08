@@ -35,6 +35,8 @@ struct DepRecipe {
     Strings needs;                 // commands that must already exist in the userland (its packages come from data/os)
     Strings packages;              // [dep] packages: apk/apt names installed into a COPY of the userland; the diff becomes the dep
     Strings run;                   // shell lines, run once with the profile's identity and $HOME
+    Strings tool;                  // [install] tool: $HOME-relative dirs the recipe writes (e.g. .local/bin, go); the shared
+                                   // squashfs image packs exactly these, and instances mount them read-only
     std::string digest;            // hash of os+net+needs+run: a changed recipe is detected, never silently re-run
 };
 
