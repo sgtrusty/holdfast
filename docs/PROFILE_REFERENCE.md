@@ -155,6 +155,17 @@ A missing variable or key is an error.
 
 `--ssh-key=/abs/path` (or `~/path`) needs no variable. A key given this way cannot be inside the mounted tree.
 
+### Trusted hosts
+`hosts = github.com codeberg.org` is required to supply a key. holdfast takes those hosts' entries from
+`~/.config/holdfast/known_hosts` (standard format, shared by all profiles), mounts only them read-only as the sandbox's
+`/etc/ssh/ssh_known_hosts`, and loads the key with `ssh-add -h`, so the agent signs only for those servers (OpenSSH 8.9+
+on both sides).
+
+For a host without an entry, `run` shows the fingerprint and asks `y/N` before saving it. The key comes from your
+`~/.ssh/known_hosts` if it is there, else from `ssh-keyscan`: **compare that one** with the fingerprint the forge
+publishes. A declined host is left out of this run; if none is left, the run stops. Without a terminal nothing is asked,
+and `-y` does not answer these. `print` and `check` never ask or write. This limits the server, not the repository.
+
 ### Folder rules: `~/.config/holdfast/ssh-keys`
 ```
 ~/code/personal/  = personal            # a name in HOLDFAST_SSH_KEYS
@@ -168,8 +179,8 @@ rule whose key is missing, is an error. The file is yours to edit; holdfast neve
 project.
 
 While the sandbox runs, anything in it can sign with the key (so push to anything that key can). The profile also needs
-an `ssh` client inside (`[bin] allow = ssh` and `[libs] use = ssh`, or a bundle with OpenSSH), a route to port 22
-(`[network] ports = 22 443` with an allow list) and the forge's host key in the fake home's `~/.ssh/known_hosts`.
+an `ssh` client inside (`[bin] allow = ssh` and `[libs] use = ssh`) and a route to port 22
+(`[network] ports = 22 443` with an allow list). Bundle userlands are not supported yet.
 
 ## [git]  `protect = yes|no` – re-bind every `.git` read-only under the mounted tree.
 ## [fonts]  `allow = family …` – substring match on font file paths; only these are visible.

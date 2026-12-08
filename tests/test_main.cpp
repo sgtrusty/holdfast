@@ -5,6 +5,7 @@
 #include <csignal>
 #include <functional>
 #include <set>
+#include <sstream>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <sys/prctl.h>
@@ -909,6 +910,35 @@ int main() {
         write_file(ssh_rules_file(d), "~/code/ = ~/proj/keys/work\n", 0600);
         THROWS(PolicyError, Policy(u, {}).check_cwd(d + "/proj"));                        // a key named by a rule is never mounted
         CHECK(parse_args("run", {"--no-ssh-key", "p"}).run.no_ssh_key);
+        // trusted hosts: required, only the listed ones, saved only on a yes
+        const fs::path trust = d + "/cfg/known_hosts", mine = d + "/my_known_hosts";
+        int scans = 0, asked = 0;
+        bool answer = false;
+        ssh::HostSources src;
+        src.lookup = [](const std::string& h, const fs::path& f) {
+            std::istringstream in(read_file(f));
+            std::string line, out = "# found\n";
+            while (std::getline(in, line)) if (line.rfind(h + " ", 0) == 0) out += line + "\n";
+            return out;
+        };
+        src.scan = [&](const std::string& h) { ++scans; return h == "down.example.com" ? std::string() : h + " ssh-ed25519 NET\n"; };
+        src.fingerprint = [](const std::string&) { return std::string("SHA256:x\n"); };
+        write_file(mine, "github.com ssh-ed25519 MINE\n", 0600);
+        THROWS(Error, ssh::trusted_hosts({"github.com"}, trust, mine, src));              // no terminal: nothing is added
+        src.ask = [&](const std::string&) { ++asked; return answer; };
+        THROWS(Error, ssh::trusted_hosts({"github.com"}, trust, mine, src));              // declined
+        CHECK(!fs::exists(trust) && asked == 1 && scans == 0);                            // your own entry: no network fetch
+        answer = true;
+        const ssh::Trusted t = ssh::trusted_hosts({"github.com", "down.example.com", "gitlab.com"}, trust, mine, src);
+        CHECK((t.hosts == Strings{"github.com", "gitlab.com"}) && scans == 2 && asked == 3);
+        CHECK(t.lines == "github.com ssh-ed25519 MINE\ngitlab.com ssh-ed25519 NET\n" && read_file(trust) == t.lines);
+        src.ask = nullptr;
+        CHECK((ssh::trusted_hosts({"gitlab.com"}, trust, mine, src).lines == "gitlab.com ssh-ed25519 NET\n"));
+        THROWS(Error, ssh::trusted_hosts({}, trust, mine, src));                          // never an unrestricted key
+        CHECK(has_seq(ssh::add_argv("/s", "/k", "/h", {"a.example.com", "b.example.com"}),
+                      {"-H", "/h", "-h", "a.example.com", "-h", "b.example.com", "--", "/k"}));
+        CHECK((parse_profile("[ssh]\nhosts = GitHub.com\n", "t").ssh_hosts == Strings{"github.com"}));
+        THROWS(ProfileError, parse_profile("[ssh]\nhosts = -x\n", "t"));
         CHECK(has_seq(ssh::agent_argv("/s"), {"-P", "/nonexistent/*"}));                  // the host agent loads no libraries
         CHECK(parse_args("run", {"--ssh-key=work", "p"}).run.ssh_key == std::string("work"));
         THROWS(Error, parse_args("run", {"--ssh-key=", "p"}));
@@ -1317,6 +1347,9 @@ int main() {
         const Strings with_agent = build_plan(p, c).b.args();
         CHECK(has_seq(with_agent, {"--bind", c.ssh_agent.string(), "/run/user/1000/ssh-agent.sock"}));
         CHECK(has_seq(with_agent, {"--setenv", "SSH_AUTH_SOCK", "/run/user/1000/ssh-agent.sock"}));
+        c.ssh_known_hosts = c.session / "known_hosts";
+        CHECK(has_seq(build_plan(p, c).b.args(), {"--ro-bind", c.ssh_known_hosts.string(), "/etc/ssh/ssh_known_hosts"}));
+        c.ssh_known_hosts.clear();
         c.ssh_agent.clear();
         Strings pa = pasta_argv("/usr/bin/pasta", {"sh", "-c", "x"});
         CHECK(has_seq(pa, {"-T", "none", "-U", "none"}) && has_seq(pa, {"--no-map-gw"}) && has_seq(pa, {"--", "sh", "-c", "x"}));

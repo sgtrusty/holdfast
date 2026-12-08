@@ -473,6 +473,7 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
         const fs::path in_box = fs::path("/run/user") / uid / "ssh-agent.sock";
         b.bind(c.ssh_agent, in_box);                   // rw: connecting to a socket needs write access to its node
         b.setenv("SSH_AUTH_SOCK", in_box.string());
+        if (!c.ssh_known_hosts.empty()) b.ro_bind(c.ssh_known_hosts, "/etc/ssh/ssh_known_hosts");
         log::warn("ssh key: programs in the sandbox can sign in as you with it until it exits (they cannot read the key)");
     }
     if (p.clipboard_out) {

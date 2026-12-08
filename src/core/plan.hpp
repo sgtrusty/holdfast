@@ -26,6 +26,7 @@ struct PlanCtx {
     bool net_filtered = false;        // pasta with an allow list: no DNS, allowed names are pinned in /etc/hosts
     std::string pinned_hosts;         // the lines added to /etc/hosts then
     fs::path ssh_agent;               // --ssh-key: socket of the private agent; empty = none
+    fs::path ssh_known_hosts;         // with it: the trusted host keys, mounted as the system known_hosts
     bool dry = false;                 // print/check: build the argv but create no directories (a dry run must change nothing)
 };
 

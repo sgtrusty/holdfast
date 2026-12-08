@@ -64,10 +64,10 @@ ports = 22 443
 [ssh]
 # holdfast run --ssh-key=NAME lazygit   uses $HOLDFAST_SSH_KEYS/NAME (or a path) through a private agent on the host.
 # Or pick keys by folder in ~/.config/holdfast/ssh-keys, e.g.  ~/code/work/ = work
-# First time per forge, check and save its host key:
-#   holdfast run --ssh-key=NAME lazygit -- ssh -T git@github.com
 # WARNING: while it runs, anything in the sandbox can sign in as you with that key (it cannot read the key).
 allow_key = yes
+# The key works only for these servers. For one not yet in ~/.config/holdfast/known_hosts, run asks y/N.
+hosts = github.com codeberg.org gitlab.com
 
 [git]
 protect = no                  # lazygit must write .git (index, refs, objects)

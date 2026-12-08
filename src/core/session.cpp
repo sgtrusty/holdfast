@@ -343,7 +343,12 @@ int run_profile(Profile p, RunOptions o) {
         pr.policy->deny_path(key);                                       // and it must not be inside what gets mounted
         if (mount_cwd) pr.policy->check_cwd(cwd);
         c.ssh_agent = sd.path / "ssh-agent.sock";
-        if (!o.dry) agent = std::make_unique<ssh::Agent>(pr.user, c.ssh_agent, key);
+        c.ssh_known_hosts = sd.path / "known_hosts";
+        ssh::HostSources src{ssh::system_lookup, ssh::system_scan, ssh::system_fingerprint, nullptr};
+        if (!o.dry) src.ask = confirm_tty;                            // -y covers the mount prompt only, never host keys
+        const ssh::Trusted trusted = ssh::trusted_hosts(p.ssh_hosts, ssh::trust_file(pr.user.home), pr.user.home / ".ssh/known_hosts", src);
+        write_file(c.ssh_known_hosts, trusted.lines, 0644);
+        if (!o.dry) agent = std::make_unique<ssh::Agent>(pr.user, c.ssh_agent, key, c.ssh_known_hosts, trusted.hosts);
     }
 
     Plan plan = build_plan(p, c);

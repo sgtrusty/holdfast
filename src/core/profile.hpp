@@ -105,6 +105,7 @@ struct Profile {
 
     // [ssh]
     bool ssh_allow_key = false;    // [ssh] allow_key: this profile accepts --ssh-key=NAME
+    Strings ssh_hosts;             // [ssh] hosts: the only servers a supplied key may sign in to
 
     // [audio] [camera] [screencast] [clipboard] [git] [fonts]
     AudioMode audio = AudioMode::None;

@@ -179,7 +179,14 @@ Profile parse_profile(const std::string& text, const std::string& o) {
             }
             else bad(l, o, "unknown key");
         } else if (s == "ssh") {
-            if (k == "allow_key") p.ssh_allow_key = as_bool(l, o); else bad(l, o, "unknown key");
+            if (k == "allow_key") p.ssh_allow_key = as_bool(l, o);
+            else if (k == "hosts") {
+                for (const auto& h : split_ws(lower(v))) {
+                    if (!valid_allow_host(h)) bad(l, o, "expected host names (no IPs, wildcards or ports): " + h);
+                    p.ssh_hosts.push_back(h);
+                }
+            }
+            else bad(l, o, "unknown key");
         } else if (s == "display") {
             if (k == "use") {
                 if (!valid_data_name(v)) bad(l, o, "expected a display profile name (data/display/NAME.profile)");
