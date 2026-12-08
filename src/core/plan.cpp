@@ -469,6 +469,12 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
         log::warn("screencast=portal: programs in the sandbox can ask your desktop to share the screen; your portal's picker is "
                   "the only gate, and some portal setups share without asking");
     }
+    if (!c.ssh_agent.empty()) {
+        const fs::path in_box = fs::path("/run/user") / uid / "ssh-agent.sock";
+        b.bind(c.ssh_agent, in_box);                   // rw: connecting to a socket needs write access to its node
+        b.setenv("SSH_AUTH_SOCK", in_box.string());
+        log::warn("ssh key: programs in the sandbox can sign in as you with it until it exits (they cannot read the key)");
+    }
     if (p.clipboard_out) {
         write_file(c.session / "clip", "", 0600);
         b.bind(c.session / "clip", p.clipboard_path);

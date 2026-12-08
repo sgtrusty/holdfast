@@ -103,6 +103,9 @@ struct Profile {
     bool allow_host_display = false;   // [display] allow_host: consent when that display is mode = host (it hands over your real session)
     std::optional<DisplayDef> display;   // NOT parsed: resolve_profile_data() fills it from display_use
 
+    // [ssh]
+    bool ssh_allow_key = false;    // [ssh] allow_key: this profile accepts --ssh-key=NAME
+
     // [audio] [camera] [screencast] [clipboard] [git] [fonts]
     AudioMode audio = AudioMode::None;
     CameraMode camera = CameraMode::None;

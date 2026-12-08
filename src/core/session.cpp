@@ -21,6 +21,7 @@
 #include "net/netns.hpp"
 #include "protocol/display/display.hpp"
 #include "protocol/portal/screencast.hpp"
+#include "protocol/ssh/agent.hpp"
 #include "ui/clipboard.hpp"
 #include "util/log.hpp"
 
@@ -231,6 +232,8 @@ int run_profile(Profile p, RunOptions o) {
         log::info(cat("debug: running ", o.command[0] == "/bin/sh" ? "bash (or sh)" : o.command[0], " in the sandbox of '",
                       state_label(p), "' instead of its command; everything else is exactly what the profile gets"));
     }
+    if (o.ssh_key && !p.ssh_allow_key)
+        throw Error(cat("profile '", p.name, "' does not take an ssh key: add `[ssh] allow_key = yes` to it"));
     validate_profile(p, !o.command.empty());
     Prepared pr = prepare(p);
 
@@ -322,6 +325,13 @@ int run_profile(Profile p, RunOptions o) {
             c.portal_bus = sd.path / "bus";
             if (!o.dry) cast = std::make_unique<portal::ScreenCastProxy>(pr.user, c.portal_bus);
         }
+    }
+
+    std::unique_ptr<ssh::Agent> agent;
+    if (o.ssh_key) {
+        const fs::path key = ssh::find_key(*o.ssh_key, pr.user.home);   // checked even for print / check
+        c.ssh_agent = sd.path / "ssh-agent.sock";
+        if (!o.dry) agent = std::make_unique<ssh::Agent>(pr.user, c.ssh_agent, key);
     }
 
     Plan plan = build_plan(p, c);

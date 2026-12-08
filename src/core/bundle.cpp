@@ -409,6 +409,7 @@ Profile dep_profile(const Profile& p, const DepRecipe& d) {
     r.camera = CameraMode::None;
     r.screencast = ScreencastMode::None;
     r.clipboard_out = false;
+    r.ssh_allow_key = false;
     r.dep_use.clear();
     r.deps.clear();
     return r;

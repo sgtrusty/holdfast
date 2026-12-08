@@ -23,6 +23,7 @@ const std::vector<FeatureSpec>& feature_specs() {
         {"net = ivpn",        {"ip", "iptables", "wg-quick", "wg", "ping", "sudo", "setpriv", "setsid", "?ip6tables"}},
         {"display = x11 nested",  {"Xephyr"}},
         {"screencast = portal",   {"xdg-dbus-proxy"}},
+        {"--ssh-key",             {"ssh-agent", "ssh-add"}},
         {"clipboard = out",   {"xclip|wl-copy"}},
     };
     return v;
@@ -32,7 +33,7 @@ const std::vector<FeatureSpec>& feature_specs() {
 const char* package_for(const std::string& tool) {
     static const std::vector<std::pair<const char*, const char*>> m = {
         {"bwrap", "bubblewrap"}, {"pasta", "passt"}, {"wg-quick", "wireguard-tools"}, {"wg", "wireguard-tools"},
-        {"Xephyr", "xserver-xephyr"}, {"ip", "iproute2"}, {"nft", "nftables"}, {"iptables", "iptables"}, {"setpriv", "util-linux"},
+        {"Xephyr", "xserver-xephyr"}, {"ip", "iproute2"}, {"nft", "nftables"}, {"ssh-agent", "openssh-client"}, {"ssh-add", "openssh-client"}, {"iptables", "iptables"}, {"setpriv", "util-linux"},
         {"xclip", "xclip"}, {"wl-copy", "wl-clipboard"},
     };
     for (const auto& [t, pkg] : m) if (tool == t) return pkg;

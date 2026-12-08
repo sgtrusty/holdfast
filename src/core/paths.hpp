@@ -1,6 +1,7 @@
 // holdfast - on-disk layout, variable expansion, policy
 #pragma once
 #include <map>
+#include <optional>
 
 #include "core/profile.hpp"
 #include "util/sys.hpp"
@@ -37,6 +38,9 @@ struct VarCtx {
 std::string expand(const std::string& s, const VarCtx& c);
 // Expand and glob (*, ?, [..]). Returns the pattern itself (expanded) if no glob chars.
 Strings expand_glob(const std::string& s, const VarCtx& c);
+
+// $HOLDFAST_SSH_KEYS (a leading ~/ is expanded), nullopt when unset. Throws Error if it is not absolute.
+std::optional<fs::path> ssh_keys_dir(const fs::path& home);
 
 // ---- policy: blacklist / sensitive-root guard ---------------------------------
 class Policy {

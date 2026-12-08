@@ -100,6 +100,15 @@ Strings expand_glob(const std::string& s, const VarCtx& c) {
     return out;
 }
 
+std::optional<fs::path> ssh_keys_dir(const fs::path& home) {
+    const char* e = std::getenv("HOLDFAST_SSH_KEYS");
+    if (!e || !*e) return std::nullopt;
+    std::string s = e;
+    if (s.rfind("~/", 0) == 0) s = (home / s.substr(2)).string();
+    if (!fs::path(s).is_absolute()) throw Error("HOLDFAST_SSH_KEYS must be an absolute path (or start with ~/): " + s);
+    return fs::path(s);
+}
+
 // ---- Policy ---------------------------------------------------------------------
 
 Policy::Policy(const User& u, const Strings& extra) : user_(u) {
@@ -126,6 +135,7 @@ Policy::Policy(const User& u, const Strings& extra) : user_(u) {
         deny_.push_back(canon(u.runtime_dir / r));
     VarCtx vc; vc.user = &u;
     for (auto& e : extra) for (auto& x : expand_glob(e, vc)) deny_.push_back(canon(x));
+    if (const auto keys = ssh_keys_dir(h)) deny_.push_back(canon(*keys));   // private keys never enter a sandbox
 }
 
 bool Policy::is_sensitive_root(const fs::path& p) const {

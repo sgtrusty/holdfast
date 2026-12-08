@@ -140,6 +140,23 @@ other one gets `none`. Without the key all instances get it. The plain `run PROF
 `xclip`; the escape sequence never reaches your terminal, and the sandbox cannot read the clipboard.
 At most one copy per second reaches the host (the latest wins). `sanitize = yes` also drops trailing line breaks, and
 `wl-copy` is told the content is plain text rather than left to guess a type.
+
+## [ssh]
+`allow_key = yes|no` (default `no`): the profile accepts `--ssh-key=NAME`.
+
+```
+export HOLDFAST_SSH_KEYS=~/path/to/keys          # set once
+holdfast run --ssh-key=work lazygit              # loads ~/path/to/keys/work; it asks for the passphrase on the host
+```
+
+holdfast starts a private `ssh-agent` on the host, loads that one key and passes only the agent's socket into the
+sandbox. The key file is never mounted and no `.pub` is needed. The directory is on the deny-list for every profile.
+A missing variable or key is an error. Without `--ssh-key` nothing happens.
+
+While the sandbox runs, anything in it can sign with the key (so push to anything that key can). The profile also needs
+an `ssh` client inside (`[bin] allow = ssh` and `[libs] use = ssh`, or a bundle with OpenSSH), a route to port 22
+(`[network] ports = 22 443` with an allow list) and the forge's host key in the fake home's `~/.ssh/known_hosts`.
+
 ## [git]  `protect = yes|no` – re-bind every `.git` read-only under the mounted tree.
 ## [fonts]  `allow = family …` – substring match on font file paths; only these are visible.
 

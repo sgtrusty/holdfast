@@ -25,6 +25,7 @@
 #include "protocol/display/display.hpp"
 #include "protocol/display/x11.hpp"
 #include "protocol/portal/screencast.hpp"
+#include "protocol/ssh/agent.hpp"
 #include "ui/clipboard.hpp"
 #include "ui/termfilter.hpp"
 #include "net/allow.hpp"
@@ -872,6 +873,35 @@ int main() {
         fs::remove_all(d);
     });
 
+    test("ssh key: one named key from HOLDFAST_SSH_KEYS, never mounted", [] {
+        char tmpl[] = "/tmp/hf-ssh-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.home = d; u.runtime_dir = d + "/run";
+        fs::create_directories(d + "/proj/keys");
+        write_file(d + "/proj/keys/work", "k", 0600);
+        fs::create_symlink(d + "/proj/keys/work", d + "/proj/keys/link");
+        unsetenv("HOLDFAST_SSH_KEYS");
+        THROWS(Error, ssh::find_key("work", d));                                          // asked for, but no directory
+        setenv("HOLDFAST_SSH_KEYS", "~/proj/keys", 1);
+        CHECK(ssh::find_key("work", d) == fs::path(d + "/proj/keys/work"));
+        for (const char* bad : {"missing", "link", "../keys/work", "/etc/passwd", ".hidden", "work.pub", "-D", ""})
+            THROWS(Error, ssh::find_key(bad, d));
+        Policy pol(u, {});
+        THROWS(PolicyError, pol.check_bind(d + "/proj/keys/work", false));
+        THROWS(PolicyError, pol.check_cwd(d + "/proj"));                                  // a tree that contains the keys
+        setenv("HOLDFAST_SSH_KEYS", "relative/dir", 1);
+        THROWS(Error, ssh::find_key("work", d));
+        unsetenv("HOLDFAST_SSH_KEYS");
+        CHECK(has_seq(ssh::agent_argv("/s"), {"-P", "/nonexistent/*"}));                  // the host agent loads no libraries
+        CHECK(parse_args("run", {"--ssh-key=work", "p"}).run.ssh_key == std::string("work"));
+        THROWS(Error, parse_args("run", {"--ssh-key=", "p"}));
+        CHECK(!parse_profile("[profile]\nname=t\n", "t").ssh_allow_key);                  // opt-in per profile
+        CHECK(parse_profile("[ssh]\nallow_key = yes\n", "t").ssh_allow_key);
+        THROWS(ProfileError, parse_profile("[ssh]\nkey = work\n", "t"));
+        if (fs::is_directory("data/profile")) CHECK(parse_profile(read_file("data/profile/lazygit.profile"), "lazygit").ssh_allow_key);
+        fs::remove_all(d);
+    });
+
     test("cli: option parsing", [] {
         Cli c = parse_args("run", {"-y", "--net=pasta", "--cwd=/proj", "prof", "--", "sh", "-c", "echo --net=host -y"});
         CHECK(c.cmd == "run" && c.yes && c.run.yes);
@@ -1266,6 +1296,11 @@ int main() {
         CHECK(has_seq(pl3.b.args(), {"--ro-bind", c.session.string() + "/resolv.conf", "/etc/resolv.conf"}));
         CHECK(has_seq(pl3.b.args(), {"--uid", "1000", "--gid", "1000"}));
         CHECK(read_file(c.session / "resolv.conf") == pasta_resolv_conf());
+        c.ssh_agent = c.session / "ssh-agent.sock";
+        const Strings with_agent = build_plan(p, c).b.args();
+        CHECK(has_seq(with_agent, {"--bind", c.ssh_agent.string(), "/run/user/1000/ssh-agent.sock"}));
+        CHECK(has_seq(with_agent, {"--setenv", "SSH_AUTH_SOCK", "/run/user/1000/ssh-agent.sock"}));
+        c.ssh_agent.clear();
         Strings pa = pasta_argv("/usr/bin/pasta", {"sh", "-c", "x"});
         CHECK(has_seq(pa, {"-T", "none", "-U", "none"}) && has_seq(pa, {"--no-map-gw"}) && has_seq(pa, {"--", "sh", "-c", "x"}));
         fs::remove_all(d);

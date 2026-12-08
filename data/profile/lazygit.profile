@@ -16,7 +16,7 @@ command     = lazygit
 cwd         = ask             # confirm before mounting the current directory
 
 [bin]
-allow = lazygit git sh
+allow = lazygit git sh ssh
 # lazygit starts $EDITOR for commit messages and custom commands. Add the tool
 # and a lib that provides it (data/lib/*.profile), e.g.:
 # allow = nvim
@@ -27,7 +27,7 @@ allow = lazygit git sh
 libs = minimal                # bind only lazygit/git/sh and their locked library files
 
 [libs]
-use = git shell               # `git` provides lazygit and git; `shell` provides sh
+use = git shell ssh           # `git` provides lazygit and git; `shell` provides sh; `ssh` the client
 # `libs = minimal` reads the saved file list for this OS. On a new host (and
 # after an OS upgrade) generate it once, else use `libs = full`:
 #   holdfast libs --refresh        # writes <data dir>/os/<os>.profile
@@ -38,7 +38,7 @@ user = lazygit
 # lazygit's config and state live in the persistent fake home, not in
 # ~/.config/lazygit on the host:
 #   <data>/profiles/lazygit/home   (HOLDFAST_HOME or ~/.local/share/holdfast)
-dirs = .config/lazygit .local/state/lazygit
+dirs = .config/lazygit .local/state/lazygit .ssh   # .ssh holds known_hosts, never a key
 # No host binds: your host config, shell history and credentials stay outside.
 # For git identity/aliases without copying a file, read-only is enough:
 # ro_bind_try = .gitconfig
@@ -53,13 +53,20 @@ dirs = .config/lazygit .local/state/lazygit
 # set = GIT_COMMITTER_EMAIL=you@example.com
 
 [network]
-# HTTPS remotes work. SSH remotes also need `ssh` in [bin], and ~/.ssh is on
-# the deny-list, so keys stay outside by design.
-# Only the hosts in `allow` are reachable, on tcp 443 (needs nftables on the host).
+# HTTPS remotes work. SSH remotes need --ssh-key=NAME (see [ssh] below).
+# Only the hosts in `allow` are reachable, on tcp 22 and 443 (needs nftables on the host).
 # WARNING: anything run in here (git hooks, custom commands) can still send the
 # mounted repository to an account on one of those hosts.
 mode = pasta                  # override per run with --net=none
 allow = github.com codeberg.org gitlab.com
+ports = 22 443
+
+[ssh]
+# holdfast run --ssh-key=NAME lazygit   uses $HOLDFAST_SSH_KEYS/NAME through a private agent on the host.
+# First time per forge, check and save its host key:
+#   holdfast run --ssh-key=NAME lazygit -- ssh -T git@github.com
+# WARNING: while it runs, anything in the sandbox can sign in as you with that key (it cannot read the key).
+allow_key = yes
 
 [git]
 protect = no                  # lazygit must write .git (index, refs, objects)
