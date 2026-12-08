@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <functional>
 #include <set>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "cli/args.hpp"
@@ -104,6 +105,22 @@ int main() {
         p.check_bind("/usr/lib", false);
         p.check_bind("/run/media/alice/USB/work", true);
         THROWS(PolicyError, p.check_cwd("/home/alice"));
+    });
+
+    test("policy: the dep layer under the data dir is bindable read-only only", [] {
+        char tmpl[] = "/tmp/hf-pol-dep-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.home = d + "/home";
+        const fs::path st = u.home / ".local/share/holdfast/profiles/b";
+        fs::create_directories(st / "deps/pkg/root/etc");
+        fs::create_directories(st / "home");
+        Policy p(u, {});
+        THROWS(PolicyError, p.check_bind(st / "deps/pkg/root/etc", false));    // denied with the rest of the data dir
+        p.allow_ro(st / "deps");
+        p.check_bind(st / "deps/pkg/root/etc", false);                         // the generated dep layer is the exception
+        THROWS(PolicyError, p.check_bind(st / "deps/pkg/root/etc", true));     // and never read-write
+        THROWS(PolicyError, p.check_bind(st / "home", false));                 // the rest of the data dir stays denied
+        fs::remove_all(d);
     });
 
     test("policy: ancestor exposure is refused only when the denied path exists", [] {
@@ -442,7 +459,7 @@ int main() {
         CHECK(valid_data_name("python3") && !valid_data_name("../x") && !valid_data_name("A") && !valid_data_name(""));
     });
 
-    test("plan: package deps mount a read-only delta over the userland", [] {
+    test("plan: package deps are stacked over the userland with a read-only overlay", [] {
         char tmpl[] = "/tmp/hf-plan2-XXXXXX";
         std::string d = mkdtemp(tmpl);
         User u = fake_user(); u.home = d + "/home"; fs::create_directories(u.home);
@@ -455,49 +472,97 @@ int main() {
         c.paths.data = d + "/data"; c.paths.home = d + "/data/home"; c.paths.state = d + "/data/profiles/b";
         c.paths.rootfs = d + "/rootfs"; c.paths.bundle = d + "/rootfs";
         c.policy = &pol; c.session = d + "/sess"; fs::create_directories(c.session);
-        fs::create_directories(c.paths.rootfs / "usr"); fs::create_directories(c.paths.rootfs / "etc");
-        const fs::path dep_dir = c.paths.state / "deps" / "pkg";               // a fake installed delta
-        fs::create_directories(dep_dir / "root/usr/bin");
-        fs::create_directories(dep_dir / "root/usr/share/app");
-        write_file(dep_dir / "root/usr/bin/tool", "v2", 0755);
-        write_file(dep_dir / "root/usr/share/app/data", "new", 0644);
-        write_file(dep_dir / "manifest", "D usr/share/app\nF usr/bin/tool\n", 0600);
-        Plan pl = build_plan(p, c);
-        const Strings& a = pl.b.args();
-        CHECK(has_seq(a, {"--dir", "/usr/share/app"}));                        // an opaque bind needs the dest to exist
-        CHECK(has_seq(a, {"--ro-bind", (dep_dir / "root/usr/share/app").string(), "/usr/share/app"}));
-        CHECK(has_seq(a, {"--ro-bind", (dep_dir / "root/usr/bin/tool").string(), "/usr/bin/tool"}));
-        // no delta installed yet => no binds (and no error)
-        p.deps[0].name = "absent"; fs::remove_all(dep_dir);
-        Profile p2 = p; DepRecipe absent = p.deps[0]; p2.deps = {absent};
-        CHECK(!has_seq(build_plan(p2, c).b.args(), {"--ro-bind", (dep_dir / "root/usr/bin/tool").string(), "/usr/bin/tool"}));
+        const fs::path R = c.paths.rootfs;
+        fs::create_directories(R / "usr/bin"); fs::create_directories(R / "etc/ssl");
+        fs::create_symlink("usr/bin", R / "bin");
+        write_file(R / "etc/gone.conf", "x", 0644);
+        const fs::path dep_dir = c.paths.state / "deps" / "pkg", L = dep_dir / "root";
+
+        // not installed yet: the userland alone, no overlay
+        Strings a = build_plan(p, c).b.args();
+        CHECK(has_seq(a, {"--ro-bind", (R / "usr").string(), "/usr"}));
+        CHECK(!has_seq(a, {"--ro-overlay", "/usr"}));
+
+        fs::create_directories(L / "usr/include");                            // a NEW name under /usr
+        fs::create_directories(L / "etc/ssl");
+        fs::create_directories(L / "var/cache");
+        fs::create_directories(L / "var/tmp");
+        fs::create_directories(L / "opt/app");
+        write_file(L / "etc/resolv.conf", "nameserver 10.0.0.1\n", 0644);
+        fs::create_symlink("/etc/passwd", L / "etc/link");
+        CHECK(::mknod((L / "etc/gone.conf").c_str(), S_IFCHR, 0) == 0);
+        a = build_plan(p, c).b.args();
+        CHECK(has_seq(a, {"--overlay-src", (R / "usr").string(), "--overlay-src", (L / "usr").string(), "--ro-overlay", "/usr"}));
+        CHECK(!has_seq(a, {"--dir", "/usr/include"}));                         // nothing is created inside a ro mount
+        CHECK(has_seq(a, {"--symlink", "usr/bin", "/bin"}));
+        CHECK(has_seq(a, {"--overlay-src", (R / "etc/ssl").string(), "--overlay-src", (L / "etc/ssl").string(), "--ro-overlay", "/etc/ssl"}));
+        CHECK(has_seq(a, {"--ro-bind", (L / "var/cache").string(), "/var/cache"}));
+        CHECK(!has_seq(a, {"--ro-bind", (L / "var/tmp").string(), "/var/tmp"}));
+        CHECK(has_seq(a, {"--ro-bind", (L / "opt").string(), "/opt"}));
+        CHECK(has_seq(a, {"--symlink", "/etc/passwd", "/etc/link"}));          // never a bind source (host resolution)
+        CHECK(std::find(a.begin(), a.end(), "/etc/gone.conf") == a.end());     // whiteout: removed
+        CHECK(std::find(a.begin(), a.end(), (L / "etc/resolv.conf").string()) == a.end());   // synthetic /etc wins
+
+        // a layer in the pre-overlay format is refused, not half-mounted
+        write_file(dep_dir / "manifest", "F usr/bin/tool\n", 0600);
+        THROWS(Error, build_plan(p, c));
         fs::remove_all(d);
     });
 
-    test("data/dep: packages delta (diff over the userland)", [] {
+    test("data/dep: packages layer (diff over the userland)", [] {
         char tmpl[] = "/tmp/hf-delta-XXXXXX";
         std::string d = mkdtemp(tmpl);
         const fs::path base = d + "/base", inst = d + "/inst", delta = d + "/delta";
-        for (const fs::path& t : {base, inst})
-            fs::create_directories(t / "usr/bin"), fs::create_directories(t / "usr/share"), fs::create_directories(t / "etc");
+        for (const fs::path& t : {base, inst}) {
+            fs::create_directories(t / "usr/bin");
+            fs::create_directories(t / "usr/share/old");
+            fs::create_directories(t / "etc");
+            write_file(t / "etc/same", "c", 0644);
+            fs::create_symlink("busybox", t / "usr/bin/same");
+        }
         write_file(base / "usr/bin/tool", "v1", 0755);
-        write_file(base / "etc/f", "c", 0644);
-        fs::create_directories(inst / "usr/share/app");             // absent from base: a whole new dir
-        write_file(inst / "usr/bin/tool", "v2", 0755);           // changed: per-file bind
-        write_file(inst / "usr/share/app/data", "new", 0644);    // new dir: whole-dir bind
-        fs::create_directories(inst / "lib/apk/db");             // apk bookkeeping dirs
-        write_file(inst / "lib/apk/db/installed", "db", 0644);   // apk bookkeeping: never part of the delta
-        write_file(inst / "etc/f", "c", 0644);                   // unchanged: skipped
-        Strings mf = write_delta(base, inst, delta);
-        CHECK((mf == Strings{"D usr/share/app", "F usr/bin/tool"}));
+        write_file(inst / "usr/bin/tool", "v2", 0755);                         // changed
+        write_file(base / "etc/f", "c", 0644);                                 // removed
+        write_file(base / "usr/share/old/x", "x", 0644);
+        fs::remove_all(inst / "usr/share/old");                                // removed directory
+        fs::create_directories(inst / "usr/include");                          // new, empty
+        fs::create_symlink("tool", base / "usr/bin/ret");
+        fs::create_symlink("/bin/busybox", inst / "usr/bin/ret");              // retargeted
+        fs::create_directories(inst / "lib/apk/db");                           // bookkeeping
+        write_file(inst / "lib/apk/db/installed", "db", 0644);
+        fs::create_directories(inst / "home/u");                               // the install sandbox's own mount point
+        std::string big(20u << 20, 'a');                                      // a binary past read_file's limit
+        write_file(base / "usr/bin/big-same", big, 0755);
+        write_file(inst / "usr/bin/big-same", big, 0755);
+        write_file(base / "usr/bin/big-changed", big, 0755);
+        big.back() = 'b';
+        write_file(inst / "usr/bin/big-changed", big, 0755);
+        write_delta(base, inst, delta);
         CHECK(read_file(delta / "usr/bin/tool") == "v2");
-        CHECK(read_file(delta / "usr/share/app/data") == "new");
-        CHECK(!fs::exists(delta / "lib"));                        // bookkeeping excluded
-        CHECK(!fs::exists(delta / "etc/f"));                      // unchanged files are not part of the delta
-        // a removal from the shared userland cannot be expressed by an opaque ro-bind: refuse it
-        fs::remove(inst / "etc/f");
+        CHECK(fs::is_directory(delta / "usr/include"));
+        CHECK(fs::read_symlink(delta / "usr/bin/ret") == "/bin/busybox");
+        CHECK(fs::is_character_file(delta / "etc/f"));
+        CHECK(fs::is_character_file(delta / "usr/share/old"));
+        CHECK(!fs::exists(delta / "etc/same"));
+        CHECK(fs::symlink_status(delta / "usr/bin/same").type() == fs::file_type::not_found);
+        CHECK(!fs::exists(delta / "lib/apk"));
+        CHECK(!fs::exists(delta / "home"));
+        CHECK(!fs::exists(delta / "usr/bin/big-same"));
+        CHECK(fs::file_size(delta / "usr/bin/big-changed") == big.size());
+        // special files are never layered (a 0:0 device would forge a whiteout)
+        CHECK(::mknod((inst / "usr/bin/dev").c_str(), S_IFCHR, 0) == 0);
+        THROWS(Error, write_delta(base, inst, delta));
+        fs::remove(inst / "usr/bin/dev");
+        // changes outside the mounted roots would be silently lost: refused
+        fs::create_directories(inst / "mystery");
         THROWS(Error, write_delta(base, inst, delta));
         fs::remove_all(d);
+    });
+
+    test("bwrap: the minimum version is 0.11.0", [] {
+        THROWS(Error, require_bwrap(BwrapVersion{0, 9, 0}));
+        THROWS(Error, require_bwrap(BwrapVersion{}));                          // unparsable: fail closed
+        require_bwrap(BwrapVersion{0, 11, 0});
     });
 
     test("data files: host detection and OS matching", [] {

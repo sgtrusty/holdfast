@@ -14,10 +14,10 @@ std::string alpine_arch();
 std::string bundle_spec(const Profile& p);   // what must match for profiles that share an os: version, mirror, sha256, packages
 std::string dep_stamp(const Profile& p, const DepRecipe& d);   // recorded per profile and dep once the recipe ran
 
-// For a `packages` dep: the diff of installing into `installed` over `base`, materialised into `delta_root`.
-// Returns manifest lines ("D <dir>" whole new dirs, "F <file>" individual changed files) that plan.cpp turns
-// into read-only binds over the shared userland. Throws if the install removed anything (unexpressible).
-Strings write_delta(const fs::path& base, const fs::path& installed, const fs::path& delta_root);
+// For a `packages` dep: what installing into `installed` changed over `base`, written to `delta_root` in overlayfs
+// upper-dir form (new and changed entries; a 0:0 character device for each removal). plan.cpp stacks it over the
+// shared userland read-only. Throws on anything a layer cannot express.
+void write_delta(const fs::path& base, const fs::path& installed, const fs::path& delta_root);
 
 // A dep is an ordinary run of the profile that uses it: same userland (read-only), same persistent $HOME, same fake
 // identity (your uid, not root), same seccomp filter and terminal filter, all produced by the normal profile code.

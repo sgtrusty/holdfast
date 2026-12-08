@@ -8,6 +8,7 @@ namespace hf {
 fs::path find_bwrap();                       // throws if missing
 struct BwrapVersion { int major = 0, minor = 0, patch = 0; bool at_least(int a, int b, int c) const; };
 BwrapVersion bwrap_version(const fs::path& bwrap);
+void require_bwrap(const BwrapVersion& v);   // throws below the minimum (0.11.0: overlayfs for package layers)
 
 // Writes the NUL-separated args file (0600, in the private session dir) and returns the
 // argv of a tiny fixed trampoline that opens it as fd 3 (and seccomp as fd 4) and execs

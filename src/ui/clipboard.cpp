@@ -1,7 +1,7 @@
 #include "ui/clipboard.hpp"
 
 #include <sys/inotify.h>
-#include <sys/poll.h>
+#include <poll.h>
 #include <unistd.h>
 
 #include "util/log.hpp"

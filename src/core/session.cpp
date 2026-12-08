@@ -129,8 +129,10 @@ Prepared prepare(const Profile& p) {
     r.user = resolve_user();
     r.paths = make_paths(r.user, p.name, p.bundle_id, p.instance);
     r.policy = std::make_unique<Policy>(r.user, expanded_denies(p));
+    r.policy->allow_ro(r.paths.state / "deps");                    // the generated package layer (see Policy::allow_ro)
     r.bwrap = find_bwrap();
     r.ver = bwrap_version(r.bwrap);
+    require_bwrap(r.ver);
     return r;
 }
 

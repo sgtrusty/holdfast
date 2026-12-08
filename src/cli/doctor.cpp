@@ -103,8 +103,9 @@ int doctor() {
         ++bad;
     } else {
         const BwrapVersion v = bwrap_version(*bw);
-        row(" ok ", st.g, "bwrap", cat(v.major, ".", v.minor, ".", v.patch, "  ", bw->string()));
-        if (!v.at_least(0, 8, 0)) row("warn", st.y, "bwrap >= 0.8", "older bwrap works, but nested user namespaces are not blocked (--disable-userns)");
+        const std::string found = cat(v.major, ".", v.minor, ".", v.patch, "  ", bw->string());
+        if (v.at_least(0, 11, 0)) row(" ok ", st.g, "bwrap", found);
+        else { row("FAIL", st.x, "bwrap", found + ": holdfast needs 0.11.0 or newer"); ++bad; }
         const auto r = run({bw->string(), "--unshare-user", "--ro-bind", "/", "/", "true"}, true);
         if (r.ok()) {
             row(" ok ", st.g, "user namespaces", "unprivileged");

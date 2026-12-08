@@ -44,6 +44,12 @@ bool BwrapVersion::at_least(int a, int b, int c) const {
     return patch >= c;
 }
 
+void require_bwrap(const BwrapVersion& v) {
+    if (!v.at_least(0, 11, 0))
+        throw Error(cat("holdfast needs bubblewrap 0.11.0 or newer, found ", v.major, ".", v.minor, ".", v.patch,
+                        ": upgrade the bubblewrap package"));
+}
+
 BwrapVersion bwrap_version(const fs::path& bwrap) {
     auto r = capture({bwrap.string(), "--version"});
     std::smatch m;

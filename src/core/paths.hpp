@@ -44,13 +44,17 @@ public:
     Policy(const User& u, const Strings& extra_deny);
     // Throws PolicyError when binding `src` (read-only or read-write) is forbidden.
     void check_bind(const fs::path& src, bool rw) const;
+    // Exempt a holdfast-generated artifact root (the dep layer) from the deny list for read-only binds. The data dir
+    // is denied as a whole so a profile can never mount its own home or another profile's state; the dep delta is
+    // the one thing under it that must be mounted, and generated manifests only ever point inside it.
+    void allow_ro(const fs::path& root);
     // Throws PolicyError when `dir` must never be mounted as the working tree.
     void check_cwd(const fs::path& dir) const;
     const std::vector<fs::path>& deny() const { return deny_; }
     bool is_sensitive_root(const fs::path& p) const;
 private:
     User user_;
-    std::vector<fs::path> deny_;
+    std::vector<fs::path> deny_, allow_;
 };
 
 }  // namespace hf

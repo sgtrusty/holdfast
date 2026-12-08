@@ -15,7 +15,7 @@ Or, calling premake5 directly (predep is just a thin driver over `premake5 gmake
 premake5 gmake && make config=release -j$(nproc) && ./bin/holdfast_tests
 ```
 Zero warnings is the bar (`-Wall -Wextra -Wpedantic -Wshadow -Wconversion`). C++20, no new dependencies
-without an explicit request. `bwrap` 0.9.0 is the reference version for behavior. `-Werror` is ON by
+without an explicit request. `bwrap` 0.11.0 is the minimum and the reference version for behavior. `-Werror` is ON by
 default; set `HOLDFAST_WERROR=OFF` to build without it.
 
 The build is described in `premake5.lua`; `predep.toml` declares the `build`/`test`/`e2e`/`check`/`install`

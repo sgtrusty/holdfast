@@ -146,13 +146,16 @@ writable, userns-root, pasta sandbox that installs the os packages — still no 
 files that changed** as the dep's artifact:
 
 - the shared userland is never modified and stays `bundle_verify`-verified;
-- the diff (`D` whole new directories, `F` individual changed files) is stored under
-  `<data>/profiles/<name>/deps/<dep>/` and mounted **read-only over** the shared userland on every run, so the app sees
-  "shared base + this layer" and nothing else;
+- the diff is stored under `<data>/profiles/<name>/deps/<dep>/root/` as an overlayfs upper directory (new and changed
+  entries, and a 0:0 character device, a "whiteout", for each entry the install removed). On every run it is stacked
+  **read-only over** the shared userland with `bwrap --ro-overlay`, so the app sees "shared base + this layer" and
+  nothing else. Several `packages` deps stack in `[deps]` order, later ones winning;
+- this needs bubblewrap 0.11.0 or newer (not setuid) and Linux 5.11 or newer;
 - the dep's stamp covers the recipe *and* the os spec it was diffed against, so a change to the os packages or the
   recipe forces `holdfast run --refresh` to re-take the diff;
-- a diff that would **delete** a file from the shared userland is refused: an opaque read-only bind cannot express a
-  deletion, so the dep fails closed instead of silently diverging (add the base package to the os file instead).
+- holdfast's synthetic `/etc` files (identity, network) are never taken from a layer;
+- an install that changes something a layer cannot express (a special file, a top-level entry, anything outside
+  `bin sbin lib lib64 usr etc var opt srv`) fails the dep: add that package to the os file instead.
 
 `packages = ...` and `[install] run = ...` are mutually exclusive, and `packages` requires `[network] mode = pasta`.
 - `needs` is checked first, inside the userland, so a missing `go` is one clear sentence instead of a half-run build.

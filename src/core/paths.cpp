@@ -146,6 +146,9 @@ void Policy::check_bind(const fs::path& src, bool rw) const {
     fs::path c = canon(src);
     if (is_sensitive_root(c))
         throw PolicyError(cat("refusing to mount sensitive root '", c.string(), "' (pick a specific subdirectory)"));
+    if (!rw)
+        for (const auto& a : allow_)
+            if (path_under(c, canon(a))) return;
     for (const auto& d : deny_) {
         if (path_under(c, d))
             throw PolicyError(cat("'", c.string(), "' is inside denied path '", d.string(), "'"));
@@ -158,6 +161,8 @@ void Policy::check_bind(const fs::path& src, bool rw) const {
                 throw PolicyError(cat("refusing read-write mount of system path '", c.string(), "'"));
     }
 }
+
+void Policy::allow_ro(const fs::path& root) { allow_.push_back(root); }
 
 void Policy::check_cwd(const fs::path& dir) const {
     check_bind(dir, true);

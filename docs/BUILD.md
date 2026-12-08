@@ -21,7 +21,7 @@ Terminal and end-to-end checks: `sh tests/e2e.sh ./bin/holdfast`, `sh tests/e2e_
 ## Requirements
 
 - Linux, a C++20 compiler, `premake5` (any recent 5.x), `make`, `predep`.
-- `bwrap` (tested with 0.9.0; 0.8 or newer is needed for `--disable-userns`).
+- `bwrap` 0.11.0 or newer, not installed setuid (`packages` deps are stacked with overlayfs).
 - `libseccomp` headers (`libseccomp-dev` / `libseccomp-devel`) for the default seccomp filter. `HOLDFAST_SECCOMP=OFF`
   builds without it; profiles must then say `seccomp = none`.
 - No other third-party C++ libraries.

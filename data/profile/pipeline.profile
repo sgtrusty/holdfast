@@ -38,6 +38,9 @@ dirs = .local/share/tubefeeder .cache/tubefeeder .config/glib-2.0 Downloads
 set  = GDK_BACKEND=wayland,x11
 # No D-Bus session in the sandbox: keep GSettings out of dconf and in the fake home.
 set  = GSETTINGS_BACKEND=keyfile
+# No accessibility bus either, so GTK falls back to its test backend, which crashes on screen-reader
+# announcements (GTK 4.22, opening Search). Turn the accessibility backend off.
+set  = GTK_A11Y=none
 pass = LANG
 
 [network]

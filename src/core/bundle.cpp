@@ -1,7 +1,13 @@
 #include "core/bundle.hpp"
 
-#include <algorithm>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+
+#include <cerrno>
+#include <cstring>
+#include <fstream>
 #include <set>
+#include <utility>
 #include <vector>
 
 #include "core/datadefs.hpp"
@@ -23,7 +29,10 @@ std::string alpine_arch() {
 // the userland the packages were installed against changes.
 std::string dep_stamp(const Profile& p, const DepRecipe& d) {
     std::string s = cat(d.digest, "|", p.fake_user);
-    if (!d.packages.empty()) s += "|" + bundle_spec(p);
+    // A `packages` dep is a diff over the userland, so its stamp also includes the os spec: the diff must be re-taken
+    // when the userland the packages were installed against changes. The layer FORMAT is part of it too: an older
+    // holdfast wrote a per-entry bind manifest that plan.cpp no longer reads, so those layers must be re-taken.
+    if (!d.packages.empty()) s += "|pkg-overlay-1|" + bundle_spec(p);
     return sha256_str(s);
 }
 
@@ -173,123 +182,125 @@ void install_os_packages(const Profile& p, const User& u, const Paths& paths, co
     if (rc != 0) throw Error(cat("installing the os packages failed (exit ", rc, "); see the messages above and check data/os/", p.os, ".profile"));
 }
 
-// ---- userland package deltas (data/dep packages = ...) -----------------------
-// Install into a throwaway copy of the shared rootfs, then keep ONLY the files that differ. The shared
-// userland stays untouched and verified; the delta is mounted read-only over it at run time (plan.cpp).
+// ---- userland package layers (data/dep packages = ...) -----------------------
+// Install into a throwaway copy of the shared rootfs, then keep ONLY what differs. The shared userland stays
+// untouched and verified; plan.cpp stacks the result on top of it with a read-only overlayfs.
 static void copy_tree(const fs::path& src, const fs::path& dst) {
     std::error_code ec;
     fs::create_directories(dst, ec);
-    fs::recursive_directory_iterator it(src, fs::directory_options::skip_permission_denied, ec), end;
+    std::vector<std::pair<fs::path, fs::perms>> dirs;                // applied last: a read-only dir must be filled first
+    fs::recursive_directory_iterator it(src, ec), end;
     for (; !ec && it != end; it.increment(ec)) {
         const fs::path out = dst / it->path().lexically_relative(src);
         std::error_code e2;
-        if (it->is_symlink(e2)) fs::create_symlink(fs::read_symlink(it->path(), e2), out, e2);
-        else if (it->is_directory(e2)) fs::create_directories(out, e2);
+        const fs::file_status st = it->symlink_status(e2);
+        if (fs::is_symlink(st)) fs::create_symlink(fs::read_symlink(it->path()), out, e2);
+        else if (fs::is_directory(st)) { fs::create_directory(out, e2); dirs.emplace_back(out, st.permissions()); }
         else fs::copy_file(it->path(), out, fs::copy_options::overwrite_existing, e2);
         if (e2) throw Error(cat("copying the userland for a package dep failed at ", out.string(), ": ", e2.message()));
     }
     if (ec) throw Error(cat("copying the userland for a package dep failed: ", ec.message()));
+    for (const auto& [d, perms] : dirs) fs::permissions(d, perms | fs::perms::owner_all);
 }
 
+// Chunked, because userland binaries are larger than read_file accepts.
+static bool same_bytes(const fs::path& a, const fs::path& b) {
+    std::ifstream fa(a, std::ios::binary), fb(b, std::ios::binary);
+    if (!fa || !fb) throw Error(cat("cannot compare ", a.string(), " with ", b.string()));
+    std::vector<char> ca(1 << 16), cb(1 << 16);
+    const auto n = static_cast<std::streamsize>(ca.size());
+    for (;;) {
+        fa.read(ca.data(), n);
+        fb.read(cb.data(), n);
+        if (fa.bad() || fb.bad()) throw Error(cat("cannot compare ", a.string(), " with ", b.string()));
+        if (fa.gcount() != fb.gcount() || !std::equal(ca.begin(), ca.begin() + fa.gcount(), cb.begin())) return false;
+        if (!fa) return true;
+    }
+}
+
+// Anything but a file, directory or symlink throws: a package that ships a device node could otherwise forge an
+// overlayfs whiteout, and there is nothing sensible to layer for a fifo or socket.
 static bool same_entry(const fs::path& a, const fs::path& b) {
-    std::error_code e2;
-    const fs::file_type ta = fs::symlink_status(a, e2).type(), tb = fs::symlink_status(b, e2).type();
-    if (ta != tb) return false;
-    if (ta == fs::file_type::symlink) return fs::read_symlink(a, e2) == fs::read_symlink(b, e2);
-    if (ta != fs::file_type::regular) return false;                       // fifo/socket: treat as changed
-    if (fs::file_size(a, e2) != fs::file_size(b, e2)) return false;
-    if (e2) return false;
-    try { return sha256_str(read_file(a)) == sha256_str(read_file(b)); } catch (const Error&) { return false; }
+    const fs::file_status sa = fs::symlink_status(a), sb = fs::symlink_status(b);
+    if (sa.type() != sb.type()) return false;
+    if (sa.type() == fs::file_type::symlink) return fs::read_symlink(a) == fs::read_symlink(b);
+    if ((sa.permissions() & fs::perms::others_all) != (sb.permissions() & fs::perms::others_all) ||
+        (sa.permissions() & fs::perms::owner_exec) != (sb.permissions() & fs::perms::owner_exec)) return false;
+    if (sa.type() == fs::file_type::directory) return true;
+    return fs::file_size(a) == fs::file_size(b) && same_bytes(a, b);
+}
+
+// Present, counting a dangling symlink.
+static bool entry_exists(const fs::path& p) {
+    std::error_code ec;
+    return fs::symlink_status(p, ec).type() != fs::file_type::not_found;
 }
 
 }  // namespace
 
-// The delta of installing into `installed` over `base`: what a profile's userland gains. D lines are whole
-// directories absent from the base (bound as one opaque ro-bind); F lines are individual files under existing
-// directories (bound per file, so they shadow only themselves). Anything the install REMOVED is refused: an
-// opaque ro-bind cannot express a deletion, so the dep fails closed instead of silently diverging.
-// Bookkeeping dirs (apk's own db/cache) are never part of a delta.
-Strings write_delta(const fs::path& base, const fs::path& installed, const fs::path& delta_root) {
-    static const std::set<std::string> kExclude = {"lib/apk", "var/lib/apk", "var/cache/apk", "var/log", "etc/apk"};
-    std::error_code ec;
-    if (fs::exists(delta_root, ec)) fs::remove_all(delta_root, ec);
-    if (ec) throw Error(cat("cannot reset the dep delta at ", delta_root.string(), ": ", ec.message()));
-    fs::create_directories(delta_root, ec);
-    if (ec) throw Error(cat("cannot create the dep delta at ", delta_root.string(), ": ", ec.message()));
-    const auto excluded = [&](const fs::path& rel) {
-        const std::string r = rel.generic_string();
-        for (const auto& e : kExclude) if (r == e || r.rfind(e + "/", 0) == 0) return true;
-        return false;
+// The layer of installing into `installed` over `base`, in overlayfs upper-dir form: new and changed entries as they
+// are (symlinks stay symlinks and resolve inside the sandbox), and a 0:0 character device (a "whiteout") for every
+// entry the install removed. Parent directories exist only as far as needed to hold those.
+// Bookkeeping dirs (apk's db/cache) and the places the install sandbox itself mounts are never part of a layer.
+void write_delta(const fs::path& base, const fs::path& installed, const fs::path& delta_root) {
+    static const std::set<std::string> kExclude = {"lib/apk", "usr/lib/apk", "var/lib/apk", "var/cache/apk", "var/log", "etc/apk",
+                                                   "dev", "proc", "sys", "tmp", "run", "home", "root", "var/tmp", "var/run"};
+    // The only top-level directories plan.cpp mounts. A change anywhere else would be silently lost, so it is refused.
+    static const std::set<std::string> kRoots = {"bin", "sbin", "lib", "lib64", "usr", "etc", "var", "opt", "srv"};
+    fs::remove_all(delta_root);
+    fs::create_directories(delta_root);
+
+    std::set<fs::path> dirs;                                          // layer dirs whose mode comes from `installed`
+    const auto need_dir = [&](const fs::path& rel) {
+        fs::path acc;
+        for (const auto& part : rel) {
+            acc /= part;
+            fs::create_directory(delta_root / acc);
+            dirs.insert(acc);
+        }
+    };
+    const auto top_level = [&](const fs::path& rel) {
+        const std::string top = rel.begin()->string();
+        const fs::file_type bt = fs::symlink_status(base / top).type();
+        if (!kRoots.count(top) || fs::symlink_status(installed / top).type() != fs::file_type::directory ||
+            (bt != fs::file_type::directory && bt != fs::file_type::not_found))
+            throw Error(cat("package changed ", rel.string(), ", which a layer over the userland cannot express: "
+                            "add its package to data/os/ instead"));
     };
 
-    std::set<std::string> new_dirs;                                      // whole new dirs (their parents exist in base)
-    std::error_code e2;
-    fs::recursive_directory_iterator it(installed, fs::directory_options::skip_permission_denied, e2), end;
-    for (; !e2 && it != end; it.increment(e2)) {
+    for (fs::recursive_directory_iterator it(installed), end; it != end; ++it) {
         const fs::path rel = it->path().lexically_relative(installed);
-        if (excluded(rel)) { if (it->is_directory(e2)) it.disable_recursion_pending(); continue; }
-        if (it->is_directory(e2) && !fs::exists(base / rel)) new_dirs.insert(rel.generic_string());
+        const fs::file_type t = it->symlink_status().type();
+        if (kExclude.count(rel.generic_string())) { if (t == fs::file_type::directory) it.disable_recursion_pending(); continue; }
+        if (t != fs::file_type::directory && t != fs::file_type::regular && t != fs::file_type::symlink)
+            throw Error(cat("package installed a special file, which is never layered: ", rel.string()));
+        if (entry_exists(base / rel) && same_entry(base / rel, it->path())) continue;
+        top_level(rel);
+        if (t == fs::file_type::directory) { need_dir(rel); continue; }
+        need_dir(rel.parent_path());
+        if (t == fs::file_type::symlink) fs::create_symlink(fs::read_symlink(it->path()), delta_root / rel);
+        else fs::copy_file(it->path(), delta_root / rel);
     }
-    if (e2) throw Error(cat("cannot scan the installed userland copy: ", e2.message()));
-    // keep only top-level new dirs (a parent that is also new covers its whole subtree) and drop any whose
-    // only content is apk bookkeeping (a rootfs whose /lib or /var never existed, say)
-    for (auto itn = new_dirs.begin(); itn != new_dirs.end();) {
-        bool keep = true;
-        for (const auto& nd : new_dirs)
-            if (nd != *itn && itn->rfind(nd + "/", 0) == 0) { keep = false; break; }
-        if (keep) {
-            bool content = false;
-            std::error_code e3;
-            fs::recursive_directory_iterator ic(installed / *itn, fs::directory_options::skip_permission_denied, e3), ie;
-            for (; !e3 && ic != ie; ic.increment(e3))
-                if (!excluded(ic->path().lexically_relative(installed))) { content = true; break; }
-            if (!content) keep = false;
+
+    for (fs::recursive_directory_iterator it(base), end; it != end; ++it) {
+        const fs::path rel = it->path().lexically_relative(base);
+        const bool is_dir = it->symlink_status().type() == fs::file_type::directory;
+        if (kExclude.count(rel.generic_string())) { if (is_dir) it.disable_recursion_pending(); continue; }
+        if (entry_exists(installed / rel)) {
+            if (is_dir && fs::symlink_status(installed / rel).type() != fs::file_type::directory) it.disable_recursion_pending();
+            continue;
         }
-        if (keep) ++itn; else itn = new_dirs.erase(itn);
+        top_level(rel);
+        need_dir(rel.parent_path());
+        if (::mknod((delta_root / rel).c_str(), S_IFCHR, makedev(0, 0)) != 0)
+            throw Error(cat("cannot create the overlay whiteout for ", rel.string(), ": ", std::strerror(errno),
+                            " (needs Linux 5.8+ and a data directory on a filesystem that allows it)"));
+        if (is_dir) it.disable_recursion_pending();                   // one whiteout covers the whole dir
     }
 
-    fs::recursive_directory_iterator ib(base, fs::directory_options::skip_permission_denied, e2), eb;
-    for (; !e2 && ib != eb; ib.increment(e2)) {
-        const fs::path rel = ib->path().lexically_relative(base);
-        if (excluded(rel)) { if (ib->is_directory(e2)) ib.disable_recursion_pending(); continue; }
-        if (!fs::exists(installed / rel)) {
-            Strings rem; rem.push_back(rel.generic_string());
-            throw Error(cat("dep would remove files from the shared userland: ", join(rem, " "),
-                            " (a read-only layer cannot express deletions; add the base package instead)"));
-        }
-    }
-    if (e2) throw Error(cat("cannot scan the shared userland: ", e2.message()));
-
-    std::vector<std::string> files;                                      // changed/new files under existing dirs
-    fs::recursive_directory_iterator iw(installed, fs::directory_options::skip_permission_denied, e2), ew;
-    for (; !e2 && iw != ew; iw.increment(e2)) {
-        const fs::path rel = iw->path().lexically_relative(installed);
-        if (excluded(rel) || iw->is_directory(e2)) continue;
-        bool under_new = false;
-        for (const auto& nd : new_dirs) if (rel.generic_string().rfind(nd + "/", 0) == 0) { under_new = true; break; }
-        if (under_new) continue;                                         // covered by its whole-dir bind
-        const fs::path b = base / rel;
-        if (fs::exists(b) && same_entry(b, iw->path())) continue;
-        files.push_back(rel.generic_string());
-    }
-    if (e2) throw Error(cat("cannot scan the installed userland copy: ", e2.message()));
-
-    // materialise the delta: whole new dirs + individual changed files
-    for (const auto& nd : new_dirs) copy_tree(installed / nd, delta_root / nd);
-    for (const auto& f : files) {
-        fs::path out = delta_root / f;
-        std::error_code ec2;
-        fs::create_directories(out.parent_path(), ec2);
-        if (fs::is_symlink(fs::symlink_status(installed / f, ec2))) fs::create_symlink(fs::read_symlink(installed / f, ec2), out, ec2);
-        else fs::copy_file(installed / f, out, fs::copy_options::overwrite_existing, ec2);
-        if (ec2) throw Error(cat("materialising the dep delta failed at ", out.string(), ": ", ec2.message()));
-    }
-
-    Strings mf;
-    for (const auto& nd : new_dirs) mf.push_back("D " + nd);
-    for (const auto& f : files) mf.push_back("F " + f);
-    std::sort(mf.begin(), mf.end());
-    return mf;
+    // owner_all so that holdfast can delete the layer again; it is only ever mounted read-only.
+    for (const auto& d : dirs)
+        fs::permissions(delta_root / d, fs::symlink_status(installed / d).permissions() | fs::perms::owner_all);
 }
 
 void install_package_dep(const Profile& p, const DepRecipe& d, const User& u, const Paths& paths, const fs::path& session) {
@@ -311,9 +322,13 @@ void install_package_dep(const Profile& p, const DepRecipe& d, const User& u, co
     if (rc != 0)
         throw Error(cat("dep '", d.name, "' failed (exit ", rc, "); see the messages above, fix data/dep/", d.name, ".profile and run again"));
     const fs::path dep_dir = paths.state / "deps" / d.name;
+    make_private_dir(paths.state / "deps");
     make_private_dir(dep_dir);
-    const Strings mf = write_delta(paths.rootfs, copy, dep_dir / "root");
-    write_file(dep_dir / "manifest", join(mf, "\n") + "\n", 0600);
+    // Built aside and renamed, so an interrupted run never leaves half a layer to be mounted.
+    write_delta(paths.rootfs, copy, dep_dir / "root.tmp");
+    fs::remove_all(dep_dir / "root");
+    fs::remove(dep_dir / "manifest");                                // the pre-overlay layer format
+    fs::rename(dep_dir / "root.tmp", dep_dir / "root");
 }
 
 namespace {

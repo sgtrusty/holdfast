@@ -1,8 +1,10 @@
 #include "core/plan.hpp"
 
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <set>
-#include <sstream>
+#include <vector>
 
 #include "core/launch.hpp"
 #include "core/seccomp.hpp"
@@ -95,31 +97,81 @@ void bind_resolv_conf(ArgBuilder& b, const PlanCtx& c) {
 // `libs = minimal`: bind exactly the files resolve_profile_data() took from the OS's saved file list for the
 // libs this profile `use`s. Nothing is analysed at run time; the list is created once per OS by
 // `holdfast libs --refresh` and committed under data/os/.
-// A `packages` dep's delta: whole new dirs and individual changed files, bound read-only over the shared
-// userland so the base stays untouched and the layer shadows only what it contains (bwrap binds are opaque,
-// so a whole-tree bind would hide the base; per-file binds keep the rest visible).
-void mount_dep_delta(ArgBuilder& b, const Profile& p, const PlanCtx& c, const DepRecipe& d) {
-    const fs::path dep_dir = c.paths.state / "deps" / d.name;
-    std::string text;
-    try { text = read_file(dep_dir / "manifest"); }
-    catch (const Error&) { return; }                                   // dep not installed yet: nothing to bind
-    Strings new_dirs, files;
-    std::istringstream in(text);
-    for (std::string line; std::getline(in, line);) {
-        if (line.empty()) continue;
-        if (line.size() < 3 || (line[0] != 'D' && line[0] != 'F') || line[1] != ' ')
-            throw Error(cat("malformed dep delta manifest for '", d.name, "'"));
-        const std::string rel = line.substr(2);
-        if (rel.empty() || rel[0] == '/' || rel.find("..") != std::string::npos)
-            throw Error(cat("invalid path in dep delta manifest for '", d.name, "': ", rel));
-        (line[0] == 'D' ? new_dirs : files).push_back(rel);
-    }
-    const fs::path root = dep_dir / "root";
-    for (const auto& r : new_dirs) b.dir(fs::path("/") / r);           // an opaque bind needs the dest to exist
-    for (const auto& r : new_dirs) { c.policy->check_bind(root / r, false); b.ro_bind(root / r, fs::path("/") / r); }
-    for (const auto& r : files) { c.policy->check_bind(root / r, false); b.ro_bind(root / r, fs::path("/") / r); }
+// overlayfs's deletion marker, as write_delta creates it.
+bool is_whiteout(const fs::path& p) {
+    struct stat st{};
+    return ::lstat(p.c_str(), &st) == 0 && S_ISCHR(st.st_mode) && st.st_rdev == 0;
 }
 
+// Mount `rel` as the shared userland plus the package layers on top of it (later deps win). Directories that more than
+// one of them has are merged by a read-only overlayfs; otherwise the topmost entry is used alone. A symlink is
+// recreated with --symlink and never used as a source: bwrap would resolve it on the HOST.
+void mount_stacked(ArgBuilder& b, const PlanCtx& c, const std::vector<fs::path>& layers, const fs::path& rel) {
+    struct Source { fs::path path; bool layer; };
+    std::vector<Source> stack;                                       // bottom to top
+    fs::file_type top = fs::file_type::not_found;
+    const auto add = [&](const fs::path& root, bool layer) {
+        const fs::path p = root / rel;
+        std::error_code ec;
+        const fs::file_type t = fs::symlink_status(p, ec).type();
+        if (t == fs::file_type::not_found) return;
+        const bool whiteout = layer && is_whiteout(p);
+        if (!whiteout && t != fs::file_type::directory && t != fs::file_type::regular && t != fs::file_type::symlink)
+            throw Error(cat("unexpected special file in the userland: ", p.string()));
+        if (whiteout || t != fs::file_type::directory || top != fs::file_type::directory) stack.clear();
+        top = whiteout ? fs::file_type::not_found : t;
+        if (!whiteout) stack.push_back({p, layer});
+    };
+    add(c.paths.rootfs, false);
+    for (const auto& l : layers) add(l, true);
+    if (stack.empty()) return;
+
+    const fs::path dest = fs::path("/") / rel;
+    if (top == fs::file_type::symlink) {
+        b.symlink(fs::read_symlink(stack.back().path).string(), dest);
+        return;
+    }
+    for (const auto& s : stack)
+        if (s.layer) c.policy->check_bind(s.path, false);
+    if (stack.size() == 1) { b.ro_bind(stack.front().path, dest); return; }
+    for (const auto& s : stack) b.overlay_src(s.path);
+    b.ro_overlay(dest);
+}
+
+// Names inside <root>/<dir> over the userland and the layers. A symlinked <dir> is not listed: that would read the host.
+std::set<std::string> stacked_names(const PlanCtx& c, const std::vector<fs::path>& layers, const char* dir, bool with_base) {
+    std::set<std::string> names;
+    const auto list = [&](const fs::path& root) {
+        std::error_code ec;
+        if (fs::symlink_status(root / dir, ec).type() != fs::file_type::directory) return;
+        for (const auto& e : fs::directory_iterator(root / dir)) names.insert(e.path().filename().string());
+    };
+    if (with_base) list(c.paths.rootfs);
+    for (const auto& l : layers) list(l);
+    return names;
+}
+
+// The installed `packages` layers of this profile, in [deps] order.
+std::vector<fs::path> package_layers(const Profile& p, const PlanCtx& c) {
+    std::vector<fs::path> out;
+    for (const auto& d : p.deps) {
+        if (d.packages.empty()) continue;
+        const fs::path dir = c.paths.state / "deps" / d.name;
+        std::error_code ec;
+        if (fs::exists(dir / "manifest", ec))
+            throw Error(cat("the dep layer for '", d.name, "' was built by an older holdfast; rebuild it with: holdfast run --refresh ",
+                            state_label(p)));
+        const fs::file_type t = fs::symlink_status(dir / "root", ec).type();
+        if (t == fs::file_type::not_found) continue;                 // not installed yet: nothing to mount
+        if (t != fs::file_type::directory) throw Error(cat("the dep layer for '", d.name, "' is not a directory"));
+        out.push_back(dir / "root");
+    }
+    return out;
+}
+
+// `libs = minimal`: bind exactly the files resolve_profile_data() took from the OS's saved file list for the
+// libs this profile `use`s. Nothing is analysed at run time; the list is created once per OS by
+// `holdfast libs --refresh` and committed under data/os/.
 void mount_listed_libs(ArgBuilder& b, const Profile& p, const PlanCtx& c) {
     if (p.lib_binds.empty()) {
         if (!p.bins.empty())
@@ -186,28 +238,28 @@ void mount_host_rootfs(ArgBuilder& b, const Profile& p, const PlanCtx& c, const 
     }
 }
 
-void mount_bundle_rootfs(ArgBuilder& b, const Profile& p, const PlanCtx& c, std::set<std::string>& etc_skip) {
+void mount_bundle_rootfs(ArgBuilder& b, const Profile& p, const PlanCtx& c) {
     const fs::path R = c.paths.rootfs;
     if (!fs::is_directory(R / "usr"))
         throw Error(cat("the Alpine userland for profile '", p.name, "' is not set up yet; run the profile once (holdfast run ", p.name, ") and it is created"));
-    for (const char* t : {"bin", "sbin", "lib", "lib64", "usr"}) {
-        fs::path s = R / t;
+    const std::vector<fs::path> layers = package_layers(p, c);
+    for (const char* t : {"bin", "sbin", "lib", "lib64", "usr"}) mount_stacked(b, c, layers, t);
+    // Not part of the shared userland's runtime view: only what a layer touches appears. /var is mounted per child so
+    // the sandbox's own /var/tmp stays.
+    for (const char* t : {"opt", "srv"}) {
         std::error_code ec;
-        if (fs::is_symlink(s, ec)) b.symlink(fs::read_symlink(s).string(), fs::path("/") / t);
-        else if (fs::is_directory(s, ec)) b.ro_bind(s, fs::path("/") / t);
+        for (const auto& l : layers)
+            if (fs::symlink_status(l / t, ec).type() == fs::file_type::directory) { mount_stacked(b, c, layers, t); break; }
     }
-    // /etc is rebuilt on a tmpfs: bundle files minus anything identity/network related.
+    for (const auto& n : stacked_names(c, layers, "var", false))
+        if (n != "tmp" && n != "run") mount_stacked(b, c, layers, fs::path("var") / n);
+    // /etc is rebuilt on a tmpfs: userland and layer files minus anything identity/network related, which neither the
+    // bundle nor a package may decide.
     static const std::set<std::string> skip = {"passwd", "group", "shadow", "gshadow", "nsswitch.conf", "resolv.conf",
                                                "hosts", "hostname", "machine-id" /* see mount_identity: no stable host id */, "mtab", "passwd-", "group-", "shadow-"};
-    etc_skip.insert(skip.begin(), skip.end());
     b.tmpfs("/etc");
-    std::error_code ec;
-    for (const auto& e : fs::directory_iterator(R / "etc", ec)) {
-        std::string n = e.path().filename().string();
-        if (etc_skip.count(n)) continue;
-        if (e.is_symlink()) b.symlink(fs::read_symlink(e.path()).string(), fs::path("/etc") / n);
-        else b.ro_bind(e.path(), fs::path("/etc") / n);
-    }
+    for (const auto& n : stacked_names(c, layers, "etc", true))
+        if (!skip.count(n)) mount_stacked(b, c, layers, fs::path("etc") / n);
     if (c.network) {
         // resolv.conf from host (or from the ip-netns overlay when running under ivpn).
         bind_resolv_conf(b, c);
@@ -285,17 +337,14 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
     b.raw({"--chmod", "0700", (fs::path("/run/user") / uid).string()});
 
     // -- userland ---------------------------------------------------------------
-    std::set<std::string> etc_skip;
     fs::path fonts_root;
     if (p.root == RootMode::Host) {
         mount_host_rootfs(b, p, c, vc);
         fonts_root = "/usr/share/fonts";
     } else {
-        mount_bundle_rootfs(b, p, c, etc_skip);
+        mount_bundle_rootfs(b, p, c);
         fonts_root = c.paths.rootfs / "usr/share/fonts";
     }
-    for (const auto& d : p.deps)                     // per-profile package layers over the shared userland
-        if (!d.packages.empty()) mount_dep_delta(b, p, c, d);
     mount_identity(b, p, c);
     if (c.display && !p.font_families.empty()) mount_fonts(b, p, c, fonts_root);
 
