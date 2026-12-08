@@ -404,6 +404,8 @@ Profile dep_profile(const Profile& p, const DepRecipe& d) {
     r.display_use.clear();
     r.allow_host_display = false;
     r.audio = AudioMode::None;
+    r.camera = CameraMode::None;
+    r.screencast = ScreencastMode::None;
     r.clipboard_out = false;
     r.dep_use.clear();
     r.deps.clear();

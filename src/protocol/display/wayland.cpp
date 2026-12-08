@@ -35,6 +35,8 @@ public:
         // rw: connecting to a socket needs write access to its node; there is no file content to protect
         setup_.binds.push_back({host, fs::path("/run/user") / std::to_string(u.uid) / name, true});
         setup_.env.emplace_back("WAYLAND_DISPLAY", name);               // XDG_RUNTIME_DIR inside is already /run/user/<uid>
+        // Electron (38+) and WebRTC screen capture choose Wayland from this, not from WAYLAND_DISPLAY.
+        setup_.env.emplace_back("XDG_SESSION_TYPE", "wayland");
         log::warn("host Wayland session shared with the sandbox: your compositor may offer it privileged extensions (screen capture, "
                   "virtual input); holdfast does not restrict that yet");
     }

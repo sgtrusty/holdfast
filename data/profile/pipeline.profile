@@ -41,6 +41,9 @@ set  = GSETTINGS_BACKEND=keyfile
 # No accessibility bus either, so GTK falls back to its test backend, which crashes on screen-reader
 # announcements (GTK 4.22, opening Search). Turn the accessibility backend off.
 set  = GTK_A11Y=none
+# Clapper's video-sink importers link against the sink plugin, which sits in the GStreamer plugin folder. musl only
+# finds it by name on the library path (glibc would reuse the copy already loaded). Without this: no video.
+set  = LD_LIBRARY_PATH=/usr/lib/gstreamer-1.0
 pass = LANG
 
 [network]
@@ -51,9 +54,11 @@ use = host                    # data/display/host.profile: Wayland if available,
 allow_host = yes              # consent: shares your real session (see the comment above)
 
 [audio]
-# The sandbox has no sound server of its own; this is your HOST's PipeWire socket, read-only.
+# The sandbox has no sound server of its own; this is your HOST's, through its PulseAudio socket (pipewire-pulse on a
+# PipeWire host). Not `pipewire`: GStreamer's automatic sink never picks the PipeWire element, and then plays into
+# nothing without an error.
 # WARNING: audio also exposes your microphone to everything in the sandbox.
-mode = pipewire
+mode = pulse
 
 [deps]
 # data/dep/pipeline.profile: `packages` mode installs pipeline + yt-dlp + the extra GStreamer/PipeWire

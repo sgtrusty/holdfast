@@ -8,13 +8,15 @@
 # covers the os spec, so a changed data/os file or recipe needs `holdfast run --refresh pipeline`.
 #
 # pipeline pulls GTK4/libadwaita/Clapper/glycin transitively (the platform provides those as os
-# packages). yt-dlp pulls ffmpeg + python3. gst-plugins-bad adds HLS/DASH; gst-plugin-pipewire is the
-# PipeWire sink used by [audio] mode = pipewire.
+# packages). yt-dlp pulls ffmpeg + python3. gst-plugins-bad adds HLS/DASH; gst-plugin-pipewire adds the PipeWire
+# elements (not used for sound by default: the profile uses [audio] mode = pulse).
 # libpeas2-python3 is the loader for Clapper's Python enhancer plugins; no package depends on it, so it is listed here.
+# clapper (the player) is here for its video-sink importer modules: Alpine ships them in this package, not in
+# clapper-libs, and without them playback fails with "configured videosink glsinkbin0 is not working".
 [dep]
 description = Pipeline (tubefeeder), yt-dlp and the app-specific GStreamer/PipeWire plugins
 os = alpine-3.24-gui
-packages = pipeline libpeas2-python3 yt-dlp gst-plugins-bad gst-plugin-pipewire
+packages = pipeline clapper libpeas2-python3 yt-dlp gst-plugins-bad gst-plugin-pipewire
 
 [network]
 mode = pasta

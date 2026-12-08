@@ -19,6 +19,7 @@
 #include "core/seccomp.hpp"
 #include "net/netns.hpp"
 #include "protocol/display/display.hpp"
+#include "protocol/portal/screencast.hpp"
 #include "ui/clipboard.hpp"
 #include "util/log.hpp"
 
@@ -155,12 +156,16 @@ NetnsConfig netns_cfg(const Profile& p, const Prepared& pr, const fs::path& sess
 }  // namespace
 
 void apply_instance(Profile& p, const RunOptions& o) {
-    if (!o.instance) return;
-    // The name becomes a directory below <data>/profiles/<p.name>/instances/ and part of the netns name.
-    static const std::regex inst_ok("^[a-z0-9][a-z0-9_-]{0,31}$");
-    if (!std::regex_match(*o.instance, inst_ok))
-        throw Error(cat("invalid instance '", *o.instance, "': use [a-z0-9][a-z0-9_-]{0,31}, e.g. work or personal"));
-    p.instance = *o.instance;
+    if (o.instance) {
+        // The name becomes a directory below <data>/profiles/<p.name>/instances/ and part of the netns name.
+        if (!valid_instance_name(*o.instance))
+            throw Error(cat("invalid instance '", *o.instance, "': use [a-z0-9][a-z0-9_-]{0,31}, e.g. work or personal"));
+        p.instance = *o.instance;
+    }
+    // Also without o.instance: `default` gets a restricted device only if it is listed.
+    auto excluded = [&](const Strings& only) { return !only.empty() && std::find(only.begin(), only.end(), p.instance) == only.end(); };
+    if (excluded(p.camera_instances)) p.camera = CameraMode::None;
+    if (excluded(p.screencast_instances)) p.screencast = ScreencastMode::None;
 }
 
 void validate_profile(const Profile& p, bool has_cmd) {
@@ -181,6 +186,9 @@ void validate_profile(const Profile& p, bool has_cmd) {
     }
     if (p.net == NetMode::Ivpn && p.wg_conf.empty()) throw ProfileError("[network] mode=ivpn needs wg_conf = /path/to/wireguard.conf");
     display::validate(p);                              // consent for host displays, X11-only keys, unimplemented combinations
+    // The portal shares your REAL screen: beside a nested (private) display, or none, that would defeat the isolation.
+    if (p.screencast == ScreencastMode::Portal && (!p.display || p.display->mode != DisplayMode::Host))
+        throw ProfileError("[screencast] mode = portal needs your real session ([display] use = host and allow_host = yes)");
     if (!p.display && p.audio != AudioMode::None) log::warn("audio without display: allowed, but unusual");
 }
 
@@ -269,6 +277,17 @@ int run_profile(Profile p, RunOptions o) {
     disp = display::open(p, pr.user, sd.path, o.dry);   // nullptr without a display; X11 and Wayland differ only inside protocol/display
     if (disp) c.display = disp->setup();
 
+    if (p.camera == CameraMode::V4l2) c.cameras = find_cameras();
+    std::unique_ptr<portal::ScreenCastProxy> cast;
+    if (p.screencast == ScreencastMode::Portal) {
+        if (display::effective_protocol(*p.display) == DisplayProtocol::X11) {
+            log::info("screencast: on an X11 session programs capture the screen through X itself; the portal is not used");
+        } else {
+            c.portal_bus = sd.path / "bus";
+            if (!o.dry) cast = std::make_unique<portal::ScreenCastProxy>(pr.user, c.portal_bus);
+        }
+    }
+
     Plan plan = build_plan(p, c);
 
     if (o.dry) {
@@ -284,7 +303,7 @@ int run_profile(Profile p, RunOptions o) {
                   p.net == NetMode::None ? "none" : p.net == NetMode::Host ? "host" : p.net == NetMode::Pasta ? "pasta" : "ivpn", ")"));
     int rc = run_sandbox(full, p.terminal == TermMode::Filter, ns && c.pty_proxy);
     if (rc != 0) log::info(cat("sandbox exited with code ", rc));
-    return rc;    // destructors: clipboard -> display backend (e.g. Xephyr) -> netns (rules, veth, namespace) -> session dir
+    return rc;    // destructors: screencast proxy -> clipboard -> display backend (e.g. Xephyr) -> netns -> session dir
 }
 
 int net_test(Profile p, const RunOptions& o) {

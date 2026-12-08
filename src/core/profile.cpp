@@ -40,7 +40,22 @@ MountSpec parse_mount(const Line& l, bool rw, bool optional) {
 
 void append_words(Strings& dst, const std::string& v) { for (auto& w : split_ws(v)) dst.push_back(w); }
 
+// An empty list means "every instance", so a key that names nothing must not silently widen the grant.
+void append_instances(Strings& dst, const Line& l, const std::string& origin) {
+    const Strings names = split_ws(l.value);
+    if (names.empty()) bad(l, origin, "name at least one instance (or remove the key to allow all of them)");
+    for (const auto& n : names) {
+        if (!valid_instance_name(n)) bad(l, origin, "invalid instance name: " + n);
+        dst.push_back(n);
+    }
+}
+
 }  // namespace
+
+bool valid_instance_name(const std::string& name) {
+    static const std::regex ok("^[a-z0-9][a-z0-9_-]{0,31}$");
+    return std::regex_match(name, ok);
+}
 
 Profile parse_profile(const std::string& text, const std::string& o) {
     Profile p;
@@ -164,6 +179,22 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                 else if (x == "pipewire") p.audio = AudioMode::Pipewire;
                 else bad(l, o, "expected none|pulse|pipewire");
             } else bad(l, o, "unknown key");
+        } else if (s == "camera") {
+            if (k == "mode") {
+                std::string x = lower(v);
+                if (x == "none") p.camera = CameraMode::None;
+                else if (x == "v4l2") p.camera = CameraMode::V4l2;
+                else bad(l, o, "expected none|v4l2");
+            } else if (k == "instances") append_instances(p.camera_instances, l, o);
+            else bad(l, o, "unknown key");
+        } else if (s == "screencast") {
+            if (k == "mode") {
+                std::string x = lower(v);
+                if (x == "none") p.screencast = ScreencastMode::None;
+                else if (x == "portal") p.screencast = ScreencastMode::Portal;
+                else bad(l, o, "expected none|portal");
+            } else if (k == "instances") append_instances(p.screencast_instances, l, o);
+            else bad(l, o, "unknown key");
         } else if (s == "clipboard") {
             if (k == "mode") {
                 std::string x = lower(v);

@@ -54,8 +54,12 @@ checks (resize, Ctrl-C, mouse, exit) with `lazyvim` and `lazygit-dev`. Specific 
   that followed have not been re-run end to end.
 - **Wayland is host-socket only.** `server = host` connects the sandbox to your real compositor when `WAYLAND_DISPLAY` is set (with consent). Still open: a nested
   private compositor (cage/weston/sway, a new `server =` value, the Xephyr equivalent), the `wp_security_context_v1` protocol so a compositor can mark the sandbox as
-  restricted, and GPU access (`/dev/dri`, so software rendering is all a Wayland client gets today). The Wayland backend has not been run
-  against a real compositor yet; the X11 one was only moved, not changed.
+  restricted, and GPU access (`/dev/dri`, so software rendering is all a Wayland client gets today). The Wayland backend has only been
+  seen starting a sandbox on a real compositor; the X11 one was only moved, not changed.
+- **Camera and screen sharing are untested on real hardware.** The proxy rules were checked against the xdg-dbus-proxy source and
+  the start/stop logic against a stand-in, not a live bus or portal. Without `/dev/dri` capture has to use shared memory.
+- **pipeline video**: the importer package and `LD_LIBRARY_PATH` fix come from the package contents and a musl loading test;
+  playback has not been seen working.
 - **`net=host`** shares the host network namespace, including abstract unix sockets (X11, some D-Bus), whatever
   `display = none` says. Prefer `net=pasta`. pasta (and host) still reach the LAN.
 - **Whitelisted binaries are a PATH allowlist, not an exec allowlist.** With `libs = full`, anything executable under

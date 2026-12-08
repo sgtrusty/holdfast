@@ -4,6 +4,8 @@ holdfast narrows what a program can reach; it is not a VM. Scope and assumptions
 gaps in `docs/DEFERRED.md`. The things most worth knowing before you rely on it:
 
 - `audio = pulse` or `audio = pipewire` exposes the **microphone** to every process in the sandbox.
+- `[camera] mode = v4l2` lets every process in the sandbox switch your **webcam** on, with no prompt from the host.
+- `[screencast] mode = portal` lets the sandbox *ask* to see your screen. Your desktop portal's picker is the gate: read it before you accept, and check that your portal backend does ask. Only the ScreenCast calls pass a filtering proxy (`xdg-dbus-proxy`); your session bus itself never enters the sandbox. The filter has not yet been tested against a live bus.
 - `terminal = filter` (default): the sandbox runs on its own pty and its output is filtered, so it cannot write your clipboard (OSC 52), forge titles/hyperlinks, or make your terminal type replies into your shell. TTY programs get a real controlling terminal and Ctrl-C works. `terminal = passthrough` falls back to `new_session` (blocks TIOCSTI, but Ctrl-C then reaches holdfast, not the program).
 - `[clipboard] mode = out` lets the sandbox *set* your host clipboard (not read it). Control characters are stripped by default (`sanitize = yes`).
 - The `.git` guard protects history and hooks of repos that exist at launch. It does not stop the sandbox from writing a hostile `Makefile`/`.envrc`/IDE task that *you* later run outside.

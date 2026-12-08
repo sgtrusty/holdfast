@@ -15,6 +15,8 @@ enum class DisplayProtocol { X11, Wayland };       // which display protocol the
 enum class DisplayMode { Host, Nested };           // the host's display server (explicit opt-in) | a private one (X11: Xephyr)
 enum class CwdMode { None, Ask, Yes };
 enum class AudioMode { None, Pulse, Pipewire };   // which host sound server socket the sandbox may reach
+enum class CameraMode { None, V4l2 };             // whether the host's /dev/video* nodes enter the sandbox
+enum class ScreencastMode { None, Portal };       // may programs ask your desktop's portal to share the screen (Wayland)
 
 struct MountSpec {
     std::string src;       // may contain $VARS / globs, expanded at plan time
@@ -97,8 +99,11 @@ struct Profile {
     bool allow_host_display = false;   // [display] allow_host: consent when that display is mode = host (it hands over your real session)
     std::optional<DisplayDef> display;   // NOT parsed: resolve_profile_data() fills it from display_use
 
-    // [audio] [clipboard] [git] [fonts]
+    // [audio] [camera] [screencast] [clipboard] [git] [fonts]
     AudioMode audio = AudioMode::None;
+    CameraMode camera = CameraMode::None;
+    ScreencastMode screencast = ScreencastMode::None;
+    Strings camera_instances, screencast_instances;   // `instances =`: only these get it; empty = every instance
     bool clipboard_out = false;
     bool clipboard_sanitize = true;   // strip control chars before the text reaches the host clipboard
     std::string clipboard_path = "/tmp/clip_pipe";
@@ -123,6 +128,8 @@ struct Profile {
 
 Profile parse_profile(const std::string& text, const std::string& origin);
 Profile load_profile_file(const fs::path& p);
+// An instance name becomes a directory and part of a netns name: [a-z0-9][a-z0-9_-]{0,31}.
+bool valid_instance_name(const std::string& name);
 // "claude" for instance "default", "claude@work" otherwise: what to show in logs and refresh hints.
 std::string state_label(const Profile& p);
 // Resolve "name" or a path to a profile file.

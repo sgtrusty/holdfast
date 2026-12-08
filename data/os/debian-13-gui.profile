@@ -19,6 +19,9 @@ packages = ca-certificates curl unzip xz-utils bzip2
 packages = dbus-x11 libgtk-3-0t64 libdbus-glib-1-2 libx11-xcb1 libxt6t64 libxtst6 libnss3 libgbm1 librsvg2-common
 # Sound (PulseAudio client, also for PipeWire hosts) and H.264/AAC playback in the browsers.
 packages = libasound2t64 libpulse0 libavcodec61
+# The PipeWire client side of screen sharing ([screencast] mode = portal). pipewire-bin carries client.conf and the
+# client modules that the library alone does not pull in; its daemons are never started.
+packages = pipewire-bin
 # Window manager for profiles on the private X display (data/display/x11-xephyr-i3.profile).
 packages = i3-wm
 packages = adwaita-icon-theme fonts-liberation fonts-dejavu-core fonts-noto-color-emoji

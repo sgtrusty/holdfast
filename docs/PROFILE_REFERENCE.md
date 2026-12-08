@@ -89,8 +89,24 @@ The old `protocol`, `mode`, `size`, `wm`, `xauth`, `allow_host_x11` and `allow_h
 ## [audio]  `mode = none|pulse|pipewire` – both sound servers also grant microphone access.
 `pulse` binds `$XDG_RUNTIME_DIR/pulse/native` and sets `PULSE_SERVER`; `pipewire` binds `$XDG_RUNTIME_DIR/pipewire-0`
 and sets `PIPEWIRE_RUNTIME_DIR`/`PIPEWIRE_REMOTE`. Pick the one your host actually runs (`pulse` also works on a
-PipeWire host through `pipewire-pulse`). The socket is read-only, but audio capture is not separated from playback:
+PipeWire host through `pipewire-pulse`). Prefer `pulse`: many programs only speak it, and GStreamer apps given just the
+PipeWire socket play silently. The socket is read-only, but audio capture is not separated from playback:
 every process in the sandbox can record from your microphone.
+## [camera]  `mode = none|v4l2` – your webcam(s), for every process in the sandbox.
+`v4l2` binds each `/dev/videoN` that exists at start (character devices of the video4linux driver; nothing else with
+that name). One plugged in later is not seen. `[fs] deny = /dev/video2` holds a particular one back. There is no host
+prompt: the browser's own permission dialog is the only one, and it does not bind a compromised process.
+## [screencast]  `mode = none|portal` – let programs ask your desktop to share the screen (Wayland).
+`portal` needs a `server = host` display. holdfast runs `xdg-dbus-proxy` on the host and binds only its filtered socket
+as the sandbox's session bus. The filter passes `org.freedesktop.portal.ScreenCast` calls (plus reading properties,
+closing a request or session, and the two reply signals) and nothing else: no other portal, no other service. Your
+portal asks what to share and returns a PipeWire connection limited to that. The userland needs the PipeWire client
+(`debian-13-gui` has it); the host needs `xdg-dbus-proxy`, PipeWire and `xdg-desktop-portal` with a backend for your
+compositor. Some backends can be set up to share without asking. On an X11 session the proxy is not started: capture
+already works through X.
+
+`instances = NAME …` (in `[camera]` and `[screencast]`, each on its own) limits that section to those instances; every
+other one gets `none`. Without the key all instances get it. The plain `run PROFILE` is the instance `default`.
 ## [clipboard]  `mode = none|out` · `path` (in-sandbox file, default `/tmp/clip_pipe`) · `sanitize = yes|no` (default `yes`: strip control characters, incl. ESC/CR/DEL/C1 and bidi overrides; `\n` and `\t` are kept).
 ## [git]  `protect = yes|no` – re-bind every `.git` read-only under the mounted tree.
 ## [fonts]  `allow = family …` – substring match on font file paths; only these are visible.

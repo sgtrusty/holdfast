@@ -25,12 +25,13 @@ src/
   core/paths.{hpp,cpp}    on-disk layout, $VAR expansion + glob, Policy (deny-list / sensitive roots)
   core/argbuilder.hpp     typed bwrap argv builder (+ separate command vector, pretty printer)
   core/plan.{hpp,cpp}     Profile+PlanCtx -> bwrap argv (rootfs, identity, home, mounts, git guard,
-                          fonts, display, audio, clipboard, env); git/font/xauth helpers
+                          fonts, display, audio, camera, screencast, clipboard, env); git/font/camera helpers
   core/launch.{hpp,cpp}   bwrap discovery/version, args-file trampoline, signal-forwarding runner
   core/bundle.{hpp,cpp}   Alpine/Debian fetch/verify/extract, provisioning stage, stamp, purge
   core/session.{hpp,cpp}  run_profile orchestration, validate_profile, net_test, doctor
   net/netns.{hpp,cpp}     WireGuard config parsing/sanitising, NetNs lifecycle, kill switch, self-test
   protocol/display/       display.{hpp,cpp} (Setup/Backend/open/validate), x11.{hpp,cpp} (Xephyr, host X11, xauth), wayland.{hpp,cpp} (host socket)
+  protocol/portal/        screencast.{hpp,cpp} (filtered session bus through xdg-dbus-proxy)
   ui/clipboard.{hpp,cpp}  ClipboardBridge, sanitize_clipboard  (ui/termfilter.*: terminal escape filter)
 tests/test_main.cpp       83 dependency-free unit checks      tests/e2e.sh  real-bwrap smoke test
 profiles/*.profile        example profiles                    docs/                this documentation
@@ -65,7 +66,7 @@ is a `ProfileError`. Inline comments: whitespace + `#`.
 3. Bundle mode: require installed bundle; warn when the provision stamp no longer matches the profile.
 4. Working tree: choose cwd; `Policy::check_cwd` (throws → exit 3); confirm on `/dev/tty` for `cwd=ask` (no tty ⇒ not mounted).
 5. Create the per-run **session dir** `<XDG_RUNTIME_DIR>/holdfast/<name>.<pid>` (0700; fallback `/tmp/holdfast-UID`).
-6. Start network (`NetNs::up`) → display (`display::open`: Xephyr, host X11 or the host Wayland socket) in that order.
+6. Start network (`NetNs::up`) → display (`display::open`: Xephyr, host X11 or the host Wayland socket) → the screencast proxy, in that order.
 7. `build_plan` (§6) – writes session files, returns the argv.
 8. Start `ClipboardBridge` if configured.
 9. `launcher_argv` writes `bwrap.args` (NUL-separated, 0600) and returns the trampoline argv; wrap with `NetNs::wrap` (`[sudo] ip netns exec NS setpriv --reuid … --`) or `as_user` (setpriv when root).
@@ -92,7 +93,7 @@ against bwrap 0.9.0). No user data is ever interpolated into script text.
 4. **Fonts** (when a display exists and `[fonts] allow` is set): `/usr/share/fonts` becomes a tmpfs holding only matching font *files* (path match, case-insensitive, ≤ 600) + a generated `fonts.conf`.
 5. **Home**: persistent `<state>/home` → `/home/<fake_user>` (XDG dirs pre-created); `[home] bind/ro_bind(_try)` map `$HOME/<rel>`; `[fs]` mounts (globs allowed). Every user-specified source passes `Policy::check_bind(canonical_path, rw)` and the *canonical* path is what bwrap receives (limits symlink-swap races).
 6. **Working tree**: `--bind CWD /shared`, then one `--ro-bind` per `.git` entry (dir or file; no descent into matches) *after* the rw bind so it overlays it. A bind-mount point cannot be renamed or removed from inside.
-7. **Display/audio/clipboard** binds + `DISPLAY`/`XAUTHORITY`/`PULSE_SERVER` or `PIPEWIRE_REMOTE`.
+7. **Display/audio/camera/screencast/clipboard** binds + `DISPLAY`/`XAUTHORITY`/`PULSE_SERVER` or `PIPEWIRE_REMOTE`/`DBUS_SESSION_BUS_ADDRESS`; `--dev-bind` per camera.
 8. **Environment**: `--clearenv`; fixed `HOME USER LOGNAME SHELL XDG_RUNTIME_DIR PATH`; pass-through of `TERM LANG COLORTERM` + `[env] pass`; then `[env] set`, `[env] unset`.
 9. `--chdir` (`/shared` or fake home), optional `wm` wrapper (`sh -c '<wm> & exec "$@"'`), command.
 
@@ -148,12 +149,15 @@ dns → wg-quick up → wg-iface rules → verify`. Any exception → `down()` (
 - Verify: ping the first DNS server (or 1.1.1.1) to trigger the handshake, then poll `wg show IF latest-handshakes` ≤ ~7 s.
 - Privilege: `sudo` (or direct when already root) for `ip/iptables/sysctl/wg-quick/install/rm`; a keepalive thread runs `sudo -n -v` every 45 s so teardown cannot hang on a password prompt. The sandbox itself always runs as the unprivileged user (`setpriv --reuid --regid --init-groups`). bwrap's user namespace cannot modify a netns owned by the initial user namespace, and caps are dropped.
 
-## 10. Display, clipboard, audio
+## 10. Display, clipboard, audio, camera, screencast
 
 - **Xephyr**: first free display ≥ 90 (checks socket + lock), retry on early death; 16 random bytes cookie written as an X authority file with `FamilyWild` (matches regardless of the sandbox's different hostname), passed via `-auth`, bound at `/tmp/.Xauthority` with `XAUTHORITY`; `-nolisten tcp -terminate`, window title marks it untrusted. Abstract-socket access is per-netns, and the cookie is enforced either way.
 - **Host X11**: only with `allow_host = yes` on a `server = host` display; shares the real socket (+ your `XAUTHORITY`); warned loudly.
 - **Clipboard**: inotify `IN_CLOSE_WRITE` on a session file bound into the sandbox; content ≤ 1 MiB is piped to `xclip -selection clipboard` / `wl-copy` as the user, then the file is truncated. One direction only.
 - **Audio**: binds only `$XDG_RUNTIME_DIR/pulse/native` (mode `pulse`) or `$XDG_RUNTIME_DIR/pipewire-0` (mode `pipewire`) read-only, sets `PULSE_SERVER` or `PIPEWIRE_RUNTIME_DIR`/`PIPEWIRE_REMOTE`, and logs the microphone warning.
+- **Wayland host**: sets `WAYLAND_DISPLAY` and `XDG_SESSION_TYPE=wayland` (Electron and WebRTC capture read the latter).
+- **Camera**: `find_cameras` takes `/dev/videoN` only if it is a character device of major 81 (no symlinks); each passes `Policy::check_bind` and is `--dev-bind`ed.
+- **Screencast**: `xdg-dbus-proxy --fd=N ADDRESS <session>/bus --filter` with the rules in `portal::proxy_argv`; the socket becomes `/run/user/<uid>/bus` in the sandbox. The proxy exits when holdfast closes the other end of `N`.
 
 ## 11. Error handling & exit codes
 `Error` → 1 · `PolicyError` → 3 · unexpected `std::exception` → 70 · usage → 2 · otherwise child status.

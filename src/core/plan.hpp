@@ -15,6 +15,8 @@ struct PlanCtx {
     fs::path cwd;                     // resolved working tree
     bool mount_cwd = false;
     std::optional<hf::display::Setup> display;   // what the display backend gives the sandbox (X11, Wayland, ...); none = no display
+    std::vector<fs::path> cameras;    // device nodes offered to a `camera = v4l2` profile (see find_cameras)
+    fs::path portal_bus;              // the filtered session bus of `screencast = portal`; empty = none
     Strings command_override;
     bool expand_command = true;       // expand $VAR/~/ in the command words; false for profile-author shell (dep `run` lines)
     bool userns_disable_supported = false;
@@ -34,6 +36,9 @@ Plan build_plan(const Profile& p, const PlanCtx& c);
 // The usr-merge symlinks (/lib, /lib64) every ELF's loader path goes through, and with `whole` also the host's
 // /usr/lib, /usr/lib64 (and real /lib dirs) read-only. Shared by `libs = full` profiles and the bundle bootstrap sandbox.
 void bind_host_library_dirs(ArgBuilder& b, bool whole);
+
+// The V4L2 device nodes under `dev` (videoN character devices of the video4linux major); anything else is ignored.
+std::vector<fs::path> find_cameras(const fs::path& dev = "/dev");
 
 // Every `.git` (directory OR file, as in worktrees/submodules) below root.
 // Does not descend into matches.

@@ -1,8 +1,10 @@
 #include "core/plan.hpp"
 
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 
 #include <algorithm>
+#include <regex>
 #include <set>
 #include <vector>
 
@@ -36,6 +38,22 @@ std::vector<fs::path> find_git_entries(const fs::path& root, size_t cap) {
         if (e.is_directory(e2)) it.disable_recursion_pending();   // never descend into a .git directory
     }
     if (ec) throw Error(cat("cannot scan ", root.string(), " for .git entries (", ec.message(), "); refusing to mount it"));
+    return out;
+}
+
+std::vector<fs::path> find_cameras(const fs::path& dev) {
+    static const std::regex node("^video[0-9]{1,3}$");
+    constexpr unsigned kVideo4Linux = 81;                      // the kernel's character major for V4L2
+    std::vector<fs::path> out;
+    std::error_code ec;
+    for (fs::directory_iterator it(dev, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!std::regex_match(it->path().filename().string(), node)) continue;
+        struct stat st{};
+        // A device bind hands over real hardware, so the name is not enough: no symlinks, and the right driver.
+        if (::lstat(it->path().c_str(), &st) != 0 || !S_ISCHR(st.st_mode) || major(st.st_rdev) != kVideo4Linux) continue;
+        out.push_back(it->path());
+    }
+    std::sort(out.begin(), out.end());
     return out;
 }
 
@@ -427,6 +445,29 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
             log::warn(std::string("audio=") + (pipewire ? "pipewire" : "pulse") + " requested but " + sock.string() +
                       " does not exist");
         }
+    }
+    // -- camera / screen sharing -----------------------------------------------
+    if (p.camera == CameraMode::V4l2) {
+        Strings bound;
+        for (const auto& dev : c.cameras) {
+            // Checked as a read: the node is not a writable tree, but `[fs] deny` must be able to hold back one camera.
+            try { c.policy->check_bind(dev, false); }
+            catch (const PolicyError& e) { log::warn(std::string("camera skipped: ") + e.what()); continue; }
+            b.dev_bind(dev, dev);
+            bound.push_back(dev.string());
+        }
+        if (bound.empty())
+            log::warn("camera=v4l2 requested but there is no usable /dev/video* device (one plugged in later is not seen)");
+        else
+            log::warn(cat("camera=v4l2: every process in the sandbox can switch on ", join(bound, " "),
+                          " (the browser's permission prompt does not protect you from a compromised process)."));
+    }
+    if (p.screencast == ScreencastMode::Portal && !c.portal_bus.empty()) {
+        const fs::path in_box = fs::path("/run/user") / uid / "bus";
+        b.bind(c.portal_bus, in_box);                  // rw: connecting to a socket needs write access to its node
+        b.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + in_box.string());
+        log::warn("screencast=portal: programs in the sandbox can ask your desktop to share the screen; your portal's picker is "
+                  "the only gate, and some portal setups share without asking");
     }
     if (p.clipboard_out) {
         write_file(c.session / "clip", "", 0600);

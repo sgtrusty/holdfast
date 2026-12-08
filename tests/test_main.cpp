@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <csignal>
 #include <functional>
 #include <set>
 #include <linux/filter.h>
@@ -23,6 +24,7 @@
 #include "core/bundle.hpp"
 #include "protocol/display/display.hpp"
 #include "protocol/display/x11.hpp"
+#include "protocol/portal/screencast.hpp"
 #include "ui/clipboard.hpp"
 #include "ui/termfilter.hpp"
 #include "net/netns.hpp"
@@ -691,11 +693,13 @@ int main() {
             Profile busy = q;
             busy.net = NetMode::Ivpn; busy.cwd = CwdMode::Yes; busy.display = parse_display("[display]\nserver = xephyr\nwm = i3\n", "o", "d"); busy.display_use = "d"; busy.allow_host_display = true; busy.audio = AudioMode::Pulse;
             busy.clipboard_out = true; busy.seccomp = "none"; busy.terminal = TermMode::Passthrough; busy.dep_use = {"hello"};
+            busy.camera = CameraMode::V4l2; busy.screencast = ScreencastMode::Portal;
             DepRecipe pasta = q.deps[0];
             pasta.net = NetMode::Pasta;
             Profile dp = dep_profile(busy, pasta);
             CHECK(dp.net == NetMode::Pasta && dp.cwd == CwdMode::None && !dp.display && dp.display_use.empty() && !dp.allow_host_display);
             CHECK(dp.audio == AudioMode::None && !dp.clipboard_out && dp.dep_use.empty() && dp.deps.empty());
+            CHECK(dp.camera == CameraMode::None && dp.screencast == ScreencastMode::None);       // an install sees neither
             CHECK(dp.seccomp == "none" && dp.terminal == TermMode::Passthrough);              // inherited from the profile, not forced
             CHECK(dp.name == busy.name && dp.fake_user == busy.fake_user && dp.os == busy.os && dp.bundle_id == busy.bundle_id && dp.root == RootMode::Bundle);
         }
@@ -1035,6 +1039,7 @@ int main() {
         const display::Setup& ws = wb->setup();
         CHECK(ws.backend == "wayland-host" && ws.background.empty());                      // no window manager to start
         CHECK(find_env(ws, "WAYLAND_DISPLAY") == "wayland-test" && find_env(ws, "DISPLAY") == "<unset>" && find_env(ws, "XAUTHORITY") == "<unset>");
+        CHECK(find_env(ws, "XDG_SESSION_TYPE") == "wayland");                             // Electron picks Wayland from this
         CHECK(ws.binds.size() == 1 && ws.binds[0].host == "/run/user/1000/wayland-test" && ws.binds[0].sandbox == "/run/user/1000/wayland-test" && ws.binds[0].rw);
         setenv("WAYLAND_DISPLAY", "../evil", 1);                                          // a name with a path component is taken as a path
         CHECK(display::open(wl, u, "/tmp/sess", true)->setup().env[0].second == "evil");
@@ -1173,6 +1178,140 @@ int main() {
         CHECK(clear < first_set && clear < display);                                      // bwrap applies these in order: a later --clearenv would wipe DISPLAY
         CHECK(std::count(a.begin(), a.end(), "--clearenv") == 1);
         CHECK(has_seq(a, {"--setenv", "DISPLAY", ":90"}) && has_seq(a, {"--setenv", "FOO", "bar"}));
+        fs::remove_all(d);
+    });
+
+    test("profile: camera and screencast are off unless asked for", [] {
+        const std::string head = "[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n";
+        Profile off = parse_profile(head, "t");
+        CHECK(off.camera == CameraMode::None && off.screencast == ScreencastMode::None);
+        Profile on = parse_profile(head + "[camera]\nmode = v4l2\n[screencast]\nmode = portal\n", "t");
+        CHECK(on.camera == CameraMode::V4l2 && on.screencast == ScreencastMode::Portal);
+        THROWS(ProfileError, parse_profile(head + "[camera]\nmode = all\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[camera]\ndevice = /dev/video0\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[screencast]\nmode = yes\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[screencast]\ntalk = org.freedesktop.systemd1\n", "t"));
+        // the portal shares your real screen: it cannot accompany a private display, or none
+        THROWS(ProfileError, validate_profile(on, false));
+        on.display = parse_display("[display]\nserver = xephyr\n", "o", "d"); on.display_use = "d";
+        THROWS(ProfileError, validate_profile(on, false));
+        on.display = parse_display("[display]\nserver = host\n", "o", "d"); on.allow_host_display = true;
+        validate_profile(on, false);
+    });
+
+    test("profile: camera and screencast can be limited to named instances", [] {
+        const std::string text = "[profile]\nname=t\ncommand=sh\n[camera]\nmode = v4l2\ninstances = work\n"
+                                 "[screencast]\nmode = portal\ninstances = work calls\n";
+        auto run_as = [&](const std::string& instance) {
+            Profile p = parse_profile(text, "t");
+            RunOptions o;
+            if (!instance.empty()) o.instance = instance;
+            apply_instance(p, o);
+            return p;
+        };
+        const Profile work = run_as("work"), calls = run_as("calls"), fun = run_as("fun"), def = run_as("");
+        CHECK(work.camera == CameraMode::V4l2 && work.screencast == ScreencastMode::Portal);
+        CHECK(calls.camera == CameraMode::None && calls.screencast == ScreencastMode::Portal);
+        CHECK(fun.camera == CameraMode::None && fun.screencast == ScreencastMode::None);
+        CHECK(def.camera == CameraMode::None && def.screencast == ScreencastMode::None);
+        THROWS(ProfileError, parse_profile("[camera]\ninstances =\n", "t"));
+        THROWS(ProfileError, parse_profile("[camera]\ninstances = ../work\n", "t"));
+        THROWS(ProfileError, parse_profile("[screencast]\ninstances = Work\n", "t"));
+    });
+
+    test("plan: camera nodes and the filtered session bus enter only when the profile asks", [] {
+        char tmpl[] = "/tmp/hf-plan-av-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.home = d + "/home"; fs::create_directories(u.home);
+        u.runtime_dir = d + "/run";
+        fs::create_directories(d + "/dev");
+        const fs::path cam0 = d + "/dev/video0", cam1 = d + "/dev/video1";
+        write_file(cam0, "", 0600); write_file(cam1, "", 0600);
+        const std::string head = "[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n[fs]\nlibs=full\n";
+        const std::string uid = std::to_string(u.uid), bus = "/run/user/" + uid + "/bus";
+        Policy pol(u, {});
+        PlanCtx c; c.user = u; c.paths = make_paths(u, "t"); c.paths.data = d + "/data"; c.paths.home = d + "/data/home";
+        c.policy = &pol; c.session = d + "/sess"; fs::create_directories(c.session);
+        c.cameras = {cam0, cam1};
+        c.portal_bus = d + "/sess/bus";
+
+        const Strings off = build_plan(parse_profile(head, "t"), c).b.args();           // offered, but the profile did not ask
+        CHECK(std::count(off.begin(), off.end(), "--dev-bind") == 0);
+        CHECK(!has_seq(off, {"--setenv", "DBUS_SESSION_BUS_ADDRESS", "unix:path=" + bus}));
+        CHECK(!has_seq(off, {"--bind", d + "/sess/bus", bus}));
+
+        const Profile on = parse_profile(head + "[camera]\nmode = v4l2\n[screencast]\nmode = portal\n", "t");
+        const Plan plan = build_plan(on, c);
+        const Strings& a = plan.b.args();
+        CHECK(has_seq(a, {"--dev-bind", cam0.string(), cam0.string()}) && has_seq(a, {"--dev-bind", cam1.string(), cam1.string()}));
+        CHECK(has_seq(a, {"--bind", d + "/sess/bus", bus}));
+        CHECK(has_seq(a, {"--setenv", "DBUS_SESSION_BUS_ADDRESS", "unix:path=" + bus}));
+        const auto at = [&](const std::string& w) { return std::find(a.begin(), a.end(), w) - a.begin(); };
+        CHECK(at("--dev") < at("--dev-bind") && at("--clearenv") < at("DBUS_SESSION_BUS_ADDRESS"));   // not wiped or hidden
+        CHECK(plan.b.pretty().find("--dev-bind " + cam0.string()) != std::string::npos);
+
+        Policy held(u, {cam1.string()});                                                // [fs] deny holds one camera back
+        c.policy = &held;
+        const Strings h = build_plan(on, c).b.args();
+        CHECK(has_seq(h, {"--dev-bind", cam0.string(), cam0.string()}) && !has_seq(h, {"--dev-bind", cam1.string(), cam1.string()}));
+        fs::remove_all(d);
+    });
+
+    test("camera: a name alone never makes a device node", [] {
+        char tmpl[] = "/tmp/hf-cam-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        write_file(d + "/video0", "", 0600);                                            // a regular file
+        fs::create_symlink("/dev/null", d + "/video1");                                 // a symlink, even to a device
+        fs::create_directories(d + "/video2");
+        CHECK(find_cameras(d).empty());
+        CHECK(find_cameras(d + "/missing").empty());
+        fs::remove_all(d);
+    });
+
+    test("screencast: the proxy passes the portal's ScreenCast calls and nothing else", [] {
+        const Strings a = portal::proxy_argv("unix:path=/run/user/1000/bus", "/tmp/s/bus", 7);
+        CHECK(a.size() == 12 && a[0] == "xdg-dbus-proxy" && a[1] == "--fd=7");
+        CHECK(a[2] == "unix:path=/run/user/1000/bus" && a[3] == "/tmp/s/bus" && a[4] == "--filter");
+        const std::string to = "org.freedesktop.portal.Desktop=";
+        for (size_t i = 5; i < a.size(); ++i) {
+            CHECK(a[i].rfind("--call=" + to, 0) == 0 || a[i].rfind("--broadcast=" + to, 0) == 0);   // never --talk/--own/--see
+            CHECK(a[i].find("@/org/freedesktop/portal/desktop") != std::string::npos);
+            CHECK(a[i].find(to + "*") == std::string::npos && a[i].find(to + "@") == std::string::npos);   // no catch-all
+        }
+        CHECK(std::count(a.begin(), a.end(), "--call=" + to + "org.freedesktop.portal.ScreenCast.*@/org/freedesktop/portal/desktop") == 1);
+
+        char tmpl[] = "/tmp/hf-bus-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.runtime_dir = d;
+        const char* old = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+        const std::string saved = old ? old : "";
+        setenv("DBUS_SESSION_BUS_ADDRESS", "unix:abstract=/tmp/dbus-x", 1);
+        CHECK(portal::session_bus_address(u) == "unix:abstract=/tmp/dbus-x");
+        setenv("DBUS_SESSION_BUS_ADDRESS", "--talk=org.freedesktop.systemd1", 1);       // would rewrite the filter
+        THROWS(Error, portal::session_bus_address(u));
+        unsetenv("DBUS_SESSION_BUS_ADDRESS");
+        THROWS(Error, portal::session_bus_address(u));                                  // no bus at all
+        write_file(d + "/bus", "", 0600);
+        CHECK(portal::session_bus_address(u) == "unix:path=" + d + "/bus");
+
+        // lifecycle, with a stand-in for xdg-dbus-proxy
+        const std::string path = std::getenv("PATH");
+        setenv("PATH", (d + ":" + path).c_str(), 1);
+        // it records its arguments and pid BEFORE saying ready, so both are complete once the constructor returns
+        write_file(d + "/xdg-dbus-proxy", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + d + "/argv\necho $$ > " + d + "/pid\n"
+                                          "printf x > /proc/self/fd/${1#--fd=}\nexec sleep 30\n", 0700);
+        pid_t pid = 0;
+        {
+            portal::ScreenCastProxy proxy(u, d + "/sock");                              // returns once the stand-in says ready
+            pid = static_cast<pid_t>(std::stoi(read_file(d + "/pid")));
+            CHECK(pid > 1 && kill(pid, 0) == 0);
+            CHECK(read_file(d + "/argv").find("--filter\n") != std::string::npos);
+        }
+        CHECK(kill(pid, 0) != 0);                                                       // stopped and reaped
+        write_file(d + "/xdg-dbus-proxy", "#!/bin/sh\nexit 1\n", 0700);
+        THROWS(Error, portal::ScreenCastProxy(u, d + "/sock"));                         // fail closed, no half-started proxy
+        setenv("PATH", path.c_str(), 1);
+        if (!saved.empty()) setenv("DBUS_SESSION_BUS_ADDRESS", saved.c_str(), 1);
         fs::remove_all(d);
     });
 
