@@ -15,7 +15,8 @@ struct RunOptions {
     bool expand_command = true;         // expand $VAR/~/ in the command words; false when command is profile-author shell
     std::optional<fs::path> cwd;
     std::optional<NetMode> net;
-    std::optional<std::string> ssh_key; // --ssh-key=NAME: a private key in $HOLDFAST_SSH_KEYS
+    std::optional<std::string> ssh_key; // --ssh-key=NAME|PATH: a private key (a name is looked up in $HOLDFAST_SSH_KEYS)
+    bool no_ssh_key = false;            // --no-ssh-key: ignore the folder rules
     std::optional<Strings> allow;       // --allow: replaces [network] allow for this run
     bool lan = false;                   // --lan: as [network] lan = yes
     std::optional<std::string> wg_conf;

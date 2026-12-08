@@ -42,6 +42,22 @@ Strings expand_glob(const std::string& s, const VarCtx& c);
 // $HOLDFAST_SSH_KEYS (a leading ~/ is expanded), nullopt when unset. Throws Error if it is not absolute.
 std::optional<fs::path> ssh_keys_dir(const fs::path& home);
 
+// ~/.config/holdfast/ssh-keys: which key a project gets, by folder. Host-side only (the directory is denied to every
+// sandbox), never read from the project itself, which sandboxed programs can write to.
+//   ~/code/work/      = work               # a name in $HOLDFAST_SSH_KEYS
+//   ~/code/work/acme/ = ~/keys/acme        # or a path
+struct SshRule {
+    fs::path dir;
+    std::string key;
+};
+fs::path ssh_rules_file(const fs::path& home);
+std::vector<SshRule> parse_ssh_rules(const std::string& text, const fs::path& home, const std::string& origin);
+std::vector<SshRule> load_ssh_rules(const fs::path& home);      // no file = no rules
+// The rule for `cwd`: the deepest folder that is or contains it.
+std::optional<SshRule> match_ssh_rule(const std::vector<SshRule>& rules, const fs::path& cwd);
+// "~/x" -> home/x; anything else unchanged.
+std::string expand_home(const std::string& s, const fs::path& home);
+
 // ---- policy: blacklist / sensitive-root guard ---------------------------------
 class Policy {
 public:
@@ -52,6 +68,8 @@ public:
     // is denied as a whole so a profile can never mount its own home or another profile's state; the dep delta is
     // the one thing under it that must be mounted, and generated manifests only ever point inside it.
     void allow_ro(const fs::path& root);
+    // One more path no mount may reach, taken literally (no globs or variables).
+    void deny_path(const fs::path& p);
     // Throws PolicyError when `dir` must never be mounted as the working tree.
     void check_cwd(const fs::path& dir) const;
     const std::vector<fs::path>& deny() const { return deny_; }

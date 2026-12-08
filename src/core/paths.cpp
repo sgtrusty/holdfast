@@ -5,6 +5,7 @@
 
 #include <cstdlib>
 #include <regex>
+#include <sstream>
 
 namespace hf {
 
@@ -103,10 +104,52 @@ Strings expand_glob(const std::string& s, const VarCtx& c) {
 std::optional<fs::path> ssh_keys_dir(const fs::path& home) {
     const char* e = std::getenv("HOLDFAST_SSH_KEYS");
     if (!e || !*e) return std::nullopt;
-    std::string s = e;
-    if (s.rfind("~/", 0) == 0) s = (home / s.substr(2)).string();
+    const std::string s = expand_home(e, home);
     if (!fs::path(s).is_absolute()) throw Error("HOLDFAST_SSH_KEYS must be an absolute path (or start with ~/): " + s);
     return fs::path(s);
+}
+
+std::string expand_home(const std::string& s, const fs::path& home) {
+    return s.rfind("~/", 0) == 0 ? (home / s.substr(2)).string() : s;
+}
+
+fs::path ssh_rules_file(const fs::path& home) { return home / ".config/holdfast/ssh-keys"; }
+
+std::vector<SshRule> parse_ssh_rules(const std::string& text, const fs::path& home, const std::string& origin) {
+    std::vector<SshRule> rules;
+    std::istringstream in(text);
+    std::string line;
+    for (int no = 1; std::getline(in, line); ++no) {
+        line = trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        auto bad = [&](const char* why) { throw Error(cat(origin, ":", no, ": ", why, " (expected: ~/folder/ = key-name-or-path)")); };
+        const auto eq = line.rfind('=');
+        if (eq == std::string::npos) bad("no '='");
+        const std::string dir = expand_home(trim(line.substr(0, eq)), home), key = trim(line.substr(eq + 1));
+        if (!fs::path(dir).is_absolute()) bad("the folder must be absolute or start with ~/");
+        if (key.empty()) bad("no key");
+        const SshRule r{canon(dir), key};
+        for (const auto& other : rules)
+            if (other.dir == r.dir) bad("this folder already has a rule");
+        rules.push_back(r);
+    }
+    return rules;
+}
+
+std::vector<SshRule> load_ssh_rules(const fs::path& home) {
+    const fs::path file = ssh_rules_file(home);
+    std::error_code ec;
+    if (!fs::exists(file, ec)) return {};
+    return parse_ssh_rules(read_file(file), home, file.string());
+}
+
+std::optional<SshRule> match_ssh_rule(const std::vector<SshRule>& rules, const fs::path& cwd) {
+    std::optional<SshRule> best;
+    const fs::path c = canon(cwd);
+    // Every match is an ancestor of `c`, so the longest one is the deepest.
+    for (const auto& r : rules)
+        if (path_under(c, r.dir) && (!best || r.dir.string().size() > best->dir.string().size())) best = r;
+    return best;
 }
 
 // ---- Policy ---------------------------------------------------------------------
@@ -135,8 +178,15 @@ Policy::Policy(const User& u, const Strings& extra) : user_(u) {
         deny_.push_back(canon(u.runtime_dir / r));
     VarCtx vc; vc.user = &u;
     for (auto& e : extra) for (auto& x : expand_glob(e, vc)) deny_.push_back(canon(x));
-    if (const auto keys = ssh_keys_dir(h)) deny_.push_back(canon(*keys));   // private keys never enter a sandbox
+    // Private keys never enter a sandbox: the key directory, and every key a rule names by path.
+    if (const auto keys = ssh_keys_dir(h)) deny_path(*keys);
+    for (const auto& r : load_ssh_rules(h)) {
+        const fs::path key = expand_home(r.key, h);
+        if (key.is_absolute()) deny_path(key);
+    }
 }
+
+void Policy::deny_path(const fs::path& p) { deny_.push_back(canon(p)); }
 
 bool Policy::is_sensitive_root(const fs::path& p) const {
     fs::path c = canon(p);

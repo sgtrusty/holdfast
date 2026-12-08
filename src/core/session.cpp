@@ -232,6 +232,7 @@ int run_profile(Profile p, RunOptions o) {
         log::info(cat("debug: running ", o.command[0] == "/bin/sh" ? "bash (or sh)" : o.command[0], " in the sandbox of '",
                       state_label(p), "' instead of its command; everything else is exactly what the profile gets"));
     }
+    if (o.ssh_key && o.no_ssh_key) throw Error("--ssh-key and --no-ssh-key contradict each other");
     if (o.ssh_key && !p.ssh_allow_key)
         throw Error(cat("profile '", p.name, "' does not take an ssh key: add `[ssh] allow_key = yes` to it"));
     validate_profile(p, !o.command.empty());
@@ -328,8 +329,19 @@ int run_profile(Profile p, RunOptions o) {
     }
 
     std::unique_ptr<ssh::Agent> agent;
-    if (o.ssh_key) {
-        const fs::path key = ssh::find_key(*o.ssh_key, pr.user.home);   // checked even for print / check
+    std::optional<std::string> key_spec = o.ssh_key;
+    // A folder rule is about the project, so it needs the project mounted; offline runs have nothing to sign in to.
+    if (!key_spec && !o.no_ssh_key && p.ssh_allow_key && mount_cwd && p.net != NetMode::None) {
+        if (const auto rule = match_ssh_rule(load_ssh_rules(pr.user.home), cwd)) {
+            key_spec = rule->key;
+            log::info(cat("ssh key '", rule->key, "': rule for ", rule->dir.string(), " in ", ssh_rules_file(pr.user.home).string(),
+                          " (--no-ssh-key to skip)"));
+        }
+    }
+    if (key_spec) {
+        const fs::path key = ssh::find_key(*key_spec, pr.user.home);    // checked even for print / check
+        pr.policy->deny_path(key);                                       // and it must not be inside what gets mounted
+        if (mount_cwd) pr.policy->check_cwd(cwd);
         c.ssh_agent = sd.path / "ssh-agent.sock";
         if (!o.dry) agent = std::make_unique<ssh::Agent>(pr.user, c.ssh_agent, key);
     }

@@ -12,16 +12,20 @@
 
 namespace hf::ssh {
 
-fs::path find_key(const std::string& name, const fs::path& home) {
-    const auto dir = ssh_keys_dir(home);
-    if (!dir) throw Error("--ssh-key needs HOLDFAST_SSH_KEYS: export HOLDFAST_SSH_KEYS=/path/to/your/key/dir");
-    static const std::regex ok("^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$");
-    if (!std::regex_match(name, ok) || (name.size() > 4 && name.compare(name.size() - 4, 4, ".pub") == 0))
-        throw Error("--ssh-key expects the file name of a private key in HOLDFAST_SSH_KEYS, not a path or a .pub file: " + name);
-    const fs::path key = *dir / name;
+fs::path find_key(const std::string& spec, const fs::path& home) {
+    fs::path key = expand_home(spec, home);
+    if (!key.is_absolute()) {
+        static const std::regex ok("^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$");
+        if (!std::regex_match(spec, ok))
+            throw Error("ssh key: expected a file name in HOLDFAST_SSH_KEYS, or an absolute (or ~/) path: " + spec);
+        const auto dir = ssh_keys_dir(home);
+        if (!dir) throw Error(cat("ssh key '", spec, "' needs HOLDFAST_SSH_KEYS (export HOLDFAST_SSH_KEYS=/path/to/your/key/dir), or give its full path"));
+        key = *dir / spec;
+    }
+    if (key.extension() == ".pub") throw Error("ssh key: give the private key, not the .pub file: " + key.string());
     std::error_code ec;
     if (!fs::is_regular_file(fs::symlink_status(key, ec)))
-        throw Error(cat("no ssh key '", name, "': ", key.string(), " is not a regular file (symlinks are refused)"));
+        throw Error(cat("no ssh key '", spec, "': ", key.string(), " is not a regular file (symlinks are refused)"));
     return key;
 }
 

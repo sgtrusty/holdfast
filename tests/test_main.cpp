@@ -884,7 +884,7 @@ int main() {
         THROWS(Error, ssh::find_key("work", d));                                          // asked for, but no directory
         setenv("HOLDFAST_SSH_KEYS", "~/proj/keys", 1);
         CHECK(ssh::find_key("work", d) == fs::path(d + "/proj/keys/work"));
-        for (const char* bad : {"missing", "link", "../keys/work", "/etc/passwd", ".hidden", "work.pub", "-D", ""})
+        for (const char* bad : {"missing", "link", "../keys/work", "keys/work", "/nonexistent/key", ".hidden", "work.pub", "-D", ""})
             THROWS(Error, ssh::find_key(bad, d));
         Policy pol(u, {});
         THROWS(PolicyError, pol.check_bind(d + "/proj/keys/work", false));
@@ -892,6 +892,23 @@ int main() {
         setenv("HOLDFAST_SSH_KEYS", "relative/dir", 1);
         THROWS(Error, ssh::find_key("work", d));
         unsetenv("HOLDFAST_SSH_KEYS");
+        // an absolute or ~/ path needs no HOLDFAST_SSH_KEYS
+        CHECK(ssh::find_key(d + "/proj/keys/work", d) == fs::path(d + "/proj/keys/work"));
+        CHECK(ssh::find_key("~/proj/keys/work", d) == fs::path(d + "/proj/keys/work"));
+        THROWS(Error, ssh::find_key("work", d));
+        const auto rules = parse_ssh_rules("# c\n~/code/ = personal\n\n" + d + "/code/work = work\n~/code/work/acme/ = ~/proj/keys/work\n", d, "r");
+        CHECK(rules.size() == 3);
+        CHECK(match_ssh_rule(rules, d + "/code/x")->key == "personal");
+        CHECK(match_ssh_rule(rules, d + "/code/work/repo")->key == "work");               // deepest folder wins
+        CHECK(match_ssh_rule(rules, d + "/code/work/acme")->key == "~/proj/keys/work");
+        CHECK(match_ssh_rule(rules, d + "/code/workshop")->key == "personal");            // folders, not string prefixes
+        CHECK(!match_ssh_rule(rules, d + "/other"));
+        for (const char* bad : {"~/code", "code = work", "~/code =", "~/a = x\n~/a/ = y"}) THROWS(Error, parse_ssh_rules(bad, d, "r"));
+        CHECK(load_ssh_rules(d).empty());                                                 // no file, no rules
+        fs::create_directories(d + "/.config/holdfast");
+        write_file(ssh_rules_file(d), "~/code/ = ~/proj/keys/work\n", 0600);
+        THROWS(PolicyError, Policy(u, {}).check_cwd(d + "/proj"));                        // a key named by a rule is never mounted
+        CHECK(parse_args("run", {"--no-ssh-key", "p"}).run.no_ssh_key);
         CHECK(has_seq(ssh::agent_argv("/s"), {"-P", "/nonexistent/*"}));                  // the host agent loads no libraries
         CHECK(parse_args("run", {"--ssh-key=work", "p"}).run.ssh_key == std::string("work"));
         THROWS(Error, parse_args("run", {"--ssh-key=", "p"}));

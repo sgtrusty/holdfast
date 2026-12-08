@@ -70,7 +70,8 @@ void print_usage(FILE* f) {
     row("--net=none|pasta|host|ivpn", "override the profile's network mode");
     row("--allow=HOST,...", "pasta: reach only these hosts");
     row("--lan", "pasta: also reach your local network");
-    row("--ssh-key=NAME", "use key NAME from $HOLDFAST_SSH_KEYS via an agent");
+    row("--ssh-key=NAME|PATH", "use that private key via an agent on the host");
+    row("--no-ssh-key", "ignore ~/.config/holdfast/ssh-keys rules");
     row("--wg=FILE", "WireGuard config (ivpn)");
     row("--debug", "run: open bash (or sh) in the sandbox, not the command");
     row("-n, --dry-run", "same as print");
@@ -110,9 +111,10 @@ Cli parse_args(const std::string& cmd, const Strings& rest) {
         else if (a.rfind("--net=", 0) == 0) c.run.net = parse_net(a.substr(6));
         else if (a.rfind("--allow=", 0) == 0) c.run.allow = parse_allow(a.substr(8));
         else if (a == "--lan") c.run.lan = true;
+        else if (a == "--no-ssh-key") c.run.no_ssh_key = true;
         else if (a.rfind("--ssh-key=", 0) == 0) {
             c.run.ssh_key = a.substr(10);
-            if (c.run.ssh_key->empty()) throw Error("--ssh-key expects a key file name from HOLDFAST_SSH_KEYS");
+            if (c.run.ssh_key->empty()) throw Error("--ssh-key expects a key name from HOLDFAST_SSH_KEYS, or a path");
         }
         else if (a.rfind("--wg=", 0) == 0) c.run.wg_conf = a.substr(5);
         else if (a.rfind("--cwd=", 0) == 0) c.run.cwd = a.substr(6);

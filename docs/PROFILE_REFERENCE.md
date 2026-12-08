@@ -142,7 +142,7 @@ At most one copy per second reaches the host (the latest wins). `sanitize = yes`
 `wl-copy` is told the content is plain text rather than left to guess a type.
 
 ## [ssh]
-`allow_key = yes|no` (default `no`): the profile accepts `--ssh-key=NAME`.
+`allow_key = yes|no` (default `no`): the profile accepts `--ssh-key=NAME|PATH` and the folder rules below.
 
 ```
 export HOLDFAST_SSH_KEYS=~/path/to/keys          # set once
@@ -151,7 +151,21 @@ holdfast run --ssh-key=work lazygit              # loads ~/path/to/keys/work; it
 
 holdfast starts a private `ssh-agent` on the host, loads that one key and passes only the agent's socket into the
 sandbox. The key file is never mounted and no `.pub` is needed. The directory is on the deny-list for every profile.
-A missing variable or key is an error. Without `--ssh-key` nothing happens.
+A missing variable or key is an error.
+
+`--ssh-key=/abs/path` (or `~/path`) needs no variable. A key given this way cannot be inside the mounted tree.
+
+### Folder rules: `~/.config/holdfast/ssh-keys`
+```
+~/code/personal/  = personal            # a name in HOLDFAST_SSH_KEYS
+~/code/work/      = work
+~/code/work/acme/ = ~/keys/acme         # or a path
+```
+A profile with `allow_key = yes` gets the key of the deepest folder containing the mounted working tree, and says which.
+`--ssh-key` overrides it and `--no-ssh-key` skips it. No rule applies to offline runs or when no tree is mounted, and
+without a matching rule there is no key. Keys named by path here are denied to every sandbox. A bad line, or a matching
+rule whose key is missing, is an error. The file is yours to edit; holdfast never writes it, and never reads rules from a
+project.
 
 While the sandbox runs, anything in it can sign with the key (so push to anything that key can). The profile also needs
 an `ssh` client inside (`[bin] allow = ssh` and `[libs] use = ssh`, or a bundle with OpenSSH), a route to port 22
