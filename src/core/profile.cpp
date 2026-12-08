@@ -159,9 +159,10 @@ Profile parse_profile(const std::string& text, const std::string& o) {
         } else if (s == "audio") {
             if (k == "mode") {
                 std::string x = lower(v);
-                if (x == "none") p.audio = false;
-                else if (x == "pulse") p.audio = true;
-                else bad(l, o, "expected none|pulse");
+                if (x == "none") p.audio = AudioMode::None;
+                else if (x == "pulse") p.audio = AudioMode::Pulse;
+                else if (x == "pipewire") p.audio = AudioMode::Pipewire;
+                else bad(l, o, "expected none|pulse|pipewire");
             } else bad(l, o, "unknown key");
         } else if (s == "clipboard") {
             if (k == "mode") {

@@ -1,0 +1,62 @@
+# Pipeline (formerly Tubefeeder): watch YouTube and PeerTube videos.
+# Replaces: running tubefeeder on the host.
+#
+#   holdfast run pipeline
+#   holdfast run --net=none pipeline      # offline (local data only)
+#
+# Pipeline and every GUI dependency (GTK4, libadwaita, Clapper, GStreamer, PipeWire client, Mesa)
+# live in this profile's private Alpine userland: data/os/alpine-3.24-gui.profile is the shared GUI
+# platform and data/dep/pipeline.profile layers the app + its codecs on top (packages mode). Nothing
+# is installed on your host, the shared alpine-3.24-dev base is untouched, and the shared GUI
+# userland itself is never modified.
+#
+# The player uses your real desktop session and is Wayland-first: the host display picks
+# WAYLAND_DISPLAY when it is set and falls back to X11, and GDK_BACKEND spells that order out so
+# GTK does not choose differently. A host display is consent-based (see [display]); for a private
+# nested X11 window instead, use `x11-xephyr-i3` and drop `allow_host` (that is X11 only).
+
+[profile]
+name        = pipeline
+description = Pipeline (tubefeeder) video player in a private Alpine userland, host display (Wayland first)
+mode        = bundle
+os          = alpine-3.24-gui
+command     = tubefeeder
+hostname    = localhost
+cwd         = none            # a media app needs no project directory
+new_session = yes
+
+[home]
+user = sandbox
+# Pipeline keeps its database, cached thumbnails and downloaded videos in the profile's persistent
+# fake home, never in your real ~:
+#   <data>/profiles/pipeline/home/.local/share/tubefeeder   (db + rustypipe)
+#   <data>/profiles/pipeline/home/Downloads                 (saved videos)
+dirs = .local/share/tubefeeder .cache/tubefeeder .config/glib-2.0 Downloads
+
+[env]
+# Wayland first, X11 as the fallback (GDK tries the list in order).
+set  = GDK_BACKEND=wayland,x11
+# No D-Bus session in the sandbox: keep GSettings out of dconf and in the fake home.
+set  = GSETTINGS_BACKEND=keyfile
+pass = LANG
+
+[network]
+mode = pasta                  # fetch feeds/videos; override per run with --net=none
+
+[display]
+use = host                    # data/display/host.profile: Wayland if available, else X11
+allow_host = yes              # consent: shares your real session (see the comment above)
+
+[audio]
+# The sandbox has no sound server of its own; this is your HOST's PipeWire socket, read-only.
+# WARNING: audio also exposes your microphone to everything in the sandbox.
+mode = pipewire
+
+[deps]
+# data/dep/pipeline.profile: `packages` mode installs pipeline + yt-dlp + the extra GStreamer/PipeWire
+# plugins into a copy of the userland and mounts the diff read-only over it (first run, and again
+# after `holdfast run --refresh pipeline`).
+use = pipeline
+
+[git]
+protect = yes

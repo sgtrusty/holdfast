@@ -209,6 +209,10 @@ int main() {
         CHECK(d.terminal == TermMode::Filter);
         CHECK(parse_profile("[profile]\nname=t\ncommand=sh\nterminal=passthrough\n", "t").terminal == TermMode::Passthrough);
         THROWS(ProfileError, parse_profile("[profile]\nname=t\ncommand=sh\nterminal=raw\n", "t"));
+        CHECK(d.audio == AudioMode::None);
+        CHECK(parse_profile("[profile]\nname=t\ncommand=sh\n[audio]\nmode=pulse\n", "t").audio == AudioMode::Pulse);
+        CHECK(parse_profile("[profile]\nname=t\ncommand=sh\n[audio]\nmode=pipewire\n", "t").audio == AudioMode::Pipewire);
+        THROWS(ProfileError, parse_profile("[profile]\nname=t\ncommand=sh\n[audio]\nmode=alsa\n", "t"));
     });
 
     test("elf: DT_NEEDED of this very binary", [] {
@@ -404,6 +408,14 @@ int main() {
         CHECK(parse_dep(base + "[network]\nmode = pasta\n[install]\nrun = a\n", "t", "x").net == NetMode::Pasta);
         CHECK(parse_dep(base + "[network]\nmode = pasta\n[install]\nrun = a\n", "t", "x").digest != parse_dep(base + "[install]\nrun = a\n", "t", "x").digest);
         CHECK(parse_dep("[dep]\nos = other\n[install]\nrun = a\n", "t", "x").digest != parse_dep(base + "[install]\nrun = a\n", "t", "x").digest);
+        // packages mode: apk names installed into a copy of the userland, diff becomes the dep
+        DepRecipe pd = parse_dep(base + "packages = a b\n[network]\nmode = pasta\n", "t", "x");
+        CHECK((pd.packages == Strings{"a", "b"}) && pd.run.empty());
+        CHECK(pd.digest != parse_dep(base + "[network]\nmode = pasta\n[install]\nrun = a\n", "t", "x").digest);   // packages is part of the digest
+        CHECK((parse_dep(base + "packages = a\npackages = b\n[network]\nmode = pasta\n", "t", "x").packages == Strings{"a", "b"}));
+        THROWS(ProfileError, parse_dep(base + "packages = a\n[network]\nmode = pasta\n[install]\nrun = b\n", "t", "x"));  // both: no
+        THROWS(ProfileError, parse_dep(base + "packages = a\n[install]\nrun = b\n", "t", "x"));                            // packages needs pasta
+        THROWS(ProfileError, parse_dep(base + "packages = ../a\n[network]\nmode = pasta\n", "t", "x"));                     // names, not paths
         THROWS(ProfileError, parse_dep("[install]\nrun = a\n", "t", "x"));                  // os is required: musl vs glibc matters
         THROWS(ProfileError, parse_dep(base + "description = nothing to run\n", "t", "x"));
         THROWS(ProfileError, parse_dep(base + "[install]\nbogus = a\n", "t", "x"));
@@ -430,6 +442,64 @@ int main() {
         CHECK(valid_data_name("python3") && !valid_data_name("../x") && !valid_data_name("A") && !valid_data_name(""));
     });
 
+    test("plan: package deps mount a read-only delta over the userland", [] {
+        char tmpl[] = "/tmp/hf-plan2-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.home = d + "/home"; fs::create_directories(u.home);
+        u.runtime_dir = d + "/run";
+        Policy pol(u, {});
+        Profile p = parse_profile("[profile]\nname=b\nmode=bundle\ncommand=sh\nos=alpine-x\n[deps]\nuse = pkg\n", "t");
+        DepRecipe dr = parse_dep("[dep]\nos = alpine-x\npackages = x\n[network]\nmode = pasta\n", "o", "pkg");
+        p.deps = {dr};                                                        // build_plan reads deps directly
+        PlanCtx c; c.user = u; c.paths = make_paths(u, "b", "alpine-x");
+        c.paths.data = d + "/data"; c.paths.home = d + "/data/home"; c.paths.state = d + "/data/profiles/b";
+        c.paths.rootfs = d + "/rootfs"; c.paths.bundle = d + "/rootfs";
+        c.policy = &pol; c.session = d + "/sess"; fs::create_directories(c.session);
+        fs::create_directories(c.paths.rootfs / "usr"); fs::create_directories(c.paths.rootfs / "etc");
+        const fs::path dep_dir = c.paths.state / "deps" / "pkg";               // a fake installed delta
+        fs::create_directories(dep_dir / "root/usr/bin");
+        fs::create_directories(dep_dir / "root/usr/share/app");
+        write_file(dep_dir / "root/usr/bin/tool", "v2", 0755);
+        write_file(dep_dir / "root/usr/share/app/data", "new", 0644);
+        write_file(dep_dir / "manifest", "D usr/share/app\nF usr/bin/tool\n", 0600);
+        Plan pl = build_plan(p, c);
+        const Strings& a = pl.b.args();
+        CHECK(has_seq(a, {"--dir", "/usr/share/app"}));                        // an opaque bind needs the dest to exist
+        CHECK(has_seq(a, {"--ro-bind", (dep_dir / "root/usr/share/app").string(), "/usr/share/app"}));
+        CHECK(has_seq(a, {"--ro-bind", (dep_dir / "root/usr/bin/tool").string(), "/usr/bin/tool"}));
+        // no delta installed yet => no binds (and no error)
+        p.deps[0].name = "absent"; fs::remove_all(dep_dir);
+        Profile p2 = p; DepRecipe absent = p.deps[0]; p2.deps = {absent};
+        CHECK(!has_seq(build_plan(p2, c).b.args(), {"--ro-bind", (dep_dir / "root/usr/bin/tool").string(), "/usr/bin/tool"}));
+        fs::remove_all(d);
+    });
+
+    test("data/dep: packages delta (diff over the userland)", [] {
+        char tmpl[] = "/tmp/hf-delta-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        const fs::path base = d + "/base", inst = d + "/inst", delta = d + "/delta";
+        for (const fs::path& t : {base, inst})
+            fs::create_directories(t / "usr/bin"), fs::create_directories(t / "usr/share"), fs::create_directories(t / "etc");
+        write_file(base / "usr/bin/tool", "v1", 0755);
+        write_file(base / "etc/f", "c", 0644);
+        fs::create_directories(inst / "usr/share/app");             // absent from base: a whole new dir
+        write_file(inst / "usr/bin/tool", "v2", 0755);           // changed: per-file bind
+        write_file(inst / "usr/share/app/data", "new", 0644);    // new dir: whole-dir bind
+        fs::create_directories(inst / "lib/apk/db");             // apk bookkeeping dirs
+        write_file(inst / "lib/apk/db/installed", "db", 0644);   // apk bookkeeping: never part of the delta
+        write_file(inst / "etc/f", "c", 0644);                   // unchanged: skipped
+        Strings mf = write_delta(base, inst, delta);
+        CHECK((mf == Strings{"D usr/share/app", "F usr/bin/tool"}));
+        CHECK(read_file(delta / "usr/bin/tool") == "v2");
+        CHECK(read_file(delta / "usr/share/app/data") == "new");
+        CHECK(!fs::exists(delta / "lib"));                        // bookkeeping excluded
+        CHECK(!fs::exists(delta / "etc/f"));                      // unchanged files are not part of the delta
+        // a removal from the shared userland cannot be expressed by an opaque ro-bind: refuse it
+        fs::remove(inst / "etc/f");
+        THROWS(Error, write_delta(base, inst, delta));
+        fs::remove_all(d);
+    });
+
     test("data files: host detection and OS matching", [] {
         DataRoot r;
         write_file(r.d + "/os-release", "NAME=\"Fake OS\"\nID=fakeos\nVERSION_ID=\"1.2\"\n", 0644);
@@ -439,7 +509,6 @@ int main() {
         CHECK(m.has_value() && m->name == "fakeos-1");
         CHECK(!match_host_os({r.d}, HostId{"otheros", "1"}).has_value());
     });
-
     test("host os release: the id is read when /etc/os-release is a symlink", [] {
         // read_file() uses O_NOFOLLOW; many distros ship /etc/os-release as a symlink to /usr/lib/os-release.
         if (fs::exists("/etc/os-release")) CHECK(!read_host_id().id.empty());
@@ -462,18 +531,26 @@ int main() {
         Profile other_home = q;
         other_home.fake_user = "someone-else";
         CHECK(dep_stamp(q, q.deps[0]) != dep_stamp(other_home, q.deps[0]));                // installed into $HOME: the path is part of the stamp
+        {   // a `packages` dep is a diff over the userland, so its stamp also covers the os spec it was diffed against
+            DepRecipe pd = parse_dep("[dep]\nos = alpine-x\npackages = x\n[network]\nmode = pasta\n", "t", "pkg");
+            Profile other_os = p; other_os.apk_packages = {"git", "curl", "extra"};
+            CHECK(dep_stamp(p, pd) != dep_stamp(other_os, pd));                            // different os packages => re-diff
+            DepRecipe pd2 = q.deps[0]; pd2.packages = {"x"}; pd2.run.clear(); pd2.net = NetMode::Pasta;
+            pd2.digest = sha256_str("pkg|pasta|x||");                                      // digest is internal: keep consistent
+            CHECK(dep_stamp(q, pd2) == dep_stamp(q, pd2));
+        }
         Profile host = parse_profile("[profile]\nname=h\ncommand=sh\n[deps]\nuse = hello\n", "t");   // mode = host
         THROWS(ProfileError, resolve_profile_data(host, {r.d}));                           // nothing writable to install into
         CHECK(q.deps[0].os == "alpine-x" && q.deps[0].net == NetMode::None);              // taken from the recipe, not assumed
         {   // a dep is the using profile with ONLY the documented overrides: identity, seccomp, terminal, os, home stay the profile's
             Profile busy = q;
-            busy.net = NetMode::Ivpn; busy.cwd = CwdMode::Yes; busy.display = parse_display("[display]\nserver = xephyr\nwm = i3\n", "o", "d"); busy.display_use = "d"; busy.allow_host_display = true; busy.audio = true;
+            busy.net = NetMode::Ivpn; busy.cwd = CwdMode::Yes; busy.display = parse_display("[display]\nserver = xephyr\nwm = i3\n", "o", "d"); busy.display_use = "d"; busy.allow_host_display = true; busy.audio = AudioMode::Pulse;
             busy.clipboard_out = true; busy.seccomp = "none"; busy.terminal = TermMode::Passthrough; busy.dep_use = {"hello"};
             DepRecipe pasta = q.deps[0];
             pasta.net = NetMode::Pasta;
             Profile dp = dep_profile(busy, pasta);
             CHECK(dp.net == NetMode::Pasta && dp.cwd == CwdMode::None && !dp.display && dp.display_use.empty() && !dp.allow_host_display);
-            CHECK(!dp.audio && !dp.clipboard_out && dp.dep_use.empty() && dp.deps.empty());
+            CHECK(dp.audio == AudioMode::None && !dp.clipboard_out && dp.dep_use.empty() && dp.deps.empty());
             CHECK(dp.seccomp == "none" && dp.terminal == TermMode::Passthrough);              // inherited from the profile, not forced
             CHECK(dp.name == busy.name && dp.fake_user == busy.fake_user && dp.os == busy.os && dp.bundle_id == busy.bundle_id && dp.root == RootMode::Bundle);
         }

@@ -138,6 +138,23 @@ What happens, per dep:
 
 - Install into `$HOME` (`go install` already does; `cargo install --root "$HOME/go"`). The userland is read-only for a dep,
   so anything written elsewhere simply fails instead of silently landing in the shared rootfs.
+
+### `packages = ...`: a package layer instead of a $HOME install
+
+`[dep] packages = foo bar` installs those apk packages into a **throwaway copy** of the profile's os userland (the same
+writable, userns-root, pasta sandbox that installs the os packages — still no host root, no `sudo`), then keeps **only the
+files that changed** as the dep's artifact:
+
+- the shared userland is never modified and stays `bundle_verify`-verified;
+- the diff (`D` whole new directories, `F` individual changed files) is stored under
+  `<data>/profiles/<name>/deps/<dep>/` and mounted **read-only over** the shared userland on every run, so the app sees
+  "shared base + this layer" and nothing else;
+- the dep's stamp covers the recipe *and* the os spec it was diffed against, so a change to the os packages or the
+  recipe forces `holdfast run --refresh` to re-take the diff;
+- a diff that would **delete** a file from the shared userland is refused: an opaque read-only bind cannot express a
+  deletion, so the dep fails closed instead of silently diverging (add the base package to the os file instead).
+
+`packages = ...` and `[install] run = ...` are mutually exclusive, and `packages` requires `[network] mode = pasta`.
 - `needs` is checked first, inside the userland, so a missing `go` is one clear sentence instead of a half-run build.
 - Each dep has its own stamp (`<data>/profiles/<name>/deps/<dep>.stamp`, or
   `<data>/profiles/<name>/instances/<instance>/deps/<dep>.stamp`; a hash of the recipe, including its os and network, plus the home path). A dep you

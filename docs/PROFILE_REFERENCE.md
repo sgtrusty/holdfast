@@ -86,7 +86,11 @@ Input is relayed byte for byte. If the terminal ever stays raw after a hard kill
 What the display *is* (server, window size, window manager, cookie) is described once in `data/display/NAME.profile`, see `docs/DATA.md`.
 The old `protocol`, `mode`, `size`, `wm`, `xauth`, `allow_host_x11` and `allow_host_wayland` keys are errors here, with a message that says so.
 
-## [audio]  `mode = none|pulse` – pulse also grants microphone access.
+## [audio]  `mode = none|pulse|pipewire` – both sound servers also grant microphone access.
+`pulse` binds `$XDG_RUNTIME_DIR/pulse/native` and sets `PULSE_SERVER`; `pipewire` binds `$XDG_RUNTIME_DIR/pipewire-0`
+and sets `PIPEWIRE_RUNTIME_DIR`/`PIPEWIRE_REMOTE`. Pick the one your host actually runs (`pulse` also works on a
+PipeWire host through `pipewire-pulse`). The socket is read-only, but audio capture is not separated from playback:
+every process in the sandbox can record from your microphone.
 ## [clipboard]  `mode = none|out` · `path` (in-sandbox file, default `/tmp/clip_pipe`) · `sanitize = yes|no` (default `yes`: strip control characters, incl. ESC/CR/DEL/C1 and bidi overrides; `\n` and `\t` are kept).
 ## [git]  `protect = yes|no` – re-bind every `.git` read-only under the mounted tree.
 ## [fonts]  `allow = family …` – substring match on font file paths; only these are visible.
@@ -96,7 +100,10 @@ The old `protocol`, `mode`, `size`, `wm`, `xauth`, `allow_host_x11` and `allow_h
 once as an ordinary run of this profile (its userland read-only, its `$HOME`, your uid, its seccomp and terminal filter) with
 only the network and the command taken from the recipe, and is stamped on its own: a newly added dep installs on the next run;
 an edited recipe is refused until `holdfast run --refresh PROFILE` runs the recipes again. The recipe's `os` must equal this
-profile's. A host-mode profile cannot use deps. Format, the exact list of overrides and `needs`: `docs/DATA.md`.
+profile's. A host-mode profile cannot use deps. A recipe may instead declare `packages = name …` (requires `[network] mode =
+pasta`): holdfast installs those apk packages into a *copy* of the userland and keeps only the changed files as a read-only
+layer mounted over the shared userland — the shared userland is never modified, and the layer's stamp also covers the os spec.
+`packages` and `run` are mutually exclusive. Format, the exact list of overrides and `needs`: `docs/DATA.md`.
 
 ## Bundle mode: where the rest went
 There is no `[bundle]` section any more. The inline `provision` lines became `data/dep` recipes (`[deps] use`), and the userland

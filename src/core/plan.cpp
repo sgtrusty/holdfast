@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <set>
+#include <sstream>
 
 #include "core/launch.hpp"
 #include "core/seccomp.hpp"
@@ -94,6 +95,31 @@ void bind_resolv_conf(ArgBuilder& b, const PlanCtx& c) {
 // `libs = minimal`: bind exactly the files resolve_profile_data() took from the OS's saved file list for the
 // libs this profile `use`s. Nothing is analysed at run time; the list is created once per OS by
 // `holdfast libs --refresh` and committed under data/os/.
+// A `packages` dep's delta: whole new dirs and individual changed files, bound read-only over the shared
+// userland so the base stays untouched and the layer shadows only what it contains (bwrap binds are opaque,
+// so a whole-tree bind would hide the base; per-file binds keep the rest visible).
+void mount_dep_delta(ArgBuilder& b, const Profile& p, const PlanCtx& c, const DepRecipe& d) {
+    const fs::path dep_dir = c.paths.state / "deps" / d.name;
+    std::string text;
+    try { text = read_file(dep_dir / "manifest"); }
+    catch (const Error&) { return; }                                   // dep not installed yet: nothing to bind
+    Strings new_dirs, files;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        if (line.empty()) continue;
+        if (line.size() < 3 || (line[0] != 'D' && line[0] != 'F') || line[1] != ' ')
+            throw Error(cat("malformed dep delta manifest for '", d.name, "'"));
+        const std::string rel = line.substr(2);
+        if (rel.empty() || rel[0] == '/' || rel.find("..") != std::string::npos)
+            throw Error(cat("invalid path in dep delta manifest for '", d.name, "': ", rel));
+        (line[0] == 'D' ? new_dirs : files).push_back(rel);
+    }
+    const fs::path root = dep_dir / "root";
+    for (const auto& r : new_dirs) b.dir(fs::path("/") / r);           // an opaque bind needs the dest to exist
+    for (const auto& r : new_dirs) { c.policy->check_bind(root / r, false); b.ro_bind(root / r, fs::path("/") / r); }
+    for (const auto& r : files) { c.policy->check_bind(root / r, false); b.ro_bind(root / r, fs::path("/") / r); }
+}
+
 void mount_listed_libs(ArgBuilder& b, const Profile& p, const PlanCtx& c) {
     if (p.lib_binds.empty()) {
         if (!p.bins.empty())
@@ -268,6 +294,8 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
         mount_bundle_rootfs(b, p, c, etc_skip);
         fonts_root = c.paths.rootfs / "usr/share/fonts";
     }
+    for (const auto& d : p.deps)                     // per-profile package layers over the shared userland
+        if (!d.packages.empty()) mount_dep_delta(b, p, c, d);
     mount_identity(b, p, c);
     if (c.display && !p.font_families.empty()) mount_fonts(b, p, c, fonts_root);
 
@@ -331,16 +359,24 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
         }
         for (const auto& [k, v] : c.display->env) b.setenv(k, v);
     }
-    if (p.audio) {
-        fs::path sock = c.user.runtime_dir / "pulse/native";
+    if (p.audio != AudioMode::None) {
+        const bool pipewire = p.audio == AudioMode::Pipewire;
+        const fs::path sock = c.user.runtime_dir / (pipewire ? "pipewire-0" : "pulse/native");
+        const fs::path in_box = fs::path("/run/user") / uid / (pipewire ? "pipewire-0" : "pulse/native");
         if (fs::exists(sock)) {
-            fs::path in_box = fs::path("/run/user") / uid / "pulse/native";
             b.ro_bind(sock, in_box);
-            b.setenv("PULSE_SERVER", "unix:" + in_box.string());
-            log::warn("audio=pulse also grants MICROPHONE access to every process in the sandbox "
+            if (pipewire) {
+                b.setenv("PIPEWIRE_RUNTIME_DIR", (fs::path("/run/user") / uid).string());
+                b.setenv("PIPEWIRE_REMOTE", "pipewire-0");
+            } else {
+                b.setenv("PULSE_SERVER", "unix:" + in_box.string());
+            }
+            log::warn(std::string("audio=") + (pipewire ? "pipewire" : "pulse") +
+                      " also grants MICROPHONE access to every process in the sandbox "
                       "(the browser's permission prompt does not protect you from a compromised process).");
         } else {
-            log::warn("audio=pulse requested but " + sock.string() + " does not exist");
+            log::warn(std::string("audio=") + (pipewire ? "pipewire" : "pulse") + " requested but " + sock.string() +
+                      " does not exist");
         }
     }
     if (p.clipboard_out) {

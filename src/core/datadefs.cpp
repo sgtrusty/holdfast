@@ -168,6 +168,10 @@ DepRecipe parse_dep(const std::string& text, const std::string& origin, const st
                 Strings v; words(v, l.value);
                 for (auto& c : v) if (c.find('/') != std::string::npos || c.empty()) bad(l, origin, "command names have no '/': " + c);
                 d.needs.insert(d.needs.end(), v.begin(), v.end());
+            } else if (l.key == "packages") {
+                Strings v; words(v, l.value);
+                for (auto& c : v) if (c.find('/') != std::string::npos || c.empty()) bad(l, origin, "package names have no '/': " + c);
+                d.packages.insert(d.packages.end(), v.begin(), v.end());
             } else {
                 bad(l, origin, "unknown key");
             }
@@ -186,8 +190,15 @@ DepRecipe parse_dep(const std::string& text, const std::string& origin, const st
         }
     }
     if (d.os.empty()) throw ProfileError(origin + ": [dep] os = NAME is required: a tool is built for one userland (musl vs glibc), so say which");
-    if (d.run.empty()) throw ProfileError(origin + ": [install] needs at least one `run = ...` line");
-    d.digest = sha256_str(cat(d.os, "|", d.net == NetMode::Pasta ? "pasta" : "none", "|", join(d.needs, " "), "|", join(d.run, "\n")));
+    if (d.run.empty() && d.packages.empty())
+        throw ProfileError(origin + ": [dep] needs [install] run = ... (a $HOME install) or packages = ... (a userland package install)");
+    if (!d.packages.empty() && !d.run.empty())
+        throw ProfileError(origin + ": [dep] cannot combine packages = ... and run = ...: packages installs into a copy of the userland, run installs into $HOME");
+    // packages mode installs with apk over the network into a copy of the userland; refuse a silent offline install.
+    if (!d.packages.empty() && d.net != NetMode::Pasta)
+        throw ProfileError(origin + ": [dep] packages = ... installs with apk over the network, so it needs [network] mode = pasta");
+    d.digest = sha256_str(cat(d.os, "|", d.net == NetMode::Pasta ? "pasta" : "none", "|", join(d.packages, " "), "|",
+                              join(d.needs, " "), "|", join(d.run, "\n")));
     return d;
 }
 

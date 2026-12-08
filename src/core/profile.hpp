@@ -13,6 +13,7 @@ enum class TermMode { Filter, Passthrough };
 enum class DisplayProtocol { X11, Wayland };       // which display protocol the sandboxed program speaks
 enum class DisplayMode { Host, Nested };           // the host's display server (explicit opt-in) | a private one (X11: Xephyr)
 enum class CwdMode { None, Ask, Yes };
+enum class AudioMode { None, Pulse, Pipewire };   // which host sound server socket the sandbox may reach
 
 struct MountSpec {
     std::string src;       // may contain $VARS / globs, expanded at plan time
@@ -28,6 +29,7 @@ struct DepRecipe {
     std::string os;                // the userland it is built for; the using profile must name the same os
     NetMode net = NetMode::None;   // [network] mode: none (default) or pasta
     Strings needs;                 // commands that must already exist in the userland (its packages come from data/os)
+    Strings packages;              // [dep] packages: apk names installed into a COPY of the userland; the diff becomes the dep
     Strings run;                   // shell lines, run once with the profile's identity and $HOME
     std::string digest;            // hash of os+net+needs+run: a changed recipe is detected, never silently re-run
 };
@@ -95,7 +97,7 @@ struct Profile {
     std::optional<DisplayDef> display;   // NOT parsed: resolve_profile_data() fills it from display_use
 
     // [audio] [clipboard] [git] [fonts]
-    bool audio = false;
+    AudioMode audio = AudioMode::None;
     bool clipboard_out = false;
     bool clipboard_sanitize = true;   // strip control chars before the text reaches the host clipboard
     std::string clipboard_path = "/tmp/clip_pipe";

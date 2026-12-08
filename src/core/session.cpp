@@ -179,7 +179,7 @@ void validate_profile(const Profile& p, bool has_cmd) {
     }
     if (p.net == NetMode::Ivpn && p.wg_conf.empty()) throw ProfileError("[network] mode=ivpn needs wg_conf = /path/to/wireguard.conf");
     display::validate(p);                              // consent for host displays, X11-only keys, unimplemented combinations
-    if (!p.display && p.audio) log::warn("audio without display: allowed, but unusual");
+    if (!p.display && p.audio != AudioMode::None) log::warn("audio without display: allowed, but unusual");
 }
 
 Strings debug_shell(const Profile& p) {

@@ -92,7 +92,7 @@ against bwrap 0.9.0). No user data is ever interpolated into script text.
 4. **Fonts** (when a display exists and `[fonts] allow` is set): `/usr/share/fonts` becomes a tmpfs holding only matching font *files* (path match, case-insensitive, ≤ 600) + a generated `fonts.conf`.
 5. **Home**: persistent `<state>/home` → `/home/<fake_user>` (XDG dirs pre-created); `[home] bind/ro_bind(_try)` map `$HOME/<rel>`; `[fs]` mounts (globs allowed). Every user-specified source passes `Policy::check_bind(canonical_path, rw)` and the *canonical* path is what bwrap receives (limits symlink-swap races).
 6. **Working tree**: `--bind CWD /shared`, then one `--ro-bind` per `.git` entry (dir or file; no descent into matches) *after* the rw bind so it overlays it. A bind-mount point cannot be renamed or removed from inside.
-7. **Display/audio/clipboard** binds + `DISPLAY`/`XAUTHORITY`/`PULSE_SERVER`.
+7. **Display/audio/clipboard** binds + `DISPLAY`/`XAUTHORITY`/`PULSE_SERVER` or `PIPEWIRE_REMOTE`.
 8. **Environment**: `--clearenv`; fixed `HOME USER LOGNAME SHELL XDG_RUNTIME_DIR PATH`; pass-through of `TERM LANG COLORTERM` + `[env] pass`; then `[env] set`, `[env] unset`.
 9. `--chdir` (`/shared` or fake home), optional `wm` wrapper (`sh -c '<wm> & exec "$@"'`), command.
 
@@ -149,7 +149,7 @@ dns → wg-quick up → wg-iface rules → verify`. Any exception → `down()` (
 - **Xephyr**: first free display ≥ 90 (checks socket + lock), retry on early death; 16 random bytes cookie written as an X authority file with `FamilyWild` (matches regardless of the sandbox's different hostname), passed via `-auth`, bound at `/tmp/.Xauthority` with `XAUTHORITY`; `-nolisten tcp -terminate`, window title marks it untrusted. Abstract-socket access is per-netns, and the cookie is enforced either way.
 - **Host X11**: only with `allow_host = yes` on a `server = host` display; shares the real socket (+ your `XAUTHORITY`); warned loudly.
 - **Clipboard**: inotify `IN_CLOSE_WRITE` on a session file bound into the sandbox; content ≤ 1 MiB is piped to `xclip -selection clipboard` / `wl-copy` as the user, then the file is truncated. One direction only.
-- **Audio**: binds only `$XDG_RUNTIME_DIR/pulse/native` read-only and sets `PULSE_SERVER`; logs the microphone warning.
+- **Audio**: binds only `$XDG_RUNTIME_DIR/pulse/native` (mode `pulse`) or `$XDG_RUNTIME_DIR/pipewire-0` (mode `pipewire`) read-only, sets `PULSE_SERVER` or `PIPEWIRE_RUNTIME_DIR`/`PIPEWIRE_REMOTE`, and logs the microphone warning.
 
 ## 11. Error handling & exit codes
 `Error` → 1 · `PolicyError` → 3 · unexpected `std::exception` → 70 · usage → 2 · otherwise child status.
