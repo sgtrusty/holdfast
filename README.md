@@ -5,16 +5,36 @@ inherited: only the binaries, libraries and paths a profile lists exist inside. 
 a default seccomp filter, and a filtered terminal. It fails closed: an unknown key or a denied mount is an error, never a
 warning.
 
-```
-holdfast run lazyvim              # offline editor, current dir mounted at /shared, .git read-only
-holdfast run --net=pasta lazyvim  # same, online ("sync" mode) through a private pasta netns
-holdfast run librewolf-ivpn       # amnesic browser, nested X, all traffic via a WireGuard netns
-holdfast run waterfox@work        # browser in a private Debian userland; waterfox@fun is a separate identity
-holdfast run lazygit-dev          # first run sets up its private Alpine userland (in sandboxes), then runs in it
-holdfast run lazygit              # host lazygit: only the current repo is mounted, .git stays writable
-holdfast run --debug lazyvim      # a shell (bash, else sh) inside that exact sandbox, to test or configure
-holdfast print lazyvim            # show the exact bwrap command line, change nothing
-holdfast doctor                   # what this host can do, and where holdfast keeps its files
+```sh
+# Work on a repo with an editor or git UI: only the current folder is mounted, .git is read-only (lazygit: writable)
+holdfast run lazyvim                          # offline editor + toolchain
+holdfast run --net=pasta lazyvim              # same, online ("sync" mode): internet, no LAN
+holdfast run --cwd=~/code/app lazygit         # mount that folder instead of the current one
+holdfast run --ssh-key=work lazygit           # push over SSH: one key via a private agent, passphrase asked on the host
+
+# Let an AI agent loose on one repository
+holdfast run claude                           # own persistent $HOME, sees only this repo, online through pasta
+holdfast run --net=none goose                 # same idea, fully offline
+holdfast run --allow=api.anthropic.com claude # online, but only to the hosts you list
+holdfast run claude@work                      # a separate identity: own home, history and network namespace
+
+# Browse and watch
+holdfast run librewolf-ivpn                   # amnesic browser in a nested X window, all traffic via WireGuard + kill switch
+holdfast run waterfox@work                    # your real desktop session, own profile per instance; waterfox@fun stays apart
+holdfast run freetube                         # video client in a private Debian userland
+
+# Run something one-off, or build your own
+holdfast run lazyvim -- nvim --version        # override the profile's command
+holdfast run ./myproject.profile -- make test # your own .profile (start from a copy in data/profile/)
+holdfast run lazygit-dev                      # first run builds a private Alpine userland (Go + Rust), then reuses it
+
+# Look before you leap, debug, maintain
+holdfast print claude                         # the exact bwrap command line, nothing is started
+holdfast check ./myproject.profile            # validate a profile
+holdfast run --debug claude                   # a shell inside that exact sandbox
+holdfast run --refresh lazygit-dev            # rebuild a bundle userland after its data/os file changed
+holdfast list -v                              # profiles and where they live
+holdfast doctor                               # what this host can do (optional tools), and where state is kept
 ```
 
 Coding agents run in a private Alpine userland with their own persistent `$HOME`, and see only the current
@@ -22,6 +42,33 @@ repository (`.git` read-only): `holdfast run goose`, `claude`, `opencode`, `crus
 `qwencode`, `antigravity`. They are online by default (`pasta`: internet, no LAN); pass `--net=none` to cut them off, and
 `pass = <KEY>` in the profile's `[env]` to give one provider key. The first run installs the agent into the
 profile's `$HOME`, so it survives across runs without touching your real config.
+
+## What it can do
+
+Everything is **off until a profile turns it on**: network, display, sound, camera, clipboard, your SSH key.
+
+- **Contain what you run.** Editors, git tools, build commands or AI agents see only the project folder you start them in
+  (with `.git` read-only unless the profile needs to write it), never your `$HOME`, SSH keys or credentials.
+- **Choose how much network.** None (default), a private internet-only namespace (`pasta`, optionally limited to listed
+  hosts), or everything forced through a WireGuard tunnel with a kill switch (`ivpn`).
+- **Run GUI apps** on your real Wayland/X11 session or in a private nested X server, with opt-in sound, webcam and
+  portal screen sharing.
+- **Keep identities apart.** `claude@work` and `claude@personal` get separate homes and network namespaces.
+- **Hand over only what you decide.** A single SSH key through a private agent (limited to named servers, so it never
+  touches the key file), and the clipboard as `none`, `text` (sandbox → host) or `image` (also lets a terminal agent read
+  a pasted screenshot). See `examples/ssh/` for the key setup.
+
+## Profiles included
+
+| Kind | Profiles |
+|---|---|
+| AI coding agents (private Alpine userland, online by default) | `claude`, `goose`, `opencode`, `crush`, `forgecode`, `kilocode`, `qwencode`, `antigravity` |
+| Editors and git | `lazyvim`, `lapce`, `lazygit`, `lazygit-dev` |
+| Browsers | `librewolf-ivpn` (amnesic, VPN-only), `waterfox` (per-identity instances), `palemoon` |
+| Media | `freetube`, `pipeline` |
+
+`holdfast list -v` shows them and where they live. To make your own, copy the closest one from `data/profile/`, adjust
+it and run `holdfast check`; the keys are in `docs/PROFILE_REFERENCE.md`.
 
 ## Build
 
@@ -55,6 +102,7 @@ Install steps, requirements, optional tools and the Ubuntu AppArmor note: `docs/
 | `docs/PROFILE_REFERENCE.md` | every profile key |
 | `docs/DATA.md` | `data/lib` and `data/os`, the per-OS library file lists, shared bundles |
 | `docs/INTEGRATION.md` | using holdfast from another project or from an agent |
+| `examples/` | ready-to-copy setups (SSH keys for sandboxes) |
 | `docs/SAFETY.md` · `docs/THREAT_MODEL.md` | what it protects, what it does not, exit codes |
 | `docs/NETWORK.md` | the IVPN/WireGuard namespace and its kill switch |
 | `docs/DEFERRED.md` | known limitations and untested areas |
