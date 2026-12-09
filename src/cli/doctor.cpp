@@ -27,6 +27,7 @@ const std::vector<FeatureSpec>& feature_specs() {
             {"screencast = portal",   {"xdg-dbus-proxy"}},
             {"--ssh-key",             {"ssh-agent", "ssh-add", "ssh-keygen"}},
             {"clipboard = out",   {"xclip|wl-copy"}},
+            {"clipboard = image", {"xclip|wl-paste"}},
         };
         if (toolimg_enabled())
             out.push_back({"squashfs tool images", {"squashfuse", "fusermount", "?mksquashfs"}});
@@ -40,7 +41,7 @@ const char* package_for(const std::string& tool) {
     static const std::vector<std::pair<const char*, const char*>> m = {
         {"bwrap", "bubblewrap"}, {"pasta", "passt"}, {"wg-quick", "wireguard-tools"}, {"wg", "wireguard-tools"},
         {"Xephyr", "xserver-xephyr"}, {"ip", "iproute2"}, {"nft", "nftables"}, {"ssh-agent", "openssh-client"}, {"ssh-add", "openssh-client"}, {"ssh-keygen", "openssh-client"}, {"iptables", "iptables"}, {"setpriv", "util-linux"},
-        {"xclip", "xclip"}, {"wl-copy", "wl-clipboard"}, {"squashfuse", "squashfuse"}, {"fusermount", "fuse3"},
+        {"xclip", "xclip"}, {"wl-copy", "wl-clipboard"}, {"wl-paste", "wl-clipboard"}, {"squashfuse", "squashfuse"}, {"fusermount", "fuse3"},
         {"mksquashfs", "squashfs-tools"},
     };
     for (const auto& [t, pkg] : m) if (tool == t) return pkg;

@@ -135,12 +135,21 @@ already works through X.
 
 `instances = NAME …` (in `[camera]` and `[screencast]`, each on its own) limits that section to those instances; every
 other one gets `none`. Without the key all instances get it. The plain `run PROFILE` is the instance `default`.
-## [clipboard]  `mode = none|out` · `path` (in-sandbox file, default `/tmp/clip_pipe`) · `sanitize = yes|no` (default `yes`: strip control characters, incl. ESC/CR/DEL/C1 and bidi overrides; `\n` and `\t` are kept).
-`out` takes text from two places: the file at `path`, and OSC 52 writes a terminal program prints (needs
+## [clipboard]  `mode = none|text|image` (default `none`; `out` still works as the old name of `text`) · `path` (in-sandbox file, default `/tmp/clip_pipe`) · `sanitize = yes|no` (default `yes`: strip control characters, incl. ESC/CR/DEL/C1 and bidi overrides; `\n` and `\t` are kept).
+`text` takes text from two places: the file at `path`, and OSC 52 writes a terminal program prints (needs
 `terminal = filter`; how coding agents and editors copy). Either way holdfast sets your clipboard with `wl-copy` or
 `xclip`; the escape sequence never reaches your terminal, and the sandbox cannot read the clipboard.
 At most one copy per second reaches the host (the latest wins). `sanitize = yes` also drops trailing line breaks, and
 `wl-copy` is told the content is plain text rather than left to guess a type.
+
+`text` needs nothing inside the sandbox. `image` is `text` plus a host → sandbox path for **images only** (so a coding agent can take a pasted screenshot; a terminal
+paste carries text only, agents read the clipboard themselves with `xclip`/`wl-paste`). holdfast puts stand-ins for
+`wl-paste`, `xclip` and `wl-copy` first in the sandbox `$PATH`. They answer only `image/png` (the type list and the bytes,
+checked for a PNG signature, at most 16 MiB); every other target, and any text, is refused, and `xclip`/`wl-copy` copies go
+through the same text file as `text`. The host needs `xclip` or `wl-paste`. The stand-ins are `sh` scripts that use `cat`,
+`date` and `sleep`: a bundle has them; in host mode `image` adds the `clip-image` lib (`data/lib/clip-image.profile`: commands `sh cat date sleep`, needs `shell coreutils`) to `[libs] use` and those commands to `[bin] allow` for you, so edit that one file to change what the stand-ins run on. Limits: PNG only, one host read per
+second, and the sandbox can read whatever image is on your clipboard whenever it asks, so clear it after copying a
+screenshot of secrets. holdfast warns when this is on.
 
 ## [ssh]
 `allow_key = yes|no` (default `no`): the profile accepts `--ssh-key=NAME|PATH` and the folder rules below.

@@ -342,7 +342,9 @@ int run_profile(Profile p, RunOptions o) {
         std::printf("%s\n", plan.b.pretty().c_str());
         return 0;
     }
-    if (p.clipboard_out) cb = std::make_unique<ClipboardBridge>(pr.user, sd.path / "clip", p.clipboard_sanitize);
+    if (p.clipboard_out)
+        cb = std::make_unique<ClipboardBridge>(pr.user, sd.path / "clip", p.clipboard_sanitize,
+            p.clipboard_image ? std::optional<ImageServe>(ImageServe{sd.path / "clipreq", sd.path / "clipimg"}) : std::nullopt);
 
     Strings launch = launcher_argv(pr.bwrap, sd.path, plan.b, plan.seccomp, nft, rules);
     if (c.pasta) launch = pasta_argv(pasta, launch);

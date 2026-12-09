@@ -232,6 +232,25 @@ int main() {
         CHECK(!parse_profile("[profile]\nname=t\ncommand=sh\n[clipboard]\nmode=out\nsanitize=no\n", "t").clipboard_sanitize);
     });
 
+    test("clipboard: mode none|out|image, png check, image-only stand-ins", [] {
+        const auto mode = [](const char* m) { return parse_profile(std::string("[profile]\nname=t\ncommand=sh\n[clipboard]\nmode=") + m + "\n", "t"); };
+        CHECK(!mode("none").clipboard_out && !mode("none").clipboard_image);
+        CHECK(mode("text").clipboard_out && !mode("text").clipboard_image && mode("out").clipboard_out && !mode("out").clipboard_image);   // text only stays text only
+        CHECK(mode("image").clipboard_out && mode("image").clipboard_image);
+        CHECK(!parse_profile("[profile]\nname=t\ncommand=sh\n", "t").clipboard_image);   // off by default
+        THROWS(ProfileError, mode("both"));
+        CHECK(is_png(std::string("\x89PNG\r\n\x1a\n", 8) + "data") && !is_png("hello world, not an image") && !is_png(""));
+        CHECK((paste_argv(true) == Strings{"wl-paste", "--no-newline", "--type", "image/png"}));
+        CHECK(paste_argv(false).back() == "-o" && paste_argv(false)[4] == "image/png");
+        for (const char* t : {"wl-paste", "xclip", "wl-copy"}) {
+            const std::string s = clip_shim(t, "/run/user/1000/holdfast-clip", "/tmp/clip_pipe");
+            CHECK(s.rfind("#!/bin/sh\n", 0) == 0 && s.find("D='/run/user/1000/holdfast-clip'") != std::string::npos);
+        }
+        const std::string xs = clip_shim("xclip", "/d", "/c");
+        CHECK(xs.find("image/png) fetch") != std::string::npos && xs.find("*) refuse") != std::string::npos);   // anything else is refused
+        CHECK(xs.find("-o|-out") != std::string::npos);
+    });
+
     test("clipboard: trailing newlines, rate limit, plain-text type", [] {
         CHECK(sanitize_clipboard("rm x\n") == "rm x");
         CHECK(sanitize_clipboard("rm x\r\n\n \t") == "rm x");                  // blanks after the newline do not save it
@@ -799,6 +818,32 @@ int main() {
         Profile detect = parse_profile(head + "[libs]\nuse = shell\n", "t");              // no os pin and nothing matches this host
         detect.os.clear();
         THROWS(ProfileError, resolve_profile_data(detect, {r.d + "/nonexistent"}));
+    });
+
+    test("data files: clipboard = image brings the clip-image lib (sh cat date sleep) by itself", [] {
+        DataRoot r;
+        write_file(r.d + "/lib/coreutils.profile", "[lib]\ncommands = cat date sleep\n", 0644);
+        write_file(r.d + "/lib/clip-image.profile", "[lib]\ncommands = sh cat date sleep\nneeds = shell coreutils\n", 0644);
+        write_file(r.d + "/os/fakeos-1.profile",
+                   "[os]\nkind = host\nid = fakeos\nversion = 1\n"
+                   "[files." + host_arch() + ".base]\nbind = /usr/lib/libc.so.6\n"
+                   "[files." + host_arch() + ".shell]\nbind = /usr/lib/libtinfo.so.6\n"
+                   "[files." + host_arch() + ".coreutils]\nbind = /usr/lib/libacl.so.1\n"
+                   "[files." + host_arch() + ".clip-image]\nbind = /usr/lib/libacl.so.1\n", 0644);
+        const std::string head = "[profile]\nname=t\ncommand=sh\nos=fakeos-1\n[bin]\nallow = sh\n";
+        Profile img = parse_profile(head + "[libs]\nuse = shell\n[clipboard]\nmode = image\n", "t");
+        resolve_profile_data(img, {r.d});
+        CHECK(std::find(img.bins.begin(), img.bins.end(), "date") != img.bins.end() && img.bins.size() == 4);   // sh kept once
+        CHECK(std::find(img.lib_binds.begin(), img.lib_binds.end(), "/usr/lib/libacl.so.1") != img.lib_binds.end());
+        Profile txt = parse_profile(head + "[libs]\nuse = shell\n[clipboard]\nmode = text\n", "t");
+        resolve_profile_data(txt, {r.d});
+        CHECK(txt.bins == Strings{"sh"} && txt.clipboard_out && !txt.clipboard_image);   // text needs nothing inside
+        Profile none = parse_profile(head + "[libs]\nuse = shell\n", "t");
+        resolve_profile_data(none, {r.d});
+        CHECK(none.bins == Strings{"sh"});
+        write_file(r.d + "/os/fakeos-1.profile", "[os]\nkind = host\nid = fakeos\nversion = 1\n[files." + host_arch() + ".base]\nbind = /usr/lib/libc.so.6\n[files." + host_arch() + ".shell]\nbind = /usr/lib/libtinfo.so.6\n[files." + host_arch() + ".coreutils]\nbind = /usr/lib/libacl.so.1\n", 0644);   // no clip-image section: fail closed
+        Profile unlocked = parse_profile(head + "[libs]\nuse = shell\n[clipboard]\nmode = image\n", "t");
+        THROWS(ProfileError, resolve_profile_data(unlocked, {r.d}));
     });
 
     test("net allow: profile keys and --allow", [] {
@@ -1416,6 +1461,22 @@ int main() {
         CHECK(has_seq(build_plan(p, c).b.args(), {"--ro-bind", c.ssh_known_hosts.string(), "/etc/ssh/ssh_known_hosts"}));
         c.ssh_known_hosts.clear();
         c.ssh_agent.clear();
+        {
+            // clipboard = image: stand-ins first in PATH, the answer dir read-only, the request file the only rw bind
+            Profile ci = parse_profile("[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n[fs]\nlibs=full\n[clipboard]\nmode=image\n", "t");
+            const Strings ca = build_plan(ci, c).b.args();
+            CHECK(has_seq(ca, {"--ro-bind", c.session.string() + "/clipbin", "/run/user/1000/holdfast-clip/bin"}));
+            CHECK(has_seq(ca, {"--ro-bind", c.session.string() + "/clipimg", "/run/user/1000/holdfast-clip/img"}));
+            CHECK(has_seq(ca, {"--bind", c.session.string() + "/clipreq", "/run/user/1000/holdfast-clip/req"}));
+            CHECK(has_seq(ca, {"--bind", c.session.string() + "/clip", "/tmp/clip_pipe"}));
+            bool first = false;
+            for (size_t i = 0; i + 2 < ca.size(); ++i)
+                if (ca[i] == "--setenv" && ca[i + 1] == "PATH") first = ca[i + 2].rfind("/run/user/1000/holdfast-clip/bin:", 0) == 0;
+            CHECK(first);
+            CHECK(fs::exists(c.session / "clipbin" / "wl-paste"));
+            Profile co = parse_profile("[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n[fs]\nlibs=full\n[clipboard]\nmode=out\n", "t");
+            CHECK(!has_seq(build_plan(co, c).b.args(), {"--ro-bind", c.session.string() + "/clipimg", "/run/user/1000/holdfast-clip/img"}));
+        }
         Strings pa = pasta_argv("/usr/bin/pasta", {"sh", "-c", "x"});
         CHECK(has_seq(pa, {"-T", "none", "-U", "none"}) && has_seq(pa, {"--no-map-gw"}) && has_seq(pa, {"--", "sh", "-c", "x"}));
         fs::remove_all(d);

@@ -404,6 +404,17 @@ void resolve_profile_data(Profile& p, const Strings& roots) {
     }
     if (!p.dep_use.empty())
         throw ProfileError(cat("[deps] use needs mode = bundle: a host-mode profile has no writable userland to install into (profile '", p.name, "')"));
+    if (p.clipboard_image) {
+        // The stand-ins are sh scripts, so the mode brings what they run on (data/lib/clip-image: sh cat date sleep) instead
+        // of making every profile list it. Opt-in by the mode itself; the profile's own lists are only ever extended.
+        const LibDef cl = load_lib("clip-image", roots);
+        if (p.libs == LibsMode::Minimal && std::find(p.lib_use.begin(), p.lib_use.end(), cl.name) == p.lib_use.end())
+            p.lib_use.push_back(cl.name);
+        for (const std::string& cmd : cl.commands) {
+            const auto named = [&](const std::string& t) { return t.substr(0, t.find('=')) == cmd; };
+            if (std::none_of(p.bins.begin(), p.bins.end(), named)) p.bins.push_back(cmd);
+        }
+    }
     if (p.libs == LibsMode::Full) {
         if (!p.lib_use.empty()) log::warn("[libs] use is ignored with libs = full");
         return;

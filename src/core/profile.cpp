@@ -224,9 +224,10 @@ Profile parse_profile(const std::string& text, const std::string& o) {
         } else if (s == "clipboard") {
             if (k == "mode") {
                 std::string x = lower(v);
-                if (x == "none") p.clipboard_out = false;
-                else if (x == "out") p.clipboard_out = true;
-                else bad(l, o, "expected none|out");
+                if (x == "none") { p.clipboard_out = false; p.clipboard_image = false; }
+                else if (x == "text" || x == "out") { p.clipboard_out = true; p.clipboard_image = false; }   // "out" is the old name
+                else if (x == "image") { p.clipboard_out = true; p.clipboard_image = true; }   // text out + image in
+                else bad(l, o, "expected none|text|image");
             }
             else if (k == "path") p.clipboard_path = v;
             else if (k == "sanitize") p.clipboard_sanitize = as_bool(l, o);

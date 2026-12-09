@@ -10,6 +10,7 @@
 
 #include "core/launch.hpp"
 #include "core/seccomp.hpp"
+#include "ui/clipboard.hpp"
 #include "util/log.hpp"
 #include "util/sys.hpp"
 
@@ -487,12 +488,29 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
         b.bind(c.session / "clip", p.clipboard_path);
         log::warn("clipboard=out: programs in the sandbox can replace your host clipboard at any time; check what you paste");
     }
+    std::string path_prefix;                           // the clipboard stand-ins must win over any real xclip/wl-paste
+    if (p.clipboard_image) {
+        // Host -> sandbox, image/png only. `clipimg` is mounted READ-ONLY: only the host writes the answer there, so a
+        // sandbox symlink cannot make the (possibly root) bridge write elsewhere. `clipreq` is read, never written, by the host.
+        const fs::path box = fs::path("/run/user") / uid / "holdfast-clip";
+        make_private_dir(c.session / "clipimg");
+        make_private_dir(c.session / "clipbin");
+        write_file(c.session / "clipreq", "", 0600);
+        for (const char* tool : {"wl-paste", "xclip", "wl-copy"})
+            write_file(c.session / "clipbin" / tool, clip_shim(tool, box.string(), p.clipboard_path), 0700);
+        b.ro_bind(c.session / "clipbin", box / "bin");
+        b.ro_bind(c.session / "clipimg", box / "img");
+        b.bind(c.session / "clipreq", box / "req");
+        path_prefix = (box / "bin").string() + ":";
+        log::warn("clipboard=image: programs in the sandbox can read any IMAGE on your host clipboard whenever they ask "
+                  "(text is never readable); don't leave a screenshot of secrets there");
+    }
 
     // -- environment (--clearenv was emitted at the top: see the comment there) ----------------
     b.setenv("HOME", fhome.string()).setenv("USER", U).setenv("LOGNAME", U).setenv("SHELL", "/bin/sh");
     b.setenv("XDG_RUNTIME_DIR", (fs::path("/run/user") / uid).string());
-    if (p.root == RootMode::Host) b.setenv("PATH", "/usr/bin:" + (fhome / ".local/bin").string());
-    else b.setenv("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + (fhome / ".local/bin").string() + ":" +
+    if (p.root == RootMode::Host) b.setenv("PATH", path_prefix + "/usr/bin:" + (fhome / ".local/bin").string());
+    else b.setenv("PATH", path_prefix + "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + (fhome / ".local/bin").string() + ":" +
                           (fhome / ".cargo/bin").string() + ":" + (fhome / "go/bin").string());
     Strings pass = {"TERM", "LANG", "COLORTERM"};
     pass.insert(pass.end(), p.env_pass.begin(), p.env_pass.end());

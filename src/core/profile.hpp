@@ -115,6 +115,7 @@ struct Profile {
     ScreencastMode screencast = ScreencastMode::None;
     Strings camera_instances, screencast_instances;   // `instances =`: only these get it; empty = every instance
     bool clipboard_out = false;
+    bool clipboard_image = false;     // mode = image: the sandbox may also read an IMAGE (never text) from the host clipboard
     bool clipboard_sanitize = true;   // strip control chars before the text reaches the host clipboard
     std::string clipboard_path = "/tmp/clip_pipe";
     bool git_protect = true;
