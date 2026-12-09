@@ -1343,6 +1343,7 @@ int main() {
         CHECK(ws.backend == "wayland-host" && ws.background.empty());                      // no window manager to start
         CHECK(find_env(ws, "WAYLAND_DISPLAY") == "wayland-test" && find_env(ws, "DISPLAY") == "<unset>" && find_env(ws, "XAUTHORITY") == "<unset>");
         CHECK(find_env(ws, "XDG_SESSION_TYPE") == "wayland");                             // Electron picks Wayland from this
+        CHECK(find_env(ws, "MOZ_ENABLE_WAYLAND") == "1");                                 // Firefox-family: native Wayland, not XWayland
         CHECK(ws.binds.size() == 1 && ws.binds[0].host == "/run/user/1000/wayland-test" && ws.binds[0].sandbox == "/run/user/1000/wayland-test" && ws.binds[0].rw);
         setenv("WAYLAND_DISPLAY", "../evil", 1);                                          // a name with a path component is taken as a path
         CHECK(display::open(wl, u, "/tmp/sess", true)->setup().env[0].second == "evil");

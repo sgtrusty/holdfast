@@ -20,7 +20,7 @@ plugin) running as your uid, able to execute arbitrary code *inside* the sandbox
 | Snoop/inject via X11 | Private Xephyr + random cookie (no host X) | `server = host` on X11 is full exposure (needs `allow_host = yes`) |
 | Abuse of the host Wayland compositor | Wayland clients cannot read each other's windows or input by design; `server = host` needs `allow_host = yes` | The compositor may offer privileged extensions (screen capture, virtual input) to any client; `wp_security_context_v1` is not used yet |
 | Steal microphone | Off by default | `audio=pulse` / `audio=pipewire` exposes it to all processes |
-| Clipboard sniffing | One-way bridge by default; `mode = image` serves image/png only (text is never readable) | Sandbox can overwrite your clipboard; with `image` it can read a clipboard image whenever it asks |
+| Clipboard sniffing | Without a display: one-way bridge by default; `mode = image` serves image/png only (text is never readable). Private Xephyr: its own clipboard | `[display] use = host` shares your real clipboard (read and write, every type), regardless of `[clipboard]`; with `mode = text` the sandbox can overwrite it; with `image` it can read a clipboard image |
 | Fingerprinting | Fake identity/hostname, no machine-id, restricted fonts | Browser-level fingerprints remain |
 | Tampered bundle download | HTTPS-only, sha256 verify, optional pin | Unpinned hash is same-origin; no GPG yet |
 | Stale network state / leaked rules | Lock + tag sweep + RAII teardown + `net-cleanup` | `SIGKILL` of holdfast leaves state until next run/`net-cleanup` |

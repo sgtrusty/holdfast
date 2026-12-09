@@ -136,9 +136,14 @@ already works through X.
 `instances = NAME …` (in `[camera]` and `[screencast]`, each on its own) limits that section to those instances; every
 other one gets `none`. Without the key all instances get it. The plain `run PROFILE` is the instance `default`.
 ## [clipboard]  `mode = none|text|image` (default `none`; `out` still works as the old name of `text`) · `path` (in-sandbox file, default `/tmp/clip_pipe`) · `sanitize = yes|no` (default `yes`: strip control characters, incl. ESC/CR/DEL/C1 and bidi overrides; `\n` and `\t` are kept).
+> **`[clipboard]` is only for programs with no display.** A profile with `[display] use = host` (e.g. waterfox) shares your
+> real X11/Wayland session, and the clipboard lives in that session: the sandbox can read and write it directly, text and
+> images alike, whatever `[clipboard]` says. A private Xephyr display has its own clipboard, separate from the host.
+> The modes below matter for terminal programs (coding agents, editors) that have neither.
+
 `text` takes text from two places: the file at `path`, and OSC 52 writes a terminal program prints (needs
 `terminal = filter`; how coding agents and editors copy). Either way holdfast sets your clipboard with `wl-copy` or
-`xclip`; the escape sequence never reaches your terminal, and the sandbox cannot read the clipboard.
+`xclip`; the escape sequence never reaches your terminal, and this bridge cannot read the clipboard.
 At most one copy per second reaches the host (the latest wins). `sanitize = yes` also drops trailing line breaks, and
 `wl-copy` is told the content is plain text rather than left to guess a type.
 

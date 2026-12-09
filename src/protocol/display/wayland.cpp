@@ -37,6 +37,9 @@ public:
         setup_.env.emplace_back("WAYLAND_DISPLAY", name);               // XDG_RUNTIME_DIR inside is already /run/user/<uid>
         // Electron (38+) and WebRTC screen capture choose Wayland from this, not from WAYLAND_DISPLAY.
         setup_.env.emplace_back("XDG_SESSION_TYPE", "wayland");
+        // Firefox-family browsers (waterfox, librewolf) only use Wayland natively when asked; otherwise they go through
+        // XWayland, where image clipboard transfers are unreliable. Other toolkits ignore this variable.
+        setup_.env.emplace_back("MOZ_ENABLE_WAYLAND", "1");
         log::warn("host Wayland session shared with the sandbox: your compositor may offer it privileged extensions (screen capture, "
                   "virtual input); holdfast does not restrict that yet");
     }
