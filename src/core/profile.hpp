@@ -62,6 +62,7 @@ struct Profile {
     RootMode root = RootMode::Host;
     Strings command;
     std::string hostname = "holdfast";
+    bool concurrent = false;       // several sandboxes of one instance may share its home (like several host processes)
     bool new_session = true;       // only used when the terminal is not proxied (see `terminal`)
     TermMode terminal = TermMode::Filter;   // pty proxy that strips dangerous escape sequences
     bool disable_userns = true;

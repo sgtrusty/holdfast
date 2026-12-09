@@ -80,6 +80,7 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                 if (!valid_data_name(v)) bad(l, o, "expected an os name (data/os/NAME.profile)");
                 p.os = v;
             }
+            else if (k == "concurrent") p.concurrent = as_bool(l, o);
             else if (k == "new_session") p.new_session = as_bool(l, o);
             else if (k == "disable_userns") p.disable_userns = as_bool(l, o);
             else if (k == "terminal") {

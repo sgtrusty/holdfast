@@ -36,6 +36,19 @@ void apply_instance(Profile& p, const RunOptions& o);
 // [bin] allow (Error otherwise); a bundle userland brings its own shell (Alpine: busybox sh, bash if installed; Debian: dash, bash).
 Strings debug_shell(const Profile& p);
 
+// Lock on one instance home (RAII). Exclusive by default, shared when the profile is `concurrent`. Throws Error when
+// another sandbox holds a conflicting lock.
+class InstanceLock {
+public:
+    InstanceLock(const fs::path& state, const std::string& label, bool shared);
+    ~InstanceLock();
+    InstanceLock(const InstanceLock&) = delete;
+    InstanceLock& operator=(const InstanceLock&) = delete;
+
+private:
+    int fd_ = -1;
+};
+
 int run_profile(Profile p, RunOptions o);
 int net_test(Profile p, const RunOptions& o);
 void net_cleanup(const std::string& ns_name);

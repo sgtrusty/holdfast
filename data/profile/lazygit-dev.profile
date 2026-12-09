@@ -14,6 +14,7 @@ mode        = bundle
 os          = alpine-3.24-dev
 command     = lazygit
 cwd         = ask
+concurrent  = yes             # several lazygits at once, sharing this home, like on the host
 new_session = no
 
 [deps]

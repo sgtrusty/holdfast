@@ -14,6 +14,7 @@ description = Host lazygit, isolated environment, only the current repository mo
 mode        = host
 command     = lazygit
 cwd         = ask             # confirm before mounting the current directory
+concurrent  = yes             # several lazygits at once, sharing this home, like on the host
 
 [bin]
 allow = lazygit git sh ssh

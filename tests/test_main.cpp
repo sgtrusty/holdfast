@@ -20,6 +20,7 @@
 #include "cli/doctor.hpp"
 #include "util/style.hpp"
 #include "core/plan.hpp"
+#include "core/session.hpp"
 #include "core/toolimg.hpp"
 #include "core/launch.hpp"
 #include "core/elf.hpp"
@@ -91,6 +92,28 @@ int main() {
         THROWS(ProfileError, parse_profile("a=1\n", "t"));
         THROWS(ProfileError, parse_profile("[profile]\nmode=maybe\n", "t"));
         THROWS(ProfileError, parse_profile("[network]\nsubnet=300\n", "t"));
+    });
+
+    test("concurrent: parsed strictly, off by default; the instance lock is shared only on request", [] {
+        CHECK(!parse_profile("[profile]\nname=x\n", "t").concurrent);
+        CHECK(parse_profile("[profile]\nname=x\nconcurrent = yes\n", "t").concurrent);
+        THROWS(ProfileError, parse_profile("[profile]\nconcurrent = maybe\n", "t"));
+        char tmpl[] = "/tmp/hf-lock-XXXXXX";
+        CHECK(::mkdtemp(tmpl) != nullptr);
+        const fs::path d = fs::path(tmpl) / "state";
+        {
+            InstanceLock a(d, "x", true);
+            InstanceLock b(d, "x", true);                 // two shared holders coexist
+            THROWS(Error, InstanceLock(d, "x", false));   // an exclusive one is refused meanwhile
+        }
+        {
+            InstanceLock e(d, "x", false);
+            THROWS(Error, InstanceLock(d, "x", false));
+            THROWS(Error, InstanceLock(d, "x", true));
+        }
+        InstanceLock again(d, "x", false);                // released on destruction
+        std::error_code ec;
+        fs::remove_all(tmpl, ec);
     });
 
     test("expand", [] {

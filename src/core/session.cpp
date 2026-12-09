@@ -56,41 +56,53 @@ struct Prepared {
     BwrapVersion ver;
 };
 
-// One instance's home can only be written by one sandbox at a time (config/sqlite state does not survive two
-// concurrent writers). Nothing ever reads another instance's live home: instances start with empty state and share
-// only the userland and the tool image, so there is no cross-instance copy to lock.
-class InstanceLock {
-public:
-    InstanceLock(const fs::path& state, const std::string& label) {
-        make_private_dir(state);
-        const fs::path f = state / "lock";
-        fd_ = ::open(f.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-        if (fd_ < 0) throw Error(cat("cannot create ", f.string(), ": ", std::strerror(errno)));
-        if (::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
-            char buf[32] = {0};
-            const ssize_t n = ::read(fd_, buf, sizeof buf - 1);
-            ::close(fd_);
-            fd_ = -1;
-            // The pid is a hint only (a dep-install nested run does not write one): print it when that process still exists.
-            const std::string pid = n > 0 ? trim(std::string(buf, static_cast<size_t>(n))) : "";
-            const bool alive = !pid.empty() && std::all_of(pid.begin(), pid.end(), [](unsigned char c) { return std::isdigit(c) != 0; })
-                               && ::kill(std::atoi(pid.c_str()), 0) == 0;
-            throw Error(cat("instance '", label, "' is already in use", alive ? cat(" (pid ", pid, ")") : "",
-                            "; one sandbox at a time per home. Wait for it to exit, or run another instance (",
-                            label.substr(0, label.find('@')), "@NAME)."));
-        }
-        if (::ftruncate(fd_, 0) == 0) {
-            const std::string me = std::to_string(::getpid()) + "\n";
-            if (::write(fd_, me.data(), me.size()) < 0) log::warn("cannot record the pid in the instance lock file");
-        }
-    }
-    ~InstanceLock() {
-        if (fd_ < 0) return;
-        ::flock(fd_, LOCK_UN);
+}  // namespace
+
+// One instance home: exclusive by default (config/sqlite state does not survive two concurrent writers), shared for a
+// `concurrent` profile. Nothing reads another instance's live home, so there is no cross-instance copy to lock.
+InstanceLock::InstanceLock(const fs::path& state, const std::string& label, bool shared) {
+    make_private_dir(state);
+    const fs::path f = state / "lock";
+    fd_ = ::open(f.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd_ < 0) throw Error(cat("cannot create ", f.string(), ": ", std::strerror(errno)));
+    if (::flock(fd_, (shared ? LOCK_SH : LOCK_EX) | LOCK_NB) != 0) {
+        char buf[32] = {0};
+        const ssize_t n = ::read(fd_, buf, sizeof buf - 1);
         ::close(fd_);
+        fd_ = -1;
+        // The pid is a hint only (a dep-install nested run does not write one): print it when that process still exists.
+        const std::string pid = n > 0 ? trim(std::string(buf, static_cast<size_t>(n))) : "";
+        const bool alive = !pid.empty() && std::all_of(pid.begin(), pid.end(), [](unsigned char c) { return std::isdigit(c) != 0; })
+                           && ::kill(std::atoi(pid.c_str()), 0) == 0;
+        throw Error(cat("instance '", label, "' is already in use", alive ? cat(" (pid ", pid, ")") : "",
+                        "; one sandbox at a time per home. Wait for it to exit, run another instance (",
+                        label.substr(0, label.find('@')), "@NAME), or set `concurrent = yes` in [profile] if several sandboxes may share this home (like several host processes)."));
     }
-    InstanceLock(const InstanceLock&) = delete;
-    InstanceLock& operator=(const InstanceLock&) = delete;
+    if (!shared && ::ftruncate(fd_, 0) == 0) {
+        const std::string me = std::to_string(::getpid()) + "\n";
+        if (::write(fd_, me.data(), me.size()) < 0) log::warn("cannot record the pid in the instance lock file");
+    }
+}
+InstanceLock::~InstanceLock() {
+    if (fd_ < 0) return;
+    ::flock(fd_, LOCK_UN);
+    ::close(fd_);
+}
+
+namespace {
+
+
+// Blocking exclusive lock around the one-time bundle/dep setup of a `concurrent` profile.
+class SetupLock {
+public:
+    explicit SetupLock(const fs::path& state) {
+        fd_ = ::open((state / "setup.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (fd_ < 0) throw Error(cat("cannot create the setup lock in ", state.string(), ": ", std::strerror(errno)));
+        if (::flock(fd_, LOCK_EX) != 0) { ::close(fd_); throw Error("cannot take the setup lock"); }
+    }
+    ~SetupLock() { ::close(fd_); }   // closing releases the flock
+    SetupLock(const SetupLock&) = delete;
+    SetupLock& operator=(const SetupLock&) = delete;
 
 private:
     int fd_ = -1;
@@ -215,15 +227,22 @@ int run_profile(Profile p, RunOptions o) {
     // `print`/dry-run must not create anything, so neither happens there. A dep install is a *nested* run of the same
     // profile (install_dep sets userland_ready): the outer run already holds the lock, and flock is per open file
     // description, so a second InstanceLock in the same process would refuse itself.
+    // `concurrent = yes` takes the lock shared: several sandboxes of one instance run side by side on one home, like
+    // several host processes would (what that means for the files is up to the tool). Otherwise it is exclusive.
     std::unique_ptr<InstanceLock> lock;
     if (!o.dry && !o.userland_ready)
-        lock = std::make_unique<InstanceLock>(pr.paths.state, state_label(p));
+        lock = std::make_unique<InstanceLock>(pr.paths.state, state_label(p), p.concurrent);
     // A real run installs a missing tool image itself (the first run of any instance packs it, in bundle_ensure
     // above). A dry run cannot install anything, so it fails closed on a missing image, like a missing userland.
     if (o.dry) require_tool_image(pr.paths, p.name, p.instance, has_tool_deps(p));
 
-    if (p.root == RootMode::Bundle && !o.userland_ready)
+    if (p.root == RootMode::Bundle && !o.userland_ready) {
+        // Concurrent runs share one home, so the one-time build/dep install must not run twice at once: serialize it
+        // (a second run waits, then finds everything ready). Held only for setup, not for the whole run.
+        std::unique_ptr<SetupLock> setup;
+        if (p.concurrent && !o.dry) setup = std::make_unique<SetupLock>(pr.paths.state);
         bundle_ensure(p, pr.user, pr.paths, o.refresh, o.dry);   // first run builds it, in sandboxes
+    }
 
     // -- working tree ------------------------------------------------------------
     CwdMode cm = o.no_cwd ? CwdMode::None : (o.yes || o.cwd ? CwdMode::Yes : p.cwd);
