@@ -5,7 +5,9 @@
 data dir (`docs/DATA.md`), or passed as a path. Unknown sections and keys are errors. The data that ships with holdfast
 (`data/profile`, `data/lib`, `data/os`) is found next to the binary: in a checkout, or under `/opt/holdfast` after
 `predep install`, so the example profiles run by name with nothing to copy. `holdfast list -v` shows what is visible and
-where it came from; to customise one, copy its file into `~/.config/holdfast/profiles/` and edit it.
+where it came from; to customise one, copy its file into `~/.config/holdfast/profiles/` and edit it. For a launcher,
+`holdfast list bundle | awk '{print $1}' | fuzzel --dmenu` lists only the bundle profile names (any dmenu works); then
+run the pick with `holdfast run "$profile"` or pick an instance first with `holdfast instances "$profile"`.
 
 ## Instances
 
