@@ -52,7 +52,7 @@ The build is described in `premake5.lua`; `predep.toml` declares the `build`/`te
 ## Testing netns changes without a VPN
 In a container/VM where you are root: put stub `wg-quick`/`wg` scripts first in `PATH` (the stub
 creates a veth pair named after the config file, `wg show … latest-handshakes` prints `KEY<TAB>1700000000`),
-then run `SUDO_USER=<unprivileged-user> holdfast run <ivpn profile> -- <cmd>` and afterwards assert:
+then run `SUDO_USER=<unprivileged-user> holdfast run <wireguard profile> -- <cmd>` and afterwards assert:
 `ip netns list` empty, no `hfh*/hfn*/hfwg*` links, `iptables -S | grep holdfast` and the nat table empty,
 `ip_forward` restored, `/etc/netns/hf-*` gone. A second concurrent run must be refused by the lock.
 

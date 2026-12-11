@@ -5,7 +5,7 @@
 # `packages` mode: holdfast installs these with apk into a throwaway COPY of the userland (writable,
 # userns-root, pasta — the same install sandbox as the os packages, still no host root), then keeps
 # the files that changed as a read-only layer mounted over the userland on every run. The stamp also
-# covers the os spec, so a changed data/os file or recipe needs `holdfast run --refresh transmission-ivpn`.
+# covers the os spec, so a changed data/os file or recipe needs `holdfast run --refresh transmission-vpn`.
 #
 # transmission-gtk is the GTK4 GUI (the profile's default command; Alpine builds Transmission 4.x with
 # GTK4 on musl). The cli/daemon/remote binaries ride along so a `-- transmission-cli ...` override or a

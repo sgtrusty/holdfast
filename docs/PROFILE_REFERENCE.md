@@ -55,7 +55,7 @@ The fake home is persistent at `<data>/profiles/<name>/instances/<instance>/home
 The environment is otherwise cleared.
 
 ## [network]
-`mode = none|pasta|host|ivpn` · `lan`, `allow` and `ports` (pasta) · `wg_conf` (ivpn) · `ns_name` (default `hf-<name>`) · `subnet` (1-254, default derived) · `verify = yes|no`.
+`mode = none|pasta|host|wireguard` · `lan`, `allow` and `ports` (pasta) · `wg_conf` (wireguard) · `ns_name` (default `hf-<name>`) · `subnet` (1-254, default derived) · `verify = yes|no`.
 
 `pasta`: private network namespace with outbound internet via `pasta` (package `passt`). Host loopback services and
 inbound ports are unreachable, and host *abstract* unix sockets (X11, D-Bus) are not shared. `host` shares the host

@@ -14,7 +14,7 @@ plugin) running as your uid, able to execute arbitrary code *inside* the sandbox
 | Tamper with git history/hooks | `.git` entries re-bound read-only, un-renameable | Repos created *after* launch; hostile build files you later execute |
 | Keystroke injection to the launching tty (TIOCSTI) | The sandbox gets its own pty as controlling terminal (`terminal = filter`, default); seccomp blocks `TIOCSTI`/`TIOCLINUX`; `--new-session` when not proxied | `terminal = passthrough` with `new_session = no` |
 | Terminal escape sequences: clipboard write (OSC 52), title/hyperlink spoofing, reply injection (title reports), modes left on | Output filtered through an allowlist parser; modes reset on exit (see PROFILE_REFERENCE "Terminal filter") | Misleading *text* the program draws; bidi controls; `terminal = passthrough`; replies to allowed queries that arrive after exit |
-| Network exfiltration | Default fresh empty netns | `host`/`ivpn` give network by design |
+| Network exfiltration | Default fresh empty netns | `host`/`wireguard` give network by design |
 | IP / DNS leak when VPN drops | Default-DROP firewall armed before tunnel, endpoint-only host NAT, tunnel DNS, IPv6 policy DROP | Needs correct host `iptables`; nft-only hosts rely on the iptables-nft shim; Docker's FORWARD chain ordering is handled by inserting at position 1 |
 | Privilege escalation via VPN config | `PostUp`/hooks rejected; config copied; names validated before `rm -rf` | You still run wg-quick as root on a config you chose |
 | Snoop/inject via X11 | Private Xephyr + random cookie (no host X) | `server = host` on X11 is full exposure (needs `allow_host = yes`); `server = auto` keeps the X11 branch private |

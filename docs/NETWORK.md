@@ -1,4 +1,4 @@
-# IVPN / WireGuard namespace
+# WireGuard VPN namespace
 
 ```
 host                           netns hf-<profile>
@@ -7,7 +7,7 @@ hfhN 10.200.N.1/30 ──veth── hfnN 10.200.N.2/30     hfwgN (wireguard)
   endpoint:port/udp                    allowed: lo, veth→endpoint:port, wg iface
 ```
 
-`[network] mode = ivpn` needs root for the namespace, veth and firewall rules. holdfast itself always runs as you: it prefixes
+`[network] mode = wireguard` needs root for the namespace, veth and firewall rules. holdfast itself always runs as you: it prefixes
 only those commands with `sudo`, and the sandboxed program is started through `setpriv --reuid=<you>`, so it never has root.
 It asks for your password at most once. If it had to ask, it **revokes the sudo ticket again (`sudo -k`) when it is done**, so
 nothing else of yours can ride on it afterwards; a ticket you already had before running holdfast is left alone. While the

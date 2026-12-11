@@ -22,7 +22,7 @@ const std::vector<FeatureSpec>& feature_specs() {
         std::vector<FeatureSpec> out = {
             {"net = pasta",       {"pasta", "nft"}},
             {"bundle profiles",   {"pasta", "curl", "tar", "gzip", "sha256sum"}},
-            {"net = ivpn",        {"ip", "iptables", "wg-quick", "wg", "ping", "sudo", "setpriv", "setsid", "?ip6tables"}},
+            {"net = wireguard",        {"ip", "iptables", "wg-quick", "wg", "ping", "sudo", "setpriv", "setsid", "?ip6tables"}},
             {"display = x11 nested",  {"Xephyr"}},
             {"screencast = portal",   {"xdg-dbus-proxy"}},
             {"--ssh-key",             {"ssh-agent", "ssh-add", "ssh-keygen"}},

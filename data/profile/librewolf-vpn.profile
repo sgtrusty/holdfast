@@ -1,9 +1,9 @@
-# LibreWolf, amnesic, ALL traffic forced through an IVPN WireGuard tunnel inside a network namespace with a fail-closed kill
+# LibreWolf, amnesic, ALL traffic forced through a WireGuard VPN tunnel inside a network namespace with a fail-closed kill
 # switch. On a Wayland session it runs natively on your compositor; on X11 it gets its own nested Xephyr server with i3.
 # Replaces: run-ivpn-librewolf.sh
 #
-#   holdfast run librewolf-ivpn
-#   holdfast net-test librewolf-ivpn      # verify the kill switch once after setup
+#   holdfast run librewolf-vpn
+#   holdfast net-test librewolf-vpn      # verify the kill switch once after setup
 
 # Startup messages you will see and can ignore:
 #   Sandbox: CanCreateUserNamespace() ... ENOSPC   nested user namespaces are forbidden on purpose (see disable_userns below)
@@ -13,8 +13,8 @@
 #   Lockstore error: DEK not found ... httpcache   LibreWolf looks for a cache encryption key that does not exist in the fresh,
 #                                                  tmpfs-only profile; the cache disappears on exit anyway
 [profile]
-name        = librewolf-ivpn
-description = Amnesic LibreWolf behind IVPN (netns + kill switch; native Wayland or nested Xephyr)
+name        = librewolf-vpn
+description = Amnesic LibreWolf behind a WireGuard VPN (netns + kill switch; native Wayland or nested Xephyr)
 mode        = host
 command     = librewolf --no-remote --profile /tmp/lw
 hostname    = localhost
@@ -55,13 +55,13 @@ user = browser
 pass = LANG
 
 [network]
-mode      = ivpn
-# Download from https://www.ivpn.net/setup/wireguard/ . Must contain exactly one
+mode      = wireguard
+# Download a WireGuard config from your VPN provider. Must contain exactly one
 # Endpoint, as an IPv4 literal, and no PostUp/PreUp hooks (holdfast rejects those).
 # Resolve the server once on this host, then put the address in Endpoint:
 #   getent ahostsv4 vpn.example.com | awk 'NR==1{print $1}'
 #   Endpoint = 203.0.113.10:51820
-wg_conf   = $HOME/.config/holdfast/ivpn.conf
+wg_conf   = $HOME/.config/holdfast/wireguard.conf
 verify    = yes
 
 [display]

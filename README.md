@@ -19,10 +19,10 @@ holdfast run --allow=api.anthropic.com claude # online, but only to the hosts yo
 holdfast run claude@work                      # a separate identity: own home, history and network namespace
 
 # Browse and watch
-holdfast run librewolf-ivpn                   # amnesic browser: native Wayland, or a nested X window on X11; all traffic via WireGuard + kill switch
+holdfast run librewolf-vpn                   # amnesic browser: native Wayland, or a nested X window on X11; all traffic via WireGuard + kill switch
 holdfast run waterfox@work                    # your real desktop session, own profile per instance; waterfox@fun stays apart
 holdfast run freetube                         # video client in a private Debian userland
-holdfast run transmission-ivpn                # Transmission GTK in a private Alpine userland; all peer traffic via WireGuard + kill switch, downloads in its fake home
+holdfast run transmission-vpn                # Transmission GTK in a private Alpine userland; all peer traffic via WireGuard + kill switch, downloads in its fake home
 
 # Run something one-off, or build your own
 holdfast run lazyvim -- nvim --version        # override the profile's command
@@ -54,7 +54,7 @@ Everything is **off until a profile turns it on**: network, display, sound, came
 - **Contain what you run.** Editors, git tools, build commands or AI agents see only the project folder you start them in
   (with `.git` read-only unless the profile needs to write it), never your `$HOME`, SSH keys or credentials.
 - **Choose how much network.** None (default), a private internet-only namespace (`pasta`, optionally limited to listed
-  hosts), or everything forced through a WireGuard tunnel with a kill switch (`ivpn`).
+  hosts), or everything forced through a WireGuard tunnel with a kill switch (`wireguard`).
 - **Run GUI apps** on your real Wayland/X11 session or in a private nested X server, with opt-in sound, webcam and
   portal screen sharing.
 - **Keep identities apart.** `claude@work` and `claude@personal` get separate homes and network namespaces.
@@ -68,8 +68,8 @@ Everything is **off until a profile turns it on**: network, display, sound, came
 |---|---|
 | AI coding agents (private Alpine userland, online by default) | `claude`, `goose`, `opencode`, `crush`, `forgecode`, `kilocode`, `qwencode`, `antigravity` |
 | Editors and git | `lazyvim`, `lapce`, `lazygit`, `lazygit-dev` |
-| Browsers | `librewolf-ivpn` (amnesic, VPN-only), `waterfox` (per-identity instances), `palemoon` |
-| Media | `freetube`, `pipeline`, `transmission-ivpn` (VPN-only torrent client) |
+| Browsers | `librewolf-vpn` (amnesic, VPN-only), `waterfox` (per-identity instances), `palemoon` |
+| Media | `freetube`, `pipeline`, `transmission-vpn` (VPN-only torrent client) |
 
 `holdfast list -v` shows them and where they live; `holdfast list host` or `holdfast list bundle` shows just one userland
 kind. To make your own, copy the closest one from `data/profile/`, adjust it and run `holdfast check`; the keys are in
@@ -97,7 +97,7 @@ Install steps, requirements, optional tools and the Ubuntu AppArmor note: `docs/
   nothing is ever copied from another identity.
 - **Host mode** binds only the listed binaries and library files; **bundle mode** uses a private, hash-pinned Alpine or Debian userland.
 - Reusable pieces live in `data/`: `profile/`, `lib/` (what a tool needs) and `os/` (an OS setup).
-- **Network** is `none` by default; `pasta` is a private namespace with internet but no LAN (`allow` narrows it to listed hosts); `ivpn` forces a WireGuard tunnel.
+- **Network** is `none` by default; `pasta` is a private namespace with internet but no LAN (`allow` narrows it to listed hosts); `wireguard` forces a WireGuard tunnel.
 - Every host path goes through a symlink-safe **policy** (`~/.ssh`, credentials, sockets, `$HOME`, `/` are refused).
 
 ## Documentation
@@ -110,7 +110,7 @@ Install steps, requirements, optional tools and the Ubuntu AppArmor note: `docs/
 | `docs/INTEGRATION.md` | using holdfast from another project or from an agent |
 | `examples/` | ready-to-copy setups (SSH keys for sandboxes) |
 | `docs/SAFETY.md` · `docs/THREAT_MODEL.md` | what it protects, what it does not, exit codes |
-| `docs/NETWORK.md` | the IVPN/WireGuard namespace and its kill switch |
+| `docs/NETWORK.md` | the WireGuard VPN namespace and its kill switch |
 | `docs/DEFERRED.md` | known limitations and untested areas |
 | `docs/SPEC.md` · `docs/HISTORY.md` | technical design; where it came from |
 

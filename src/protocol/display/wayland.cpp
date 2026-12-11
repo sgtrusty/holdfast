@@ -35,7 +35,7 @@ public:
         // rw: connecting to a socket needs write access to its node; there is no file content to protect
         setup_.binds.push_back({host, fs::path("/run/user") / std::to_string(u.uid) / name, true});
         // A Wayland client compiles the keymap itself via libxkbcommon (it reads XKB_CONFIG_ROOT); X11 clients ask their server
-        // instead, which is why the X11 branch worked without these. Host-mode browsers (librewolf-ivpn) link the HOST's
+        // instead, which is why the X11 branch worked without these. Host-mode browsers (librewolf-vpn) link the HOST's
         // libxkbcommon, whose root is the host's /usr/share/X11/xkb — a path `libs = full` never binds (only /lib, /usr/lib),
         // so without these binds the keymap compile fails and the browser aborts. Bundle userlands already ship the data
         // (libxkbcommon depends on it) and their /usr is read-only, so bwrap cannot even create a missing mount point there:

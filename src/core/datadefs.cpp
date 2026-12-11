@@ -195,7 +195,7 @@ DepRecipe parse_dep(const std::string& text, const std::string& origin, const st
             const std::string m = lower(l.value);
             if (m == "none") d.net = NetMode::None;
             else if (m == "pasta") d.net = NetMode::Pasta;
-            else bad(l, origin, "a dep may use none or pasta (host would share abstract sockets, ivpn needs root)");
+            else bad(l, origin, "a dep may use none or pasta (host would share abstract sockets, wireguard needs root)");
         } else if (l.section == "install") {
             if (l.key == "run") {
                 if (l.value.empty()) bad(l, origin, "empty command");

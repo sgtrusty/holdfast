@@ -285,7 +285,7 @@ void mount_bundle_rootfs(ArgBuilder& b, const Profile& p, const PlanCtx& c) {
     for (const auto& n : stacked_names(c, layers, "etc", true))
         if (!skip.count(n)) mount_stacked(b, c, layers, fs::path("etc") / n);
     if (c.network) {
-        // resolv.conf from host (or from the ip-netns overlay when running under ivpn).
+        // resolv.conf from host (or from the ip-netns overlay when running under wireguard).
         bind_resolv_conf(b, c);
     }
 }
@@ -354,7 +354,7 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
     if (p.net == NetMode::Host)
         log::warn("net=host shares the host network namespace, which also exposes host *abstract* unix sockets "
                   "(e.g. the X11 server's @/tmp/.X11-unix/X0, some D-Bus) regardless of display=none. "
-                  "Use net=ivpn for a private namespace.");
+                  "Use net=wireguard for a private namespace.");
     b.flag("--die-with-parent");
     if (p.new_session && !c.pty_proxy) b.flag("--new-session");   // blocks TIOCSTI keystroke injection; with a pty proxy the sandbox's tty IS the proxy
     b.raw({"--cap-drop", "ALL"});

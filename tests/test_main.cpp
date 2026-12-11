@@ -78,12 +78,12 @@ int main() {
 
     test("profile parser", [] {
         Profile p = parse_profile("[profile]\nname=x\ncommand = a 'b c'  # trailing\nmode=bundle\n[fs]\nro_try = /a => /b\nrw = $HOME/p\n"
-                                  "[env]\nset = K=V=W\n[network]\nmode=ivpn\nsubnet=7\n[deps]\nuse = a b\nuse = c\n", "t");
+                                  "[env]\nset = K=V=W\n[network]\nmode=wireguard\nsubnet=7\n[deps]\nuse = a b\nuse = c\n", "t");
         CHECK(p.root == RootMode::Bundle);
         CHECK((p.command == Strings{"a", "b c"}));
         CHECK(p.mounts.size() == 2 && p.mounts[0].optional && !p.mounts[0].rw && p.mounts[0].dst == "/b" && p.mounts[1].rw);
         CHECK(p.env_set.at(0).second == "V=W");
-        CHECK(p.net == NetMode::Ivpn && p.subnet_octet == 7);
+        CHECK(p.net == NetMode::Wireguard && p.subnet_octet == 7);
         CHECK((p.dep_use == Strings{"a", "b", "c"}));
         Profile f = parse_profile("[fonts]\nallow = liberation dejavu\n", "t");
         CHECK(!f.font_fallback_any && (f.font_families == Strings{"liberation", "dejavu"}));   // fail closed unless asked
@@ -210,7 +210,7 @@ int main() {
         CHECK(!valid_ns_name("hf-"));
         CHECK(!valid_ns_name("../etc"));
         CHECK(!valid_ns_name("hf-a b"));
-        CHECK(!valid_ns_name("ivpn"));
+        CHECK(!valid_ns_name("vpn"));
         int o = derive_octet("hf-librewolf");
         CHECK(o >= 1 && o <= 254 && o == derive_octet("hf-librewolf"));
     });
@@ -611,7 +611,7 @@ int main() {
         THROWS(ProfileError, parse_dep(base + "[install]\nrun = a\n[other]\nk = v\n", "t", "x"));
         THROWS(ProfileError, parse_dep(base + "name = other\n[install]\nrun = a\n", "t", "x"));
         THROWS(ProfileError, parse_dep(base + "[network]\nmode = host\n[install]\nrun = a\n", "t", "x"));   // host shares abstract sockets
-        THROWS(ProfileError, parse_dep(base + "[network]\nmode = ivpn\n[install]\nrun = a\n", "t", "x"));
+        THROWS(ProfileError, parse_dep(base + "[network]\nmode = wireguard\n[install]\nrun = a\n", "t", "x"));
         THROWS(ProfileError, parse_dep("[dep]\nos = ../x\n[install]\nrun = a\n", "t", "x"));
         CHECK(is_exact_alpine_release("3.24.3") && is_exact_alpine_release("v3.24.3"));
         CHECK(!is_exact_alpine_release("latest-stable") && !is_exact_alpine_release("v3.24") && !is_exact_alpine_release("edge") && !is_exact_alpine_release(""));
@@ -783,7 +783,7 @@ int main() {
         CHECK(q.deps[0].os == "alpine-x" && q.deps[0].net == NetMode::None);              // taken from the recipe, not assumed
         {   // a dep is the using profile with ONLY the documented overrides: identity, seccomp, terminal, os, home stay the profile's
             Profile busy = q;
-            busy.net = NetMode::Ivpn; busy.cwd = CwdMode::Yes; busy.display = parse_display("[display]\nserver = xephyr\nwm = i3\n", "o", "d"); busy.display_use = "d"; busy.allow_host_display = true; busy.audio = AudioMode::Pulse;
+            busy.net = NetMode::Wireguard; busy.cwd = CwdMode::Yes; busy.display = parse_display("[display]\nserver = xephyr\nwm = i3\n", "o", "d"); busy.display_use = "d"; busy.allow_host_display = true; busy.audio = AudioMode::Pulse;
             busy.clipboard_out = true; busy.seccomp = "none"; busy.terminal = TermMode::Passthrough; busy.dep_use = {"hello"};
             busy.camera = CameraMode::V4l2; busy.screencast = ScreencastMode::Portal;
             DepRecipe pasta = q.deps[0];
@@ -1037,7 +1037,7 @@ int main() {
         CHECK(parse_args("libs", {"--check", "debian-12"}).check);
         Cli n = parse_args("print", {"-n", "--no-cwd", "--wg=/x.conf", "p"});
         CHECK(n.run.dry && n.run.no_cwd && n.run.wg_conf == std::string("/x.conf"));
-        for (const char* net : {"none", "pasta", "host", "ivpn"}) CHECK(parse_args("run", {std::string("--net=") + net, "p"}).run.net.has_value());
+        for (const char* net : {"none", "pasta", "host", "wireguard"}) CHECK(parse_args("run", {std::string("--net=") + net, "p"}).run.net.has_value());
         THROWS(Error, parse_args("run", {"--bogus", "p"}));
         THROWS(Error, parse_args("run", {"--net=bogus", "p"}));
         CHECK(!handle_meta({"run"}).has_value());                                    // real commands are not meta commands
@@ -1195,7 +1195,7 @@ int main() {
         fs::remove_all(d);
     });
 
-    test("ivpn: handshake diagnosis", [] {
+    test("wireguard: handshake diagnosis", [] {
         const std::string fwd =
             "Chain FORWARD (policy DROP 0 packets, 0 bytes)\n"
             "num      pkts      bytes target     prot opt in     out     source               destination\n"
@@ -1270,7 +1270,7 @@ int main() {
             try { resolve_profile_data(q, {"data"}); validate_profile(q, false); }
             catch (const Error& ex) { CHECK(!"shipped profile must resolve"); std::printf("  %s: %s\n", e.path().c_str(), ex.what()); }
         }
-        Profile lw = parse_profile(read_file("data/profile/librewolf-ivpn.profile"), "librewolf-ivpn");
+        Profile lw = parse_profile(read_file("data/profile/librewolf-vpn.profile"), "librewolf-vpn");
         CHECK(lw.disable_userns);                                                         // the browser never gets nested user namespaces
     });
 
@@ -1284,10 +1284,10 @@ int main() {
         CHECK(find(fs_, "net = pasta").ready());
         CHECK(find(fs_, "bundle profiles").ready());
         CHECK(find(fs_, "clipboard = out").ready());                                       // "xclip|wl-copy": either one is enough
-        FeatureStatus ivpn = find(fs_, "net = ivpn");
-        CHECK(!ivpn.ready() && std::find(ivpn.missing.begin(), ivpn.missing.end(), "wg-quick") != ivpn.missing.end());
-        CHECK(std::find(ivpn.missing.begin(), ivpn.missing.end(), "ip6tables") == ivpn.missing.end());   // optional tools never block
-        CHECK(std::find(ivpn.missing_optional.begin(), ivpn.missing_optional.end(), "ip6tables") != ivpn.missing_optional.end());
+        FeatureStatus vpn = find(fs_, "net = wireguard");
+        CHECK(!vpn.ready() && std::find(vpn.missing.begin(), vpn.missing.end(), "wg-quick") != vpn.missing.end());
+        CHECK(std::find(vpn.missing.begin(), vpn.missing.end(), "ip6tables") == vpn.missing.end());   // optional tools never block
+        CHECK(std::find(vpn.missing_optional.begin(), vpn.missing_optional.end(), "ip6tables") != vpn.missing_optional.end());
         CHECK(!find(fs_, "display = x11 nested").ready());
         auto none = evaluate_features([](const std::string&) { return false; });
         CHECK(none.size() == fs_.size());
@@ -1504,7 +1504,7 @@ int main() {
         c.expand_command = true;
         for (size_t i = 0; i + 2 < a.size(); ++i)                   // host /etc/passwd must never be bound
             if (a[i] == "--ro-bind" || a[i] == "--bind") CHECK(a[i + 1] != "/etc/passwd");
-        // network on => share-net + resolv.conf; ivpn goes through the same path
+        // network on => share-net + resolv.conf; wireguard goes through the same path
         c.network = true;
         Plan pl2 = build_plan(p, c);
         CHECK(has_seq(pl2.b.args(), {"--share-net"}));

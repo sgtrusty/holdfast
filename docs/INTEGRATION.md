@@ -22,7 +22,7 @@ holdfast run [options] PROFILE [-- COMMAND [ARGS...]]
 - **Fail closed.** An unknown key, a missing bundle, a denied mount or a missing library list is an error with a message
   that says what to run or change. Fix the profile; do not look for a way around the check.
 - Useful options: `-y` (do not ask before mounting the working tree), `--cwd=DIR` (mount DIR, implies yes),
-  `--no-cwd`, `--net=none|pasta|host|ivpn`, `--allow=HOST,...`, `--lan`, `--ssh-key=NAME|PATH`, `--no-ssh-key`, `-n` (same as `print`), `-v`.
+  `--no-cwd`, `--net=none|pasta|host|wireguard`, `--allow=HOST,...`, `--lan`, `--ssh-key=NAME|PATH`, `--no-ssh-key`, `-n` (same as `print`), `-v`.
 - Instances: `PROFILE@NAME` (or `--instance=NAME`) selects one named state dir of the same profile, e.g.
   `holdfast run claude@work`. Without it the profile runs as instance `default`. Each instance has its own `$HOME`, lock
   and network namespace; the userland stays shared. `PROFILE` is still a name or a path, and a path
@@ -83,7 +83,7 @@ Reference: `docs/PROFILE_REFERENCE.md`. Concepts: `docs/CONCEPTS.md`.
 
 ## Rules for agents and automation
 
-- Run holdfast as the normal user, never as plain root (it refuses that). The one exception is `net = ivpn`, which needs
+- Run holdfast as the normal user, never as plain root (it refuses that). The one exception is `net = wireguard`, which needs
   root for the network namespace and uses `sudo` itself (`docs/NETWORK.md`); do not add `sudo` for anything else.
 - Do not weaken a profile to make something work: leave `seccomp`, `terminal`, `[git] protect`, `cwd` and the network at
   their defaults unless the user explicitly asked, and say so when you change one.

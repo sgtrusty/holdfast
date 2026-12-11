@@ -14,8 +14,8 @@ NetMode parse_net(const std::string& m) {
     if (m == "none") return NetMode::None;
     if (m == "pasta") return NetMode::Pasta;
     if (m == "host") return NetMode::Host;
-    if (m == "ivpn") return NetMode::Ivpn;
-    throw Error("--net expects none|pasta|host|ivpn");
+    if (m == "wireguard") return NetMode::Wireguard;
+    throw Error("--net expects none|pasta|host|wireguard");
 }
 
 // --allow=host,host
@@ -57,7 +57,7 @@ void print_usage(FILE* f) {
     row("path PROFILE[@INSTANCE]", "print its persistent home directory");
     row("libs [OS]", "scan this host, print its library file list");
 
-    head("NETWORK (ivpn)");
+    head("NETWORK (wireguard)");
     row("net-test PROFILE", "test the kill switch");
     row("net-cleanup NAME", "remove a stale namespace");
 
@@ -69,12 +69,12 @@ void print_usage(FILE* f) {
     row("-y, --yes", "don't ask before mounting the working tree");
     row("--cwd=DIR, --no-cwd", "mount DIR / mount no working tree");
     row("--instance=NAME", "use this profile's NAME state dir, e.g. claude@work");
-    row("--net=none|pasta|host|ivpn", "override the profile's network mode");
+    row("--net=none|pasta|host|wireguard", "override the profile's network mode");
     row("--allow=HOST,...", "pasta: reach only these hosts");
     row("--lan", "pasta: also reach your local network");
     row("--ssh-key=NAME|PATH", "use that private key via an agent on the host");
     row("--no-ssh-key", "ignore ~/.config/holdfast/ssh-keys rules");
-    row("--wg=FILE", "WireGuard config (ivpn)");
+    row("--wg=FILE", "WireGuard config (mode = wireguard)");
     row("--debug", "run: open bash (or sh) in the sandbox, not the command");
     row("-n, --dry-run", "same as print");
     row("--refresh", "run: redo changed userland / deps; libs: rewrite list");

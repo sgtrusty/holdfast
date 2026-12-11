@@ -49,7 +49,7 @@ holdfast print|check PROFILE                holdfast net-test PROFILE | net-clea
 holdfast list [host|bundle|libs|os|deps|displays]
 holdfast instances PROFILE                  holdfast path PROFILE[@INSTANCE]
 holdfast doctor | help | version
-opts: --net=none|pasta|host|ivpn --allow=HOST,... --lan --wg=FILE --cwd=DIR --no-cwd -y -n/--dry-run --refresh --check -v
+opts: --net=none|pasta|host|wireguard --allow=HOST,... --lan --wg=FILE --cwd=DIR --no-cwd -y -n/--dry-run --refresh --check -v
 ```
 There is no bundle or purge command: a bundle profile sets its userland up on first `run`, and state is plain folders
 under the data dir that you can inspect or delete (`doctor` prints the location). Details: `docs/CONCEPTS.md`, `src/cli/args.cpp`.
@@ -63,7 +63,7 @@ is a `ProfileError`. Inline comments: whitespace + `#`.
 
 ## 5. Run pipeline (`run_profile`)
 
-1. Apply CLI overrides; `validate_profile` (regexes for user/hostname, `cwd_dest` not under system prefixes, `sh` present when `wm` is used, `wg_conf` present for ivpn, …).
+1. Apply CLI overrides; `validate_profile` (regexes for user/hostname, `cwd_dest` not under system prefixes, `sh` present when `wm` is used, `wg_conf` present for wireguard, …).
 2. `prepare`: resolve target user (`SUDO_USER` if root, refuse plain root), layout paths, build `Policy`, locate bwrap, probe version.
 3. Bundle mode: require installed bundle; warn when the provision stamp no longer matches the profile.
 4. Working tree: choose cwd; `Policy::check_cwd` (throws → exit 3); confirm on `/dev/tty` for `cwd=ask` (no tty ⇒ not mounted).
@@ -158,7 +158,7 @@ dns → wg-quick up → wg-iface rules → verify`. Any exception → `down()` (
 - **Host X11**: only with `allow_host = yes` on a `server = host` display; shares the real socket (+ your `XAUTHORITY`); warned loudly.
 - **Clipboard**: inotify `IN_CLOSE_WRITE` on a session file bound into the sandbox; content ≤ 1 MiB is piped to `xclip -selection clipboard` / `wl-copy` as the user, then the file is truncated. One direction only.  `mode = image` adds a request/answer pair: the sandbox writes an id to a rw-bound `req` file, the bridge fetches `image/png` from the host, checks the PNG signature and size, and writes `img.png` + `status` into a directory bound read-only (so the sandbox cannot redirect the host write). `wl-paste`/`xclip`/`wl-copy` stand-ins in the sandbox `$PATH` expose nothing but image/png.
 - **Audio**: binds only `$XDG_RUNTIME_DIR/pulse/native` (mode `pulse`) or `$XDG_RUNTIME_DIR/pipewire-0` (mode `pipewire`) read-only, sets `PULSE_SERVER` or `PIPEWIRE_RUNTIME_DIR`/`PIPEWIRE_REMOTE`, and logs the microphone warning.
-- **Wayland host**: sets `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE=wayland` (Electron and WebRTC capture read the latter) and `MOZ_ENABLE_WAYLAND=1` (Firefox-family). A Wayland client compiles the keymap locally via libxkbcommon, unlike X11 clients that ask their server, so the host XKB data directories that exist (`/usr/share/X11/xkb`, `/usr/share/xkeyboard-config-2`, `/etc/xkb`) are bound read-only. "X11" in those paths is the historical XKB home (the format predates Wayland); the data is keyboard layouts, not X11-specific. Without the binds, a host-mode native-Wayland browser (librewolf-ivpn) aborts: its libxkbcommon reads the host root, which `libs = full` never binds (only `/lib`, `/usr/lib`). Bundle userlands get none of these binds: they ship their own XKB data (libxkbcommon depends on it), and their read-only `/usr` has no mount point for a host-only path such as `/usr/share/xkeyboard-config-2` (bwrap would abort).
+- **Wayland host**: sets `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE=wayland` (Electron and WebRTC capture read the latter) and `MOZ_ENABLE_WAYLAND=1` (Firefox-family). A Wayland client compiles the keymap locally via libxkbcommon, unlike X11 clients that ask their server, so the host XKB data directories that exist (`/usr/share/X11/xkb`, `/usr/share/xkeyboard-config-2`, `/etc/xkb`) are bound read-only. "X11" in those paths is the historical XKB home (the format predates Wayland); the data is keyboard layouts, not X11-specific. Without the binds, a host-mode native-Wayland browser (librewolf-vpn) aborts: its libxkbcommon reads the host root, which `libs = full` never binds (only `/lib`, `/usr/lib`). Bundle userlands get none of these binds: they ship their own XKB data (libxkbcommon depends on it), and their read-only `/usr` has no mount point for a host-only path such as `/usr/share/xkeyboard-config-2` (bwrap would abort).
 - **Camera**: `find_cameras` takes `/dev/videoN` only if it is a character device of major 81 (no symlinks); each passes `Policy::check_bind` and is `--dev-bind`ed.
 - **Screencast**: `xdg-dbus-proxy --fd=N ADDRESS <session>/bus --filter` with the rules in `portal::proxy_argv`; the socket becomes `/run/user/<uid>/bus` in the sandbox. The proxy exits when holdfast closes the other end of `N`.
 
@@ -175,7 +175,7 @@ All diagnostics go to stderr with `[hf]`, `[hf:WARN]`, `[hf:ERROR]` prefixes; st
 | Parser, policy (incl. symlink bypass, ancestor exposure), WG parsing, git/font/xauth helpers, plan invariants | unit-tested (83 checks) |
 | Host-mode sandbox under real bwrap 0.9.0: whitelist, fake identity, no network, `.git` ro + not renamable, `$HOME` refusal | `tests/e2e.sh` |
 | netns lifecycle (add/veth/rules/kill-switch/teardown, concurrency lock, stale recovery, `ip_forward` restore, DNS overlay) | exercised for real with a stub `wg-quick`/`wg` |
-| Real WireGuard handshake against IVPN, `net-test` check 1 | **not exercised** (no tunnel available) |
+| Real WireGuard handshake against a real VPN server, `net-test` check 1 | **not exercised** (no tunnel available) |
 | Xephyr startup / cookie auth, clipboard bridge, host-X11, pulse | **not exercised** (no X server in CI image) |
 | Bundle setup on first `run` (sandboxed download, verify, extract, apk provisioning) and bundle-mode *run* | spec/stamp logic and plan generation unit-tested; the sandboxed network stages **not exercised** |
 | Seccomp, pasta, terminal filter, `libs = minimal` | see `docs/DEFERRED.md` (written and unit-tested; not yet exercised under a real bwrap) |

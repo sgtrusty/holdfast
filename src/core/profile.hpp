@@ -9,7 +9,7 @@ namespace hf {
 
 enum class RootMode { Host, Bundle };
 enum class Distro { Alpine, Debian };             // what a bundle userland is built from (musl/apk or glibc/apt)
-enum class NetMode { None, Host, Pasta, Ivpn };
+enum class NetMode { None, Host, Pasta, Wireguard };
 enum class LibsMode { Minimal, Full };
 enum class TermMode { Filter, Passthrough };
 enum class DisplayProtocol { X11, Wayland };       // which display protocol the sandboxed program speaks

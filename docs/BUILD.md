@@ -37,7 +37,7 @@ Run `holdfast doctor` to see which optional features your host supports.
 |---|---|
 | `mode = pasta`, and setting up a bundle profile | `pasta` (package `passt`) |
 | bundle mode (first run) | `curl tar gzip sha256sum` (they run inside a sandbox, the binaries come from the host) |
-| `mode = ivpn` | `ip iptables wg-quick wg ping sudo setpriv` |
+| `mode = wireguard` | `ip iptables wg-quick wg ping sudo setpriv` |
 | nested display | `Xephyr` |
 | clipboard bridge | `xclip` or `wl-copy` (`mode = image`: `xclip` or `wl-paste`) |
 

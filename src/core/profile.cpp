@@ -152,8 +152,8 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                 if (x == "none") p.net = NetMode::None;
                 else if (x == "host") p.net = NetMode::Host;
                 else if (x == "pasta") p.net = NetMode::Pasta;
-                else if (x == "ivpn" || x == "wireguard") p.net = NetMode::Ivpn;
-                else bad(l, o, "expected none|pasta|host|ivpn");
+                else if (x == "wireguard") p.net = NetMode::Wireguard;
+                else bad(l, o, "expected none|pasta|host|wireguard");
             }
             else if (k == "allow") {
                 for (const auto& h : split_ws(lower(v))) {
@@ -262,8 +262,8 @@ Profile parse_profile(const std::string& text, const std::string& o) {
     }
     if (p.net_allow.empty() && p.net_ports != std::vector<int>{443}) throw ProfileError(o + ": [network] ports only limits an allow list");
     if (p.net_lan && !p.net_allow.empty()) throw ProfileError(o + ": [network] lan = yes does not combine with allow");
-    if (p.net_lan && (p.net == NetMode::Host || p.net == NetMode::Ivpn)) throw ProfileError(o + ": [network] lan only applies to mode = pasta");
-    if (!p.net_allow.empty() && (p.net == NetMode::Host || p.net == NetMode::Ivpn))
+    if (p.net_lan && (p.net == NetMode::Host || p.net == NetMode::Wireguard)) throw ProfileError(o + ": [network] lan only applies to mode = pasta");
+    if (!p.net_allow.empty() && (p.net == NetMode::Host || p.net == NetMode::Wireguard))
         throw ProfileError(o + ": [network] allow only works with mode = pasta (or none, for --net=pasta)");
     return p;
 }

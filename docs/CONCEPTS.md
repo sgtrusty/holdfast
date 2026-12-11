@@ -65,7 +65,7 @@ the instance in their output (`claude@work`) and create nothing.
 | `none` (default) | a fresh empty network namespace |
 | `pasta` | a private namespace via `pasta` with internet but no LAN (`lan = yes` opens it; `allow` narrows it to listed hosts); host loopback services, inbound ports and host abstract sockets are unreachable |
 | `host` | the host's network namespace, **including abstract unix sockets such as the X11 server's**: avoid |
-| `ivpn` | WireGuard inside `hf-<profile>` with a kill switch, see `docs/NETWORK.md` |
+| `wireguard` | WireGuard inside `hf-<profile>` with a kill switch, see `docs/NETWORK.md` |
 
 ## Display
 
