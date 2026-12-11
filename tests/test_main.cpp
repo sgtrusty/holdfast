@@ -1407,7 +1407,7 @@ int main() {
         CHECK(find_env(ws, "MOZ_ENABLE_WAYLAND") == "1");                                 // Firefox-family: native Wayland, not XWayland
         const auto sock = std::find_if(ws.binds.begin(), ws.binds.end(), [](const display::Bind& b) { return b.rw; });
         CHECK(sock != ws.binds.end() && sock->host == "/run/user/1000/wayland-test" && sock->sandbox == "/run/user/1000/wayland-test");
-        for (const auto& d : display::xkb_data_dirs())
+        for (const auto& d : display::xkb_data_dirs(RootMode::Host))
             CHECK(std::any_of(ws.binds.begin(), ws.binds.end(), [&](const display::Bind& b) { return !b.rw && b.host == d && b.sandbox == d; }));
         Profile autod = with_display("server = auto\nwm = i3", "allow_host = yes\n");
         CHECK(display::open(autod, u, "/tmp/sess", true)->setup().backend == "wayland-host");   // auto picks Wayland when present
@@ -1425,13 +1425,14 @@ int main() {
     test("display: Wayland binds the XKB data a client compiles its keymap from", [] {
         char tmpl[] = "/tmp/hf-xkb-XXXXXX";
         std::string d = mkdtemp(tmpl);
-        CHECK(display::xkb_data_dirs(d).empty());
+        CHECK(display::xkb_data_dirs(RootMode::Host, d).empty());
         fs::create_directories(d + "/usr/share/X11/xkb");
-        CHECK((display::xkb_data_dirs(d) == Strings{"/usr/share/X11/xkb"}));
+        CHECK((display::xkb_data_dirs(RootMode::Host, d) == Strings{"/usr/share/X11/xkb"}));
         fs::create_directories(d + "/usr/share/xkeyboard-config-2");
-        CHECK(display::xkb_data_dirs(d).size() == 2);                    // old and new xkeyboard-config locations
+        CHECK(display::xkb_data_dirs(RootMode::Host, d).size() == 2);                    // old and new xkeyboard-config locations
         fs::create_directories(d + "/etc/xkb");
-        CHECK(display::xkb_data_dirs(d).size() == 3);                    // plus local overrides
+        CHECK(display::xkb_data_dirs(RootMode::Host, d).size() == 3);                    // plus local overrides
+        CHECK(display::xkb_data_dirs(RootMode::Bundle, d).empty());     // bundles ship their own; their /usr is read-only
         fs::remove_all(d);
     });
 
