@@ -22,6 +22,7 @@ holdfast run claude@work                      # a separate identity: own home, h
 holdfast run librewolf-ivpn                   # amnesic browser: native Wayland, or a nested X window on X11; all traffic via WireGuard + kill switch
 holdfast run waterfox@work                    # your real desktop session, own profile per instance; waterfox@fun stays apart
 holdfast run freetube                         # video client in a private Debian userland
+holdfast run transmission-ivpn                # Transmission GTK in a private Alpine userland; all peer traffic via WireGuard + kill switch, downloads in its fake home
 
 # Run something one-off, or build your own
 holdfast run lazyvim -- nvim --version        # override the profile's command
@@ -68,7 +69,7 @@ Everything is **off until a profile turns it on**: network, display, sound, came
 | AI coding agents (private Alpine userland, online by default) | `claude`, `goose`, `opencode`, `crush`, `forgecode`, `kilocode`, `qwencode`, `antigravity` |
 | Editors and git | `lazyvim`, `lapce`, `lazygit`, `lazygit-dev` |
 | Browsers | `librewolf-ivpn` (amnesic, VPN-only), `waterfox` (per-identity instances), `palemoon` |
-| Media | `freetube`, `pipeline` |
+| Media | `freetube`, `pipeline`, `transmission-ivpn` (VPN-only torrent client) |
 
 `holdfast list -v` shows them and where they live; `holdfast list host` or `holdfast list bundle` shows just one userland
 kind. To make your own, copy the closest one from `data/profile/`, adjust it and run `holdfast check`; the keys are in
