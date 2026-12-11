@@ -174,7 +174,7 @@ void validate_profile(const Profile& p, bool has_cmd) {
     if (p.net == NetMode::Ivpn && p.wg_conf.empty()) throw ProfileError("[network] mode=ivpn needs wg_conf = /path/to/wireguard.conf");
     display::validate(p);                              // consent for host displays, X11-only keys, unimplemented combinations
     // The portal shares your REAL screen: beside a nested (private) display, or none, that would defeat the isolation.
-    if (p.screencast == ScreencastMode::Portal && (!p.display || p.display->mode != DisplayMode::Host))
+    if (p.screencast == ScreencastMode::Portal && (!p.display || display::effective_mode(*p.display) != DisplayMode::Host))
         throw ProfileError("[screencast] mode = portal needs your real session ([display] use = host and allow_host = yes)");
     if (!p.display && p.audio != AudioMode::None) log::warn("audio without display: allowed, but unusual");
 }

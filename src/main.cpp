@@ -63,7 +63,7 @@ static int cmd_list(const Strings& a, bool verbose) {
             try {
                 if (which == "libs") { LibDef d = load_lib(n, roots); line(n, "lib", d.description, d.file); }
                 else if (which == "deps") { DepRecipe d = load_dep(n, roots); line(n, "dep", d.description, find_data(roots, "dep", n).value_or("")); }
-                else if (which == "displays") { DisplayDef d = load_display(n, roots); line(n, d.mode == DisplayMode::Nested ? "xephyr" : "host", d.description, find_data(roots, "display", n).value_or("")); }
+                else if (which == "displays") { DisplayDef d = load_display(n, roots); line(n, d.mode == DisplayMode::Nested ? "xephyr" : d.mode == DisplayMode::Host ? "host" : "auto", d.description, find_data(roots, "display", n).value_or("")); }
                 else { OsDef o = load_os(n, roots); line(n, o.kind == OsKind::Host ? "host" : "bundle", o.description, o.file); }
             } catch (const Error& ex) { line(n, "INVALID", ex.what(), ""); }
         }

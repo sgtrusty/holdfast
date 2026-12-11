@@ -110,7 +110,7 @@ Input is relayed byte for byte. If the terminal ever stays raw after a hard kill
 | key | default | |
 |---|---|---|
 | use | | name of a display file in `data/display/` (`holdfast list displays`). Leave it out for no display at all |
-| allow_host | `no` | consent when that display is `server = host`: the sandbox then shares your real session (X11: it can see and drive all your windows; Wayland: it becomes a client of your compositor, which may offer it privileged extensions). Consent lives here, not in the shared display file. An error with a nested display or no display |
+| allow_host | `no` | consent when that display shares your real session (`server = host`, or the Wayland branch of `server = auto`): X11 lets it see and drive all your windows; Wayland makes it a client of your compositor, which may offer it privileged extensions. Consent lives here, not in the shared display file. An error with a display that is nested in every mode (plain `xephyr`) or no display |
 
 What the display *is* (server, window size, window manager, cookie) is described once in `data/display/NAME.profile`, see `docs/DATA.md`.
 The old `protocol`, `mode`, `size`, `wm`, `xauth`, `allow_host_x11` and `allow_host_wayland` keys are errors here, with a message that says so.
@@ -126,7 +126,7 @@ every process in the sandbox can record from your microphone.
 that name). One plugged in later is not seen. `[fs] deny = /dev/video2` holds a particular one back. There is no host
 prompt: the browser's own permission dialog is the only one, and it does not bind a compromised process.
 ## [screencast]  `mode = none|portal` – let programs ask your desktop to share the screen (Wayland).
-`portal` needs a `server = host` display. holdfast runs `xdg-dbus-proxy` on the host and binds only its filtered socket
+`portal` needs a display that shares your real session (`server = host`, or `server = auto` on Wayland). holdfast runs `xdg-dbus-proxy` on the host and binds only its filtered socket
 as the sandbox's session bus. The filter passes `org.freedesktop.portal.ScreenCast` calls (plus reading properties,
 closing a request or session, and the two reply signals) and nothing else: no other portal, no other service. Your
 portal asks what to share and returns a PipeWire connection limited to that. The userland needs the PipeWire client
@@ -200,6 +200,8 @@ an `ssh` client inside (`[bin] allow = ssh` and `[libs] use = ssh`) and a route 
 
 ## [git]  `protect = yes|no` – re-bind every `.git` read-only under the mounted tree.
 ## [fonts]  `allow = family …` – substring match on font file paths; only these are visible.
+`fallback = error|any` (default `error`): with `any`, when none of the allowed families is installed, every font file under the
+font root is exposed instead of failing the run. This widens the font fingerprinting surface, so it is opt-in and logged.
 
 ## [deps]  (bundle mode)
 `use = name …` (repeatable) – the `data/dep/NAME.profile` install recipes for this profile, run in this order. Each recipe runs

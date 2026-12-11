@@ -242,10 +242,11 @@ DisplayDef parse_display(const std::string& text, const std::string& origin, con
             const std::string x = lower(l.value);
             if (x == "xephyr") { d.protocol = DisplayProtocol::X11; d.mode = DisplayMode::Nested; }
             else if (x == "host") d.mode = DisplayMode::Host;      // protocol follows your session: see display::effective_protocol
-            else bad(l, origin, "expected xephyr|host (no display at all = leave `use` out of the profile)");
+            else if (x == "auto") { d.protocol = DisplayProtocol::X11; d.mode = DisplayMode::Auto; }   // X11 fields are the fallback
+            else bad(l, origin, "expected xephyr|host|auto (no display at all = leave `use` out of the profile)");
             have_server = true;
         } else if (l.key == "protocol" || l.key == "mode") {
-            bad(l, origin, "replaced by `server = xephyr|host`: Xephyr is X11, and host uses whatever your session runs");
+            bad(l, origin, "replaced by `server = xephyr|host|auto`: Xephyr is X11, host uses whatever your session runs, and auto does too but keeps X11 private");
         } else if (l.key == "size") {
             d.size = l.value;
             size_set = true;
@@ -261,10 +262,11 @@ DisplayDef parse_display(const std::string& text, const std::string& origin, con
             bad(l, origin, "unknown key");
         }
     }
-    if (!have_server) throw ProfileError(origin + ": [display] server = xephyr|host is required");
-    const bool x11_nested = d.mode == DisplayMode::Nested;
+    if (!have_server) throw ProfileError(origin + ": [display] server = xephyr|host|auto is required");
+    // `auto` falls back to Xephyr on an X11 session, so the X11 keys describe that branch. `host` never uses them.
+    const bool x11_nested = d.mode != DisplayMode::Host;
     if (!x11_nested && (size_set || xauth_set || !d.wm.empty()))
-        throw ProfileError(origin + ": size, xauth and wm configure Xephyr (server = xephyr); your host session has its own, and Wayland has no window manager to start");
+        throw ProfileError(origin + ": size, xauth and wm configure Xephyr (server = xephyr or auto); your host session has its own, and Wayland has no window manager to start");
     static const std::regex size_ok(R"(^\d{3,5}x\d{3,5}$)");
     if (x11_nested && !std::regex_match(d.size, size_ok)) throw ProfileError(origin + ": size must look like 1280x800");
     return d;

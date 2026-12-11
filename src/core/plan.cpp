@@ -63,13 +63,18 @@ Strings match_font_files(const fs::path& root, const Strings& families, size_t c
     Strings out;
     std::error_code ec;
     if (!fs::is_directory(root, ec)) return out;
+    // Empty `families` means every font: the explicit fallback when none of a profile's allowed families exists.
     fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
     while (!ec && it != end) {
         std::error_code e2;
         if (it->is_regular_file(e2) && exts.count(lower(it->path().extension().string()))) {
             std::string lp = lower(it->path().string());
-            for (auto& f : families) {
-                if (lp.find(lower(f)) != std::string::npos) { out.push_back(it->path().string()); break; }
+            if (families.empty()) {
+                out.push_back(it->path().string());
+            } else {
+                for (auto& f : families) {
+                    if (lp.find(lower(f)) != std::string::npos) { out.push_back(it->path().string()); break; }
+                }
             }
             if (out.size() >= cap) break;
         }
@@ -287,7 +292,16 @@ void mount_bundle_rootfs(ArgBuilder& b, const Profile& p, const PlanCtx& c) {
 
 void mount_fonts(ArgBuilder& b, const Profile& p, const PlanCtx& c, const fs::path& fonts_root) {
     Strings files = match_font_files(fonts_root, p.font_families);
-    if (files.empty()) throw Error(cat("[fonts] no font files matching '", join(p.font_families, ","), "' under ", fonts_root.string()));
+    if (files.empty() && p.font_fallback_any) {
+        files = match_font_files(fonts_root, {}, 600);
+        if (!files.empty())
+            log::warn(cat("[fonts] none of '", join(p.font_families, ","), "' is installed under ", fonts_root.string(),
+                          "; falling back to every available font (a larger fingerprinting surface)"));
+    }
+    if (files.empty())
+        throw Error(p.font_fallback_any
+                        ? cat("[fonts] no font files at all under ", fonts_root.string(), "; install a font package")
+                        : cat("[fonts] no font files matching '", join(p.font_families, ","), "' under ", fonts_root.string()));
     b.tmpfs("/usr/share/fonts");
     for (auto& f : files) {
         fs::path rel = fs::relative(f, fonts_root);

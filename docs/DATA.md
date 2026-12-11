@@ -201,16 +201,21 @@ A sandbox profile says `[display] use = NAME`; this file says what that display 
 ```ini
 [display]
 description = private X11 server (Xephyr) with the i3 window manager
-server = xephyr          # xephyr | host   (required)
-size   = 1920x1280       # xephyr only, default 1280x800
-xauth  = yes             # xephyr only, default yes: private cookie file
-wm     = i3              # xephyr only: shell snippet started in the sandbox; needs `sh` in [bin] allow on host-root profiles
+server = xephyr          # xephyr | host | auto   (required)
+size   = 1920x1280       # xephyr and auto, default 1280x800
+xauth  = yes             # xephyr and auto, default yes: private cookie file
+wm     = i3              # xephyr and auto: shell snippet started in the sandbox; needs `sh` in [bin] allow on host-root profiles
 ```
 
 - `server = xephyr` is a private X11 server. X needs a separate window manager, hence `wm`.
 - `server = host` is your real session: Wayland when `WAYLAND_DISPLAY` is set, otherwise X11. It takes no other keys (Wayland
   needs no window manager, cookie or size). The sandbox profile must also say `[display] allow_host = yes`; consent is never in the shared file.
-- Keys that do not apply are errors. Shipped: `x11-xephyr`, `x11-xephyr-i3`, `host`. `holdfast list displays` shows what is visible.
+- `server = auto` follows the session like `host`, but the X11 branch is a **private** Xephyr server instead of your real X
+  server: Wayland when `WAYLAND_DISPLAY` is set (the sandbox profile needs `allow_host = yes`, because that branch shares your
+  compositor), otherwise `xephyr` with the `size`, `xauth` and `wm` keys above. This is the one display to use for a profile that
+  should work on both kinds of session without two copies.
+- Keys that do not apply are errors. Shipped: `x11-xephyr`, `x11-xephyr-i3`, `auto`, `host`. `holdfast list displays` shows
+  what is visible.
 
 ## How a minimal profile resolves (run time, no ELF parsing)
 

@@ -13,7 +13,9 @@ enum class NetMode { None, Host, Pasta, Ivpn };
 enum class LibsMode { Minimal, Full };
 enum class TermMode { Filter, Passthrough };
 enum class DisplayProtocol { X11, Wayland };       // which display protocol the sandboxed program speaks
-enum class DisplayMode { Host, Nested };           // the host's display server (explicit opt-in) | a private one (X11: Xephyr)
+// Host: the host's display server (explicit opt-in) | Nested: a private one (X11: Xephyr) | Auto: follow the session
+// (host Wayland when one is running, else a private nested X11 server).
+enum class DisplayMode { Host, Nested, Auto };
 enum class CwdMode { None, Ask, Yes };
 enum class AudioMode { None, Pulse, Pipewire };   // which host sound server socket the sandbox may reach
 enum class CameraMode { None, V4l2 };             // whether the host's /dev/video* nodes enter the sandbox
@@ -120,7 +122,8 @@ struct Profile {
     bool clipboard_sanitize = true;   // strip control chars before the text reaches the host clipboard
     std::string clipboard_path = "/tmp/clip_pipe";
     bool git_protect = true;
-    Strings font_families;
+    Strings font_families;            // [fonts] allow: substring match on font file paths
+    bool font_fallback_any = false;   // [fonts] fallback = any: use every installed font when none of `allow` exists
 
     // [deps] use: the data/dep recipes installed into this profile's persistent $HOME (bundle mode only).
     Strings dep_use;

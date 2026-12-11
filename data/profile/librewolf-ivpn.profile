@@ -1,5 +1,5 @@
-# LibreWolf, amnesic, on its own nested X server, ALL traffic forced through an IVPN
-# WireGuard tunnel inside a network namespace with a fail-closed kill switch.
+# LibreWolf, amnesic, ALL traffic forced through an IVPN WireGuard tunnel inside a network namespace with a fail-closed kill
+# switch. On a Wayland session it runs natively on your compositor; on X11 it gets its own nested Xephyr server with i3.
 # Replaces: run-ivpn-librewolf.sh
 #
 #   holdfast run librewolf-ivpn
@@ -14,7 +14,7 @@
 #                                                  tmpfs-only profile; the cache disappears on exit anyway
 [profile]
 name        = librewolf-ivpn
-description = Amnesic LibreWolf behind IVPN (netns + kill switch + Xephyr)
+description = Amnesic LibreWolf behind IVPN (netns + kill switch; native Wayland or nested Xephyr)
 mode        = host
 command     = librewolf --no-remote --profile /tmp/lw
 hostname    = localhost
@@ -47,7 +47,8 @@ tmpfs  = /tmp/lw              # ephemeral profile: gone when the sandbox exits
 user = browser
 
 [env]
-set  = MOZ_ENABLE_WAYLAND=0
+# On Wayland the display backend sets MOZ_ENABLE_WAYLAND=1 (native Wayland); on the nested X11 branch no Wayland socket is
+# bound, so LibreWolf stays on X11. Do not pin it here: the same profile serves both sessions.
 # Optional and purely cosmetic: uncomment to silence that one startup line. It tells Firefox "no user namespaces here" so it skips
 # its failing clone() probe (a cache variable in security/sandbox/linux/SandboxInfo.cpp). The sandbox behaves identically either way.
 # set  = MOZ_ASSUME_USER_NS=0
@@ -57,15 +58,24 @@ pass = LANG
 mode      = ivpn
 # Download from https://www.ivpn.net/setup/wireguard/ . Must contain exactly one
 # Endpoint, as an IPv4 literal, and no PostUp/PreUp hooks (holdfast rejects those).
+# Resolve the server once on this host, then put the address in Endpoint:
+#   getent ahostsv4 vpn.example.com | awk 'NR==1{print $1}'
+#   Endpoint = 203.0.113.10:51820
 wg_conf   = $HOME/.config/holdfast/ivpn.conf
 verify    = yes
 
 [display]
-use = x11-xephyr-i3        # data/display/: a private Xephyr window with the i3 window manager
+# data/display/auto.profile: native Wayland when your session is Wayland, a private Xephyr + i3 window on X11.
+# WARNING: the Wayland branch shares your real compositor (it may offer the sandbox privileged extensions such as screen
+# capture or virtual input); on X11 the nested server stays private. Consent is required because auto can choose the host.
+use = auto
+allow_host = yes
 
 [fonts]
-# Only these families are visible (reduces font fingerprinting).
+# Only these families are visible (reduces font fingerprinting). If neither is installed, use the fonts this
+# host does have instead of refusing to start; remove `fallback = any` (or install the families) for the smaller set.
 allow = liberation dejavu
+fallback = any
 
 [audio]
 # WARNING: pulse also exposes your microphone to everything in the sandbox.

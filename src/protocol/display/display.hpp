@@ -36,9 +36,11 @@ public:
 };
 
 // Fail-closed checks of the [display] section, no side effects: host access needs explicit consent, X11-only keys (size, xauth, wm)
-// are errors under any other protocol or mode, unimplemented combinations say so. Throws ProfileError.
-// What `server = host` means right now: Wayland when WAYLAND_DISPLAY is set, else X11. Nested displays carry their own.
+// are errors when they cannot apply, unimplemented combinations say so. Throws ProfileError.
+// What `server = host` means right now: Wayland when WAYLAND_DISPLAY is set, else X11. `server = auto` is the same choice, but
+// the X11 branch is a private nested Xephyr instead of the host's X server. Nested displays carry their own protocol.
 DisplayProtocol effective_protocol(const DisplayDef& d);
+DisplayMode effective_mode(const DisplayDef& d);    // Host/Nested as it applies right now; Auto resolves to one of them
 void validate(const Profile& p);
 
 // nullptr when the profile has no display. dry = describe only (print/check): nothing is started or required to exist.

@@ -236,7 +236,13 @@ Profile parse_profile(const std::string& text, const std::string& o) {
         } else if (s == "git") {
             if (k == "protect") p.git_protect = as_bool(l, o); else bad(l, o, "unknown key");
         } else if (s == "fonts") {
-            if (k == "allow") append_words(p.font_families, v); else bad(l, o, "unknown key");
+            if (k == "allow") append_words(p.font_families, v);
+            else if (k == "fallback") {
+                const std::string x = lower(v);
+                if (x == "error" || x == "strict") p.font_fallback_any = false;
+                else if (x == "any") p.font_fallback_any = true;
+                else bad(l, o, "expected error|any");
+            } else bad(l, o, "unknown key");
         } else if (s == "bundle") {
             if (k == "provision")
                 bad(l, o, "moved out of profiles: write each install step as data/dep/NAME.profile and list it under [deps] use = NAME");

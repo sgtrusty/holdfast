@@ -84,6 +84,10 @@ int main() {
         CHECK(p.env_set.at(0).second == "V=W");
         CHECK(p.net == NetMode::Ivpn && p.subnet_octet == 7);
         CHECK((p.dep_use == Strings{"a", "b", "c"}));
+        Profile f = parse_profile("[fonts]\nallow = liberation dejavu\n", "t");
+        CHECK(!f.font_fallback_any && (f.font_families == Strings{"liberation", "dejavu"}));   // fail closed unless asked
+        CHECK(parse_profile("[fonts]\nallow = liberation\nfallback = any\n", "t").font_fallback_any);
+        THROWS(ProfileError, parse_profile("[fonts]\nallow = liberation\nfallback = maybe\n", "t"));
         THROWS(ProfileError, parse_profile("[bundle]\nprovision = echo a\n", "t"));        // install steps live in data/dep now
         THROWS(ProfileError, parse_profile("[deps]\nuse = ../evil\n", "t"));
         THROWS(ProfileError, parse_profile("[deps]\nbogus = x\n", "t"));
@@ -1333,6 +1337,9 @@ int main() {
         CHECK(x.mode == DisplayMode::Nested && x.protocol == DisplayProtocol::X11 && x.size == "800x600" && x.wm == "i3" && x.xauth);
         DisplayDef h = parse_display("[display]\nserver = host\n", "o", "d");
         CHECK(h.mode == DisplayMode::Host);
+        DisplayDef a = parse_display("[display]\nserver = auto\nsize = 800x600\nwm = i3\n", "o", "d");
+        CHECK(a.mode == DisplayMode::Auto && a.size == "800x600" && a.wm == "i3");         // X11 fields configure its fallback
+        THROWS(ProfileError, parse_display("[display]\nserver = auto\nsize = huge\n", "o", "d"));
         THROWS(ProfileError, parse_display("[display]\n", "o", "d"));                           // server is required
         THROWS(ProfileError, parse_display("[display]\nserver = gopher\n", "o", "d"));
         THROWS(ProfileError, parse_display("[display]\nprotocol = x11\nserver = xephyr\n", "o", "d"));   // no separate protocol/mode any more
@@ -1356,8 +1363,18 @@ int main() {
         setenv("WAYLAND_DISPLAY", "wayland-test", 1);
         CHECK(display::effective_protocol(parse_display("[display]\nserver = host\n", "o", "d")) == DisplayProtocol::Wayland);
         CHECK(display::effective_protocol(parse_display("[display]\nserver = xephyr\n", "o", "d")) == DisplayProtocol::X11);   // always
+        CHECK(display::effective_protocol(parse_display("[display]\nserver = auto\n", "o", "d")) == DisplayProtocol::Wayland);
+        CHECK(display::effective_mode(parse_display("[display]\nserver = auto\n", "o", "d")) == DisplayMode::Host);           // real compositor
+        CHECK(display::effective_mode(parse_display("[display]\nserver = host\n", "o", "d")) == DisplayMode::Host);
+        CHECK(display::effective_mode(parse_display("[display]\nserver = xephyr\n", "o", "d")) == DisplayMode::Nested);
+        THROWS(ProfileError, display::validate(with_display("server = auto\nwm = i3")));        // Wayland host needs consent
+        display::validate(with_display("server = auto\nwm = i3", "allow_host = yes\n"));
         unsetenv("WAYLAND_DISPLAY");
         CHECK(display::effective_protocol(parse_display("[display]\nserver = host\n", "o", "d")) == DisplayProtocol::X11);
+        CHECK(display::effective_protocol(parse_display("[display]\nserver = auto\n", "o", "d")) == DisplayProtocol::X11);
+        CHECK(display::effective_mode(parse_display("[display]\nserver = auto\n", "o", "d")) == DisplayMode::Nested);         // private Xephyr
+        display::validate(with_display("server = auto\nwm = i3", "allow_host = yes\n"));      // consent is for the Wayland branch
+        THROWS(ProfileError, display::validate(with_display("server = auto\nwm = i3", "", "ls")));   // the X11 branch runs `sh -c`
     });
 
     test("display: backends describe themselves as plain data", [&] {
@@ -1388,12 +1405,15 @@ int main() {
         CHECK(find_env(ws, "XDG_SESSION_TYPE") == "wayland");                             // Electron picks Wayland from this
         CHECK(find_env(ws, "MOZ_ENABLE_WAYLAND") == "1");                                 // Firefox-family: native Wayland, not XWayland
         CHECK(ws.binds.size() == 1 && ws.binds[0].host == "/run/user/1000/wayland-test" && ws.binds[0].sandbox == "/run/user/1000/wayland-test" && ws.binds[0].rw);
+        Profile autod = with_display("server = auto\nwm = i3", "allow_host = yes\n");
+        CHECK(display::open(autod, u, "/tmp/sess", true)->setup().backend == "wayland-host");   // auto picks Wayland when present
         setenv("WAYLAND_DISPLAY", "../evil", 1);                                          // a name with a path component is taken as a path
         CHECK(display::open(wl, u, "/tmp/sess", true)->setup().env[0].second == "evil");
         setenv("WAYLAND_DISPLAY", "bad name", 1);
         THROWS(Error, display::open(wl, u, "/tmp/sess", true));                           // spaces: refuse instead of passing it on
         unsetenv("WAYLAND_DISPLAY");
         unsetenv("XDG_RUNTIME_DIR");
+        CHECK(display::open(autod, u, "/tmp/sess", true)->setup().backend == "x11-nested");   // and stays private on X11
         Profile nohost = with_display("server = host");
         THROWS(ProfileError, display::open(nohost, u, "/tmp/sess", true));                // open() never skips the consent check
     });
@@ -1750,6 +1770,7 @@ int main() {
         write_file(d + "/noto/NotoSans.ttf", "x", 0644);
         auto m = match_font_files(d, {"liberation", "dejavu"});
         CHECK(m.size() == 2);
+        CHECK(match_font_files(d, {}).size() == 3);                                      // fallback = any: every installed font
         fs::remove_all(d);
     });
 

@@ -13,18 +13,26 @@ DisplayProtocol effective_protocol(const DisplayDef& d) {
     return (w && *w) ? DisplayProtocol::Wayland : DisplayProtocol::X11;
 }
 
+DisplayMode effective_mode(const DisplayDef& d) {
+    if (d.mode != DisplayMode::Auto) return d.mode;
+    // On Wayland only the host compositor exists (a nested one is not implemented); on X11 auto stays private.
+    return effective_protocol(d) == DisplayProtocol::Wayland ? DisplayMode::Host : DisplayMode::Nested;
+}
+
 void validate(const Profile& p) {
     if (!p.display) {
         if (p.allow_host_display) throw ProfileError("[display] allow_host is set but there is no `use = NAME`: there is no display for it to apply to");
         return;
     }
     const DisplayDef& d = *p.display;
+    const DisplayMode mode = effective_mode(d);
     // Consent lives in the sandbox profile, not the display file: a shared data file must not be able to hand over your session.
-    if (d.mode == DisplayMode::Host && !p.allow_host_display)
+    // For `auto`, consent is for the Wayland branch; on X11 it resolves to a private server, so it is allowed but not required.
+    if (mode == DisplayMode::Host && !p.allow_host_display)
         throw ProfileError(cat("display '", d.name, "' shares your real ", effective_protocol(d) == DisplayProtocol::X11 ? "X11 session" : "Wayland compositor",
                                " (keylogging, screen capture); set `allow_host = yes` under [display] to accept that, or use a nested display"));
-    if (d.mode == DisplayMode::Nested && p.allow_host_display)
-        throw ProfileError(cat("[display] allow_host = yes but display '", d.name, "' is nested: remove it (it only applies to mode = host)"));
+    if (mode == DisplayMode::Nested && d.mode != DisplayMode::Auto && p.allow_host_display)
+        throw ProfileError(cat("[display] allow_host = yes but display '", d.name, "' is nested: remove it (it only applies when your real session is shared)"));
     if (effective_protocol(d) == DisplayProtocol::X11) validate_x11(p);
     else validate_wayland(p);
 }

@@ -19,7 +19,7 @@ holdfast run --allow=api.anthropic.com claude # online, but only to the hosts yo
 holdfast run claude@work                      # a separate identity: own home, history and network namespace
 
 # Browse and watch
-holdfast run librewolf-ivpn                   # amnesic browser in a nested X window, all traffic via WireGuard + kill switch
+holdfast run librewolf-ivpn                   # amnesic browser: native Wayland, or a nested X window on X11; all traffic via WireGuard + kill switch
 holdfast run waterfox@work                    # your real desktop session, own profile per instance; waterfox@fun stays apart
 holdfast run freetube                         # video client in a private Debian userland
 

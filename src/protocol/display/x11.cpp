@@ -117,7 +117,7 @@ private:
 
 void validate_x11(const Profile& p) {
     const DisplayDef& d = *p.display;                    // size/xauth/wm combinations were checked when the display file was parsed
-    if (d.mode == DisplayMode::Host) return;             // consent (`allow_host`) is checked in display::validate
+    if (effective_mode(d) == DisplayMode::Host) return; // consent (`allow_host`) is checked in display::validate
     if (!d.wm.empty() && p.root == RootMode::Host) {      // the wm is started through `sh -c` inside the sandbox
         bool sh = false;
         for (const auto& b : p.bins) if (b == "sh" || b.rfind("sh=", 0) == 0) sh = true;
@@ -126,7 +126,7 @@ void validate_x11(const Profile& p) {
 }
 
 std::unique_ptr<Backend> open_x11(const Profile& p, const User& u, const fs::path& session, bool dry) {
-    if (p.display->mode == DisplayMode::Host) return std::make_unique<X11Host>(p, u, dry);
+    if (effective_mode(*p.display) == DisplayMode::Host) return std::make_unique<X11Host>(p, u, dry);
     return std::make_unique<X11Nested>(p, u, session, dry);
 }
 
