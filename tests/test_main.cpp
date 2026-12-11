@@ -30,6 +30,7 @@
 #include "core/bundle.hpp"
 #include "protocol/display/display.hpp"
 #include "protocol/display/x11.hpp"
+#include "protocol/display/wayland.hpp"
 #include "protocol/portal/screencast.hpp"
 #include "protocol/ssh/agent.hpp"
 #include "ui/clipboard.hpp"
@@ -1404,7 +1405,10 @@ int main() {
         CHECK(find_env(ws, "WAYLAND_DISPLAY") == "wayland-test" && find_env(ws, "DISPLAY") == "<unset>" && find_env(ws, "XAUTHORITY") == "<unset>");
         CHECK(find_env(ws, "XDG_SESSION_TYPE") == "wayland");                             // Electron picks Wayland from this
         CHECK(find_env(ws, "MOZ_ENABLE_WAYLAND") == "1");                                 // Firefox-family: native Wayland, not XWayland
-        CHECK(ws.binds.size() == 1 && ws.binds[0].host == "/run/user/1000/wayland-test" && ws.binds[0].sandbox == "/run/user/1000/wayland-test" && ws.binds[0].rw);
+        const auto sock = std::find_if(ws.binds.begin(), ws.binds.end(), [](const display::Bind& b) { return b.rw; });
+        CHECK(sock != ws.binds.end() && sock->host == "/run/user/1000/wayland-test" && sock->sandbox == "/run/user/1000/wayland-test");
+        for (const auto& d : display::xkb_data_dirs())
+            CHECK(std::any_of(ws.binds.begin(), ws.binds.end(), [&](const display::Bind& b) { return !b.rw && b.host == d && b.sandbox == d; }));
         Profile autod = with_display("server = auto\nwm = i3", "allow_host = yes\n");
         CHECK(display::open(autod, u, "/tmp/sess", true)->setup().backend == "wayland-host");   // auto picks Wayland when present
         setenv("WAYLAND_DISPLAY", "../evil", 1);                                          // a name with a path component is taken as a path
@@ -1416,6 +1420,19 @@ int main() {
         CHECK(display::open(autod, u, "/tmp/sess", true)->setup().backend == "x11-nested");   // and stays private on X11
         Profile nohost = with_display("server = host");
         THROWS(ProfileError, display::open(nohost, u, "/tmp/sess", true));                // open() never skips the consent check
+    });
+
+    test("display: Wayland binds the XKB data a client compiles its keymap from", [] {
+        char tmpl[] = "/tmp/hf-xkb-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        CHECK(display::xkb_data_dirs(d).empty());
+        fs::create_directories(d + "/usr/share/X11/xkb");
+        CHECK((display::xkb_data_dirs(d) == Strings{"/usr/share/X11/xkb"}));
+        fs::create_directories(d + "/usr/share/xkeyboard-config-2");
+        CHECK(display::xkb_data_dirs(d).size() == 2);                    // old and new xkeyboard-config locations
+        fs::create_directories(d + "/etc/xkb");
+        CHECK(display::xkb_data_dirs(d).size() == 3);                    // plus local overrides
+        fs::remove_all(d);
     });
 
     test("plan: the display layer is protocol-neutral (Wayland gets no DISPLAY, a background command only if given)", [] {
