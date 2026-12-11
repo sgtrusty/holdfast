@@ -144,6 +144,7 @@ NetnsConfig netns_cfg(const Profile& p, const Prepared& pr, const fs::path& sess
 void apply_instance(Profile& p, const RunOptions& o) {
     if (o.instance) {
         // The name becomes a directory below <data>/profiles/<p.name>/instances/ and part of the netns name.
+        // `default` is no exception: its state also lives at .../instances/default/.
         if (!valid_instance_name(*o.instance))
             throw Error(cat("invalid instance '", *o.instance, "': use [a-z0-9][a-z0-9_-]{0,31}, e.g. work or personal"));
         p.instance = *o.instance;

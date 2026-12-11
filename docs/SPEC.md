@@ -46,7 +46,9 @@ Dependency direction (no cycles): `util` ← `core/{profile,paths,argbuilder}` �
 ```
 holdfast run [opts] PROFILE [-- CMD...]     holdfast libs [--check|--refresh] [OS]
 holdfast print|check PROFILE                holdfast net-test PROFILE | net-cleanup NAME
-holdfast list [libs|os]                     holdfast doctor | help | version
+holdfast list [host|bundle|libs|os|deps|displays]
+holdfast instances PROFILE                  holdfast path PROFILE[@INSTANCE]
+holdfast doctor | help | version
 opts: --net=none|pasta|host|ivpn --allow=HOST,... --lan --wg=FILE --cwd=DIR --no-cwd -y -n/--dry-run --refresh --check -v
 ```
 There is no bundle or purge command: a bundle profile sets its userland up on first `run`, and state is plain folders
@@ -120,8 +122,8 @@ goes through the same bootstrap sandbox and stamps (`spec.stamp = sha256("debian
 `apt-get`; see `docs/DATA.md`.
 
 Layout: `<data>/cache/alpine/<arch>/alpine-minirootfs-X.Y.Z-<arch>.tar.gz`,
-`<data>/bundles/<os>/{rootfs,spec.stamp,tarball.sha256}`, `<data>/profiles/<name>/{home,deps/,tool.squashfs}`, and for a named instance
-`<data>/profiles/<name>/instances/<instance>/{home,deps/}`; `<data>` =
+`<data>/bundles/<os>/{rootfs,spec.stamp,tarball.sha256}`, `<data>/profiles/<name>/tool.squashfs`, and per instance
+`<data>/profiles/<name>/instances/<instance>/{home,deps/}` (the default instance is `instances/default/`); `<data>` =
 `$HOLDFAST_HOME` or `~/.local/share/holdfast`. Arch ∈ {x86_64, aarch64}. `<os>` is the `data/os` file the profile names.
 
 `bundle_ensure` (called by `run`; `print`/`check` only verify): nothing installed → set it up; installed and
@@ -162,7 +164,7 @@ dns → wg-quick up → wg-iface rules → verify`. Any exception → `down()` (
 ## 11. Error handling & exit codes
 `Error` → 1 · `PolicyError` → 3 · unexpected `std::exception` → 70 · usage → 2 · otherwise child status.
 All diagnostics go to stderr with `[hf]`, `[hf:WARN]`, `[hf:ERROR]` prefixes; stdout is reserved for
-`print`, `list`, `libs`, `doctor`. Colour (classic SGR, `src/util/style.cpp`) is used only when the stream is a terminal,
+`print`, `list`, `instances`, `path`, `libs`, `doctor`. Colour (classic SGR, `src/util/style.cpp`) is used only when the stream is a terminal,
 `NO_COLOR` is unset and `TERM` is not `dumb`; piped output is always plain.
 
 ## 12. Verification status (v0.1)

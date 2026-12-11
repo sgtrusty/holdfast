@@ -1076,10 +1076,11 @@ int main() {
     test("paths: instances", [] {
         User u = fake_user();
         Paths def = make_paths(u, "claude", "alpine-x", "default");
-        CHECK(def.state == def.data / "profiles" / "claude");                   // the layout that existed before instances
+        CHECK(def.state == def.data / "profiles" / "claude" / "instances" / "default");
         CHECK(def.home == def.state / "home" && def.rootfs == def.data / "bundles" / "alpine-x" / "rootfs");
         CHECK(make_paths(u, "claude").state == def.state);                     // instance unset == "default"
         CHECK(make_paths(u, "claude", "", "").state == def.state);
+        CHECK(def.state != def.data / "profiles" / "claude");                  // shared profile files never mix with state
         Paths work = make_paths(u, "claude", "alpine-x", "work");
         CHECK(work.home == work.data / "profiles" / "claude" / "instances" / "work" / "home");
         CHECK(work.home != def.home && work.bundle == def.bundle);             // state forked, userland still shared
@@ -1092,6 +1093,22 @@ int main() {
         const std::string long_name(60, 'a');
         const std::string ns = derive_ns_name(long_name, long_name);
         CHECK(ns.size() <= 40 && valid_ns_name(ns));
+    });
+
+    test("paths: existing instances", [] {
+        char tmpl[] = "/tmp/hf-inst-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        CHECK(!fs::exists(d + "/profiles/app"));
+        CHECK(list_instances(d, "app").empty());
+        fs::create_directories(d + "/profiles/app/instances/default/home");   // the default instance has run
+        fs::create_directories(d + "/profiles/app/instances/work/home");
+        fs::create_directories(d + "/profiles/app/instances/fun");
+        fs::create_directories(d + "/profiles/app/instances/Bad");            // never a name holdfast makes
+        write_file(d + "/profiles/app/instances/file", "x");                 // not a state dir
+        CHECK((list_instances(d, "app") == Strings{"default", "fun", "work"}));
+        fs::remove_all(d + "/profiles/app/instances/default");               // named instances alone: no default
+        CHECK((list_instances(d, "app") == Strings{"fun", "work"}));
+        fs::remove_all(d);
     });
 
     test("cli: PROFILE@INSTANCE", [] {
@@ -1107,6 +1124,9 @@ int main() {
         THROWS(Error, parse_args("run", {"claude@"}));
         THROWS(Error, parse_args("run", {"@work"}));
         CHECK((parse_args("libs", {"debian@12"}).pos == Strings{"debian@12"}));   // only a PROFILE is split
+        Cli p = parse_args("path", {"waterfox@fun"});
+        CHECK((p.pos == Strings{"waterfox"}) && p.run.instance == std::string("fun"));
+        CHECK((parse_args("list", {"bundle"}).pos == Strings{"bundle"}));
     });
 
     test("toolimg: the shared squashfs tool layer", [] {

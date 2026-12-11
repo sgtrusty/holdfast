@@ -36,7 +36,8 @@ The same word, **refresh**, is used for bundles: `holdfast run --refresh PROFILE
 First match wins: `$HOLDFAST_DATA`, `$HOLDFAST_SHARE/data`, `~/.config/holdfast/data`, `/etc/holdfast/data`,
 `<share dir>/data` (installed by `predep install`). A user file therefore overrides a shipped one of the same name.
 Profiles are also still found in `$HOLDFAST_PROFILES`, `~/.config/holdfast/profiles`, `/etc/holdfast/profiles`.
-`holdfast list`, `holdfast list libs`, `holdfast list os` show what is visible.
+`holdfast list`, `holdfast list libs`, `holdfast list os` show what is visible; `holdfast list host` / `holdfast list
+bundle` narrows the profile list by userland kind.
 
 ## `data/lib/NAME.profile`
 
@@ -161,7 +162,7 @@ writable, userns-root, pasta sandbox that installs the os packages — still no 
 files that changed** as the dep's artifact:
 
 - the shared userland is never modified and stays `bundle_verify`-verified;
-- the diff is stored under `<data>/profiles/<name>/deps/<dep>/root/` as an overlayfs upper directory (new and changed
+- the diff is stored under `<data>/profiles/<name>/instances/<instance>/deps/<dep>/root/` as an overlayfs upper directory (new and changed
   entries, and a 0:0 character device, a "whiteout", for each entry the install removed). On every run it is stacked
   **read-only over** the shared userland with `bwrap --ro-overlay`, so the app sees "shared base + this layer" and
   nothing else. Several `packages` deps stack in `[deps]` order, later ones winning;
@@ -174,8 +175,8 @@ files that changed** as the dep's artifact:
 
 `packages = ...` and `[install] run = ...` are mutually exclusive, and `packages` requires `[network] mode = pasta`.
 - `needs` is checked first, inside the userland, so a missing `go` is one clear sentence instead of a half-run build.
-- Each dep has its own stamp (`<data>/profiles/<name>/deps/<dep>.stamp`, or
-  `<data>/profiles/<name>/instances/<instance>/deps/<dep>.stamp`; a hash of the recipe, including its os and network, plus the home path). A dep you
+- Each dep has its own stamp (`<data>/profiles/<name>/instances/<instance>/deps/<dep>.stamp`; a hash of the recipe,
+  including its os and network, plus the home path). A dep you
   add later installs on the next run; an edited recipe is refused until `holdfast run --refresh PROFILE`, which runs the
   recipes again. Delete a stamp, or the folder, to force one.
 - With the default squashfs build, a `run` dep that declares `[install] tool = DIR …` is installed on the first run

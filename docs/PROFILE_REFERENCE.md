@@ -48,7 +48,7 @@ Profiles contain **no paths**: the concrete files come from the locked section o
 
 ## [home]
 `user` (fake login name, default `sandbox`) · `dirs` (create in fake home) · `bind = REL [=> REL]` (rw, from real `$HOME`) · `ro_bind` (same, read-only) · `bind_try` / `ro_bind_try` (same, but skip when the host source is missing).
-The fake home is persistent at `<data>/profiles/<name>/home` (a named instance: `<data>/profiles/<name>/instances/<instance>/home`).
+The fake home is persistent at `<data>/profiles/<name>/instances/<instance>/home` (`default` included).
 
 ## [env]
 `set = NAME=VALUE` · `pass = NAME …` (copy from host; `TERM LANG COLORTERM` always) · `unset = NAME …`.

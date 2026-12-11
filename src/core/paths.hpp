@@ -13,21 +13,22 @@ namespace hf {
 //   <data>/bundles/<id>/rootfs          bundle userland, shared by every profile with `[profile] os = <id>`
 //   <data>/bundles/<id>/spec.stamp      hash of version|mirror|sha256 the rootfs was built from
 //   <data>/bundles/<id>/tarball.sha256  sha256 of the verified minirootfs tarball
-//   <data>/profiles/<name>/home         persistent fake $HOME (never shared)
-//   <data>/profiles/<name>/deps/<dep>.stamp   one per installed data/dep recipe
 //   <data>/profiles/<name>/tool.squashfs      run-deps packed once by the default instance, shared read-only
-//   <data>/profiles/<name>/instances/<instance>/home      a named instance's own $HOME (state only; .local is the image)
+//   <data>/profiles/<name>/instances/<instance>/home      that instance's own $HOME (state only; .local is the image)
 //   <data>/profiles/<name>/instances/<instance>/deps/...  and its dep stamps (each instance installs its own)
 // Ephemeral per-run:
 //   <runtime>/holdfast/<name>.<pid>/    passwd, group, hosts, fonts.conf, args, xauth, clip
 struct Paths {
     fs::path data, cache, state, bundle, rootfs, home, run_root;
 };
-// bundle_id empty => the profile name (an unshared bundle). instance empty or "default" => <data>/profiles/<name> (the
-// layout that existed before instances); any other name => <data>/profiles/<name>/instances/<instance>.
+// bundle_id empty => the profile name (an unshared bundle). instance empty or "default" => the profile's default
+// instance; every instance lives at <data>/profiles/<name>/instances/<instance>.
 Paths make_paths(const User& u, const std::string& profile_name, const std::string& bundle_id = "",
                  const std::string& instance = "");
 fs::path make_session_dir(const User& u, const Paths& p, const std::string& profile_name);
+// Instances that already have state under <data>/profiles/<name>/instances. Sorted; `holdfast instances` prints these
+// so a run can use PROFILE@INSTANCE.
+Strings list_instances(const fs::path& data, const std::string& profile_name);
 
 // $VAR expansion. Unknown variables are an error (fail closed).
 struct VarCtx {

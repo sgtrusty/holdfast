@@ -3,6 +3,7 @@
 #include <glob.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <regex>
 #include <sstream>
@@ -26,21 +27,34 @@ Paths make_paths(const User& u, const std::string& name, const std::string& bund
         throw Error("invalid bundle id: " + id);
     if (!safe_component(name)) throw Error("invalid profile name for a state directory: '" + name + "'");
     const std::string inst = instance.empty() ? "default" : instance;
-    if (inst != "default" && !safe_component(inst))
+    if (!safe_component(inst))
         throw Error("invalid instance name: '" + inst + "' (it names a directory and a network namespace)");
     Paths p;
     if (const char* e = std::getenv("HOLDFAST_HOME"); e && *e) p.data = e;
     else p.data = u.home / ".local/share/holdfast";
     p.cache = p.data / "cache";
-    // "default" is the profile's own state dir, exactly where it lived before instances existed: no migration. A named
-    // instance is independent: empty state, with the userland and the tool image shared.
-    p.state = inst == "default" ? p.data / "profiles" / name : p.data / "profiles" / name / "instances" / inst;
+    // Every instance, including `default`, has its own state dir below instances/. The profile dir itself only holds
+    // state shared by all of them (currently the tool image).
+    p.state = p.data / "profiles" / name / "instances" / inst;
     p.bundle = p.data / "bundles" / id;
     p.rootfs = p.bundle / "rootfs";
     p.home = p.state / "home";
     // Never a shared /tmp path: without a per-user runtime dir, stay inside the user's own data dir.
     p.run_root = fs::exists(u.runtime_dir) ? u.runtime_dir / "holdfast" : p.data / "run";
     return p;
+}
+
+Strings list_instances(const fs::path& data, const std::string& name) {
+    Strings out;
+    std::error_code ec;
+    const fs::path idir = data / "profiles" / name / "instances";
+    for (fs::directory_iterator it(idir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_directory(ec)) continue;
+        const std::string n = it->path().filename().string();
+        if (valid_instance_name(n)) out.push_back(n);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
 }
 
 fs::path make_session_dir(const User&, const Paths& p, const std::string& name) {

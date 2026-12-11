@@ -34,6 +34,9 @@ holdfast check ./myproject.profile            # validate a profile
 holdfast run --debug claude                   # a shell inside that exact sandbox
 holdfast run --refresh lazygit-dev            # rebuild a bundle userland after its data/os file changed
 holdfast list -v                              # profiles and where they live
+holdfast list bundle | fuzzel --dmenu         # only bundle profiles, e.g. for a launcher
+holdfast instances waterfox                   # the identities that already exist: self, fun, work, ...
+holdfast path waterfox@fun                    # its persistent home, for a backup or a look inside
 holdfast doctor                               # what this host can do (optional tools), and where state is kept
 ```
 
@@ -67,8 +70,9 @@ Everything is **off until a profile turns it on**: network, display, sound, came
 | Browsers | `librewolf-ivpn` (amnesic, VPN-only), `waterfox` (per-identity instances), `palemoon` |
 | Media | `freetube`, `pipeline` |
 
-`holdfast list -v` shows them and where they live. To make your own, copy the closest one from `data/profile/`, adjust
-it and run `holdfast check`; the keys are in `docs/PROFILE_REFERENCE.md`.
+`holdfast list -v` shows them and where they live; `holdfast list host` or `holdfast list bundle` shows just one userland
+kind. To make your own, copy the closest one from `data/profile/`, adjust it and run `holdfast check`; the keys are in
+`docs/PROFILE_REFERENCE.md`.
 
 ## Build
 
@@ -85,10 +89,11 @@ Install steps, requirements, optional tools and the Ubuntu AppArmor note: `docs/
 
 - A **profile** (`.profile`, INI) declares one sandbox; unknown keys are errors.
 - **Instances**: `holdfast run claude` is the `default` one; `holdfast run claude@work` gets its own `$HOME` and network
-  namespace from the same profile. The dep-installed tool is packed once into a shared read-only squashfs image that
-  named instances bind from (the recipe's declared `[install] tool` dirs; a compile-time option, on by default;
-  `HOLDFAST_SQUASHFS=OFF` keeps a copy per instance). A new instance starts with empty state of its own; nothing is
-  ever copied from another identity.
+  namespace from the same profile. Every instance, including `default`, keeps its state in
+  `<data>/profiles/<name>/instances/<instance>/`. The dep-installed tool is packed once into a shared read-only squashfs
+  image that named instances bind from (the recipe's declared `[install] tool` dirs; a compile-time option, on by
+  default; `HOLDFAST_SQUASHFS=OFF` keeps a copy per instance). A new instance starts with empty state of its own;
+  nothing is ever copied from another identity.
 - **Host mode** binds only the listed binaries and library files; **bundle mode** uses a private, hash-pinned Alpine or Debian userland.
 - Reusable pieces live in `data/`: `profile/`, `lib/` (what a tool needs) and `os/` (an OS setup).
 - **Network** is `none` by default; `pasta` is a private namespace with internet but no LAN (`allow` narrows it to listed hosts); `ivpn` forces a WireGuard tunnel.

@@ -30,7 +30,7 @@ Strings parse_allow(std::string v) {
 
 // Only these commands take a PROFILE; `holdfast libs OS` and `net-cleanup NAME` arguments are never split on '@'.
 bool takes_profile(const std::string& cmd) {
-    return cmd == "run" || cmd == "print" || cmd == "check" || cmd == "net-test";
+    return cmd == "run" || cmd == "print" || cmd == "check" || cmd == "net-test" || cmd == "path";
 }
 
 }  // namespace
@@ -52,7 +52,9 @@ void print_usage(FILE* f) {
     row("check PROFILE", "validate a profile");
 
     head("PROFILES AND DATA");
-    row("list [libs|os|deps|displays]", "list profiles (or lib / os / dep / display files)");
+    row("list [host|bundle|libs|os|deps|displays]", "list profiles (optionally only host or bundle ones) or data files");
+    row("instances PROFILE", "list the profile's existing instances (default, work, ...)");
+    row("path PROFILE[@INSTANCE]", "print its persistent home directory");
     row("libs [OS]", "scan this host, print its library file list");
 
     head("NETWORK (ivpn)");

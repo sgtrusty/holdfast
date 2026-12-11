@@ -16,9 +16,20 @@
 
 using namespace hf;
 
-static Profile load(const std::string& name) {
+static std::string user_home() {
     std::string home;
     try { home = resolve_user().home.string(); } catch (...) { if (const char* h = std::getenv("HOME")) home = h; }
+    return home;
+}
+
+// The profile itself, without resolving the os/lib data it refers to: enough for commands that only need its name and
+// instance (instances, path), and they still fail closed on an invalid profile file.
+static Profile load_profile(const std::string& name) {
+    return load_profile_file(find_profile(name, user_home()));
+}
+
+static Profile load(const std::string& name) {
+    const std::string home = user_home();
     Profile p = load_profile_file(find_profile(name, home));
     resolve_profile_data(p, data_roots(home));       // os file / library file lists the profile refers to (fails closed)
     return p;
@@ -31,8 +42,7 @@ static int cmd_list(const Strings& a, bool verbose) {
     std::string home;
     try { home = resolve_user().home.string(); } catch (...) {}
     const Strings roots = data_roots(home);
-    if (a.size() > 1 || (!a.empty() && a[0] != "libs" && a[0] != "os" && a[0] != "deps" && a[0] != "displays"))
-        throw Error("usage: holdfast list [libs|os|deps|displays] [-v]");
+    if (a.size() > 1) throw Error("usage: holdfast list [host|bundle|libs|os|deps|displays] [-v]");
     // Piped output stays plain, headerless and one entry per line; on a terminal there is a header and colour.
     const Style st = style_for(stdout);
     bool header_done = false;
@@ -46,7 +56,7 @@ static int cmd_list(const Strings& a, bool verbose) {
         if (verbose) std::printf("  %s[%s]%s", st.c, file.c_str(), st.r);
         std::printf("\n");
     };
-    if (!a.empty()) {
+    if (!a.empty() && (a[0] == "libs" || a[0] == "os" || a[0] == "deps" || a[0] == "displays")) {
         const std::string which = a[0];
         const std::string kind = which == "libs" ? "lib" : which == "deps" ? "dep" : which == "displays" ? "display" : "os";
         for (const auto& n : list_data(roots, kind)) {
@@ -58,6 +68,15 @@ static int cmd_list(const Strings& a, bool verbose) {
             } catch (const Error& ex) { line(n, "INVALID", ex.what(), ""); }
         }
         return 0;
+    }
+    // `list host` / `list bundle` narrows the profile list by userland. A plain `list` shows both, plus invalid files.
+    bool filter = false;
+    RootMode only = RootMode::Host;
+    if (!a.empty()) {
+        if (a[0] == "host") only = RootMode::Host;
+        else if (a[0] == "bundle") only = RootMode::Bundle;
+        else throw Error("usage: holdfast list [host|bundle|libs|os|deps|displays] [-v]");
+        filter = true;
     }
     Strings dirs;
     if (const char* e = std::getenv("HOLDFAST_PROFILES")) dirs.push_back(e);
@@ -75,10 +94,35 @@ static int cmd_list(const Strings& a, bool verbose) {
             if (!seen.insert(f.stem().string()).second) continue;          // shadowed by an earlier directory
             try {
                 Profile p = load_profile_file(f);
+                if (filter && p.root != only) continue;
                 line(state_label(p), p.root == RootMode::Host ? "host" : "bundle", p.description, f);
-            } catch (const Error& ex) { line(f.stem().string(), "INVALID", ex.what(), f); }
+            } catch (const Error& ex) {
+                if (!filter) line(f.stem().string(), "INVALID", ex.what(), f);   // a filter output stays clean
+            }
         }
     }
+    return 0;
+}
+
+// Existing identities of one profile (`default` plus every named state dir). Names only when piped; -v adds each home.
+static int cmd_instances(const Strings& a, bool verbose) {
+    if (a.size() != 1) throw Error("usage: holdfast instances PROFILE [-v]");
+    const User u = resolve_user();
+    const Profile p = load_profile(a[0]);
+    const Strings names = list_instances(make_paths(u, p.name).data, p.name);
+    for (const auto& n : names) {
+        if (verbose) std::printf("%-20s %s\n", n.c_str(), make_paths(u, p.name, "", n).home.c_str());
+        else std::printf("%s\n", n.c_str());
+    }
+    return 0;
+}
+
+// The persistent home of one profile/instance, for scripts and `cd "$(holdfast path claude@work)"`.
+static int cmd_path(const std::string& name, const RunOptions& o) {
+    const User u = resolve_user();
+    Profile p = load_profile(name);
+    apply_instance(p, o);
+    std::printf("%s\n", make_paths(u, p.name, "", p.instance).home.c_str());
     return 0;
 }
 
@@ -101,6 +145,7 @@ int main(int argc, char** argv) {
         if (o.debug && cmd != "run" && cmd != "print") throw Error("--debug applies to `run` (open a shell in the sandbox) and `print` (show how)");
 
         if (cmd == "list") return cmd_list(pos, cli.verbose);
+        if (cmd == "instances") return cmd_instances(pos, cli.verbose);
 
         if (cmd == "libs") {
             if (pos.size() > 1 || (cli.check && cli.refresh)) throw Error("usage: holdfast libs [--check|--refresh] [OS]");
@@ -110,6 +155,10 @@ int main(int argc, char** argv) {
             if (pos.size() != 1) throw Error("usage: holdfast net-cleanup NAME");
             net_cleanup(pos[0]);
             return 0;
+        }
+        if (cmd == "path") {
+            if (pos.size() != 1) throw Error("usage: holdfast path PROFILE[@INSTANCE]");
+            return cmd_path(pos[0], o);
         }
         if (pos.size() != 1) throw Error("expected exactly one PROFILE (see --help)");
         Profile p = load(pos[0]);

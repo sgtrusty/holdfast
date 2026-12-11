@@ -121,7 +121,7 @@ checks (resize, Ctrl-C, mouse, exit) with `lazyvim` and `lazygit-dev`. Specific 
   per-home `flock` is the only limit (one sandbox per instance).
 - The lock is `flock` on `<state>/lock`, so it assumes all instances live on a local filesystem that honours `flock`. It
   keeps two holdfast processes off one home, not a program started outside holdfast.
-- `PROFILE@INSTANCE` is only split for `run`, `print`, `check` and `net-test`; `holdfast libs debian@12` keeps its `@`.
+- `PROFILE@INSTANCE` is only split for `run`, `print`, `check`, `net-test` and `path`; `holdfast libs debian@12` keeps its `@`.
 
 ## Network allow list: why not a proxy (yet)
 

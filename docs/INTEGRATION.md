@@ -29,6 +29,7 @@ holdfast run [options] PROFILE [-- COMMAND [ARGS...]]
   containing `@` is never split. A new instance starts with empty writable state of its own; the dep-installed tool
   comes from a shared read-only squashfs image, packed by the first run of any instance from the recipe's declared
   `[install] tool` dirs (compile-time option, on by default). State is never copied between instances.
+  `holdfast instances PROFILE` lists the ones that exist on disk; `holdfast path PROFILE[@INSTANCE]` prints one home.
 - Dry runs: `holdfast print PROFILE` shows the exact `bwrap` argv and changes nothing; `holdfast check PROFILE` validates.
 - Debugging a profile: `holdfast run --debug PROFILE` opens `bash` (else `sh`) in that exact sandbox instead of its command:
   same mounts, network, seccomp and terminal filter, nothing added. A host profile needs `bash` or `sh` in `[bin] allow`.

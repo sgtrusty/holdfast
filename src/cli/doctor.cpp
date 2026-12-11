@@ -95,7 +95,7 @@ int doctor() {
     try {                                                           // plain folders: open, edit or delete them yourself
         const User u = resolve_user();
         std::printf("  %-24s %s\n", "state, bundles, caches", make_paths(u, "x").data.c_str());
-        std::printf("  %-24s %s\n", "profile homes", (make_paths(u, "x").data / "profiles").c_str());
+        std::printf("  %-24s %s\n", "profile instances", (make_paths(u, "x").data / "profiles").c_str());
         bool first = true;
         for (const auto& r : data_roots(u.home.string())) {
             std::error_code ec;

@@ -55,8 +55,8 @@ struct DisplayDef {
 struct Profile {
     // [profile]
     std::string name, description;
-    // NOT profile data: chosen per run (PROFILE@NAME / --instance=NAME) and applied by apply_instance(). `default` is
-    // the profile's own, original state dir; every other name gets its own under <data>/profiles/<name>/instances/.
+    // NOT profile data: chosen per run (PROFILE@NAME / --instance=NAME) and applied by apply_instance(). Every name,
+    // including `default`, gets its own state under <data>/profiles/<name>/instances/.
     std::string instance = "default";
     bool name_set = false;              // NOT profile data: [profile] name was present (copied-profile warning)
     RootMode root = RootMode::Host;

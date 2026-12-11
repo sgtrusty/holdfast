@@ -9,10 +9,15 @@ where it came from; to customise one, copy its file into `~/.config/holdfast/pro
 
 ## Instances
 
-One profile can hold more than one identity. `holdfast run claude` uses the instance `default`, whose state is the
-profile's own folder (`<data>/profiles/claude/`). `holdfast run claude@work` (or `--instance=work`) uses
+One profile can hold more than one identity. `holdfast run claude` uses the instance `default`, whose state is
+`<data>/profiles/claude/instances/default/`. `holdfast run claude@work` (or `--instance=work`) uses
 `<data>/profiles/claude/instances/work/`: its own `$HOME`, its own lock, its own network namespace. The profile and the
-userland stay shared.
+userland stay shared; the profile folder itself holds only what the instances share (the tool image).
+
+`holdfast instances PROFILE` lists the identities that already have state (`default` included only once it has run);
+`holdfast path PROFILE[@INSTANCE]` prints one instance's persistent home, e.g.
+`~/.local/share/holdfast/profiles/waterfox/instances/fun/home`, so a script can enter or back it up. Both only look at
+the disk and create nothing.
 
 The dep-installed tool is packed once into a shared read-only **squashfs image**
 (`<data>/profiles/<name>/tool.squashfs`, needs `squashfs-tools` + `squashfuse` on the host; a compile-time option, on
