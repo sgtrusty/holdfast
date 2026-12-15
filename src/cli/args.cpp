@@ -56,6 +56,7 @@ void print_usage(FILE* f) {
     row("instances PROFILE", "list the profile's existing instances (default, work, ...)");
     row("path PROFILE[@INSTANCE]", "print its persistent home directory");
     row("libs [OS]", "scan this host, print its library file list");
+    row("desktop [install|remove]", "menu entries for profiles with [desktop] launcher = yes");
 
     head("NETWORK (wireguard)");
     row("net-test PROFILE", "test the kill switch");
@@ -68,6 +69,7 @@ void print_usage(FILE* f) {
     head("OPTIONS");
     row("-y, --yes", "don't ask before mounting the working tree");
     row("--cwd=DIR, --no-cwd", "mount DIR / mount no working tree");
+    row("--open=PATH", "run: mount that file (or directory) read-write, pass its path to the command");
     row("--instance=NAME", "use this profile's NAME state dir, e.g. claude@work");
     row("--net=none|pasta|host|wireguard", "override the profile's network mode");
     row("--allow=HOST,...", "pasta: reach only these hosts");
@@ -130,6 +132,10 @@ Cli parse_args(const std::string& cmd, const Strings& rest) {
         }
         else if (a.rfind("--wg=", 0) == 0) c.run.wg_conf = a.substr(5);
         else if (a.rfind("--cwd=", 0) == 0) c.run.cwd = a.substr(6);
+        else if (a.rfind("--open=", 0) == 0) {
+            // `--open=` alone is what a desktop entry's `--open=%f` becomes when no file was opened: nothing to mount.
+            if (a.size() > 7) c.run.opens.push_back((fs::current_path() / a.substr(7)).lexically_normal().string());   // made absolute here, once
+        }
         else if (a.rfind("--instance=", 0) == 0) {
             if (c.run.instance) throw Error("give the instance once: PROFILE@INSTANCE or --instance=NAME");
             c.run.instance = a.substr(11);

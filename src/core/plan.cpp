@@ -440,6 +440,16 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
         }
     }
 
+    // -- --open files (single-file mode): after the working tree, so one inside it is bound over that bind ------------
+    // (A directory you open is not here: resolve_opens made it the working tree above.)
+    for (const auto& f : c.open_files) {
+        c.policy->check_file(f);
+        // A .git entry is read-only when the tree is mounted; this bind would silently make one writable again.
+        if (p.git_protect && std::any_of(f.begin(), f.end(), [](const fs::path& part) { return part == ".git"; }))
+            throw PolicyError(cat("--open: '", f.string(), "' is inside a .git directory, which this profile protects"));
+        b.bind(f, f);
+    }
+
     // -- display / audio / clipboard -------------------------------------------
     if (c.display) {                                   // protocol-neutral: binds and variables, whatever X11 or Wayland needs
         for (const auto& d : c.display->binds) {
@@ -542,6 +552,7 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
     // sandbox's. install_dep() therefore turns this off for the whole script.
     if (c.expand_command)
         for (auto& w : cmd) w = expand(w, vc);
+    for (const auto& a : c.open_args) cmd.push_back(a);   // after expansion: a name is data, never expanded; absolute, so never an option
     if (c.display && !c.display->background.empty()) {   // X11: the window manager; nothing for Wayland
         Strings wrapped = {"/bin/sh", "-c", c.display->background + " & exec \"$@\"", "holdfast"};
         wrapped.insert(wrapped.end(), cmd.begin(), cmd.end());

@@ -185,6 +185,42 @@ static std::string join_ports(const std::vector<int>& ports) {
     return join(words, ",");
 }
 
+OpenPlan resolve_opens(const Profile& p, const Strings& opens, const Policy& policy) {
+    OpenPlan r;
+    struct Item { fs::path real; bool in_tree; };
+    std::vector<Item> items;
+    for (const auto& arg : opens) {
+        std::error_code ec;
+        const fs::path real = fs::canonical(arg, ec);        // follows symlinks: the policy sees what would really be mounted
+        if (ec) throw Error("--open: no such file or directory: " + arg);
+        const bool is_dir = fs::is_directory(real);
+        if (!is_dir && !fs::is_regular_file(real)) throw Error("--open: not a regular file or directory: " + real.string());
+        if (is_dir && !p.desktop_open_dir)
+            throw Error("--open: '" + real.string() + "' is a directory; profile '" + p.name + "' opens single files only (set [desktop] open_mount = dir to allow directories)");
+        bool in_tree = false;
+        if (p.desktop_open_dir) {
+            const fs::path dir = is_dir ? real : real.parent_path();
+            try {
+                policy.check_dir(dir);
+                if (r.tree && *r.tree != dir) throw Error("--open: with open_mount = dir every path must be in one directory ('" + r.tree->string() + "' and '" + dir.string() + "')");
+                r.tree = dir;
+                in_tree = true;
+            } catch (const PolicyError& e) {
+                if (is_dir) throw;                           // a directory you named and we refuse: say so
+                log::warn(cat("--open: not mounting the directory (", e.what(), "); only the file itself is mounted"));
+            }
+        }
+        if (!in_tree) r.files.push_back(real);
+        items.push_back({real, in_tree});
+    }
+    for (const auto& it : items) {
+        if (!it.in_tree) { r.args.push_back(it.real.string()); continue; }
+        const fs::path rel = fs::relative(it.real, *r.tree);
+        r.args.push_back(rel == "." ? p.cwd_dest : (fs::path(p.cwd_dest) / rel).string());   // as seen under the working tree
+    }
+    return r;
+}
+
 Strings debug_shell(const Profile& p) {
     if (p.root == RootMode::Bundle)   // constant script, nothing interpolated
         return {"/bin/sh", "-c", "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi"};
@@ -246,8 +282,13 @@ int run_profile(Profile p, RunOptions o) {
     }
 
     // -- working tree ------------------------------------------------------------
+    const OpenPlan op = resolve_opens(p, o.opens, *pr.policy);
+    if (op.tree && o.cwd) throw Error("--open of a directory and --cwd both choose the working tree; give one");
     CwdMode cm = o.no_cwd ? CwdMode::None : (o.yes || o.cwd ? CwdMode::Yes : p.cwd);
     fs::path cwd = o.cwd ? canon(*o.cwd) : canon(fs::current_path());
+    // What you open is the working tree, and it beats --no-cwd and the prompt: you named it, and a launcher passes
+    // --no-cwd only so that its own start directory ($HOME) is not offered.
+    if (op.tree) { cwd = *op.tree; cm = CwdMode::Yes; }
     bool mount_cwd = false;
     if (cm != CwdMode::None) {
         pr.policy->check_cwd(cwd);   // throws PolicyError for $HOME, /, media roots, denied trees...
@@ -263,6 +304,7 @@ int run_profile(Profile p, RunOptions o) {
     PlanCtx c;
     c.user = pr.user; c.paths = pr.paths; c.policy = pr.policy.get(); c.session = sd.path;
     c.cwd = cwd; c.mount_cwd = mount_cwd; c.command_override = o.command;
+    c.open_files = op.files; c.open_args = op.args;
     c.expand_command = o.expand_command;
     c.dry = o.dry;
     c.userns_disable_supported = pr.ver.at_least(0, 8, 0);

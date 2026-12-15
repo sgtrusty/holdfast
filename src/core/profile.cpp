@@ -235,6 +235,33 @@ Profile parse_profile(const std::string& text, const std::string& o) {
             else bad(l, o, "unknown key");
         } else if (s == "git") {
             if (k == "protect") p.git_protect = as_bool(l, o); else bad(l, o, "unknown key");
+        } else if (s == "desktop") {
+            if (k == "launcher") p.desktop_launcher = as_bool(l, o);
+            else if (k == "terminal") p.desktop_terminal = as_bool(l, o);
+            else if (k == "open_mount") {
+                const std::string x = lower(v);
+                if (x == "file") p.desktop_open_dir = false;
+                else if (x == "dir") p.desktop_open_dir = true;   // wider: the whole directory of an opened file is writable
+                else bad(l, o, "expected file|dir");
+            }
+            else if (k == "mime") {
+                // Lands in MimeType=, where ';' separates entries: only plain type/subtype words get through.
+                static const std::regex mime_ok("^[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*$");
+                Strings words;
+                append_words(words, v);
+                if (words.empty()) bad(l, o, "expected one or more MIME types, e.g. text/markdown");
+                for (auto& w : words) {
+                    if (!std::regex_match(w, mime_ok)) bad(l, o, "invalid MIME type: " + w);
+                    p.desktop_mime.push_back(w);
+                }
+            }
+            else if (k == "title") {
+                // It lands in a .desktop file, where a newline would start a new key (e.g. Exec=).
+                if (v.empty() || v.size() > 64) bad(l, o, "title must be 1-64 characters");
+                for (unsigned char c : v)
+                    if (c < 0x20 || c == 0x7f) bad(l, o, "title must not contain control characters");
+                p.desktop_title = v;
+            } else bad(l, o, "unknown key");
         } else if (s == "fonts") {
             if (k == "allow") append_words(p.font_families, v);
             else if (k == "fallback") {
@@ -299,6 +326,16 @@ fs::path find_profile(const std::string& n, const std::string& home) {
     for (const auto& r : data_roots(home)) cands.push_back(cat(r, "/profile/", n, ".profile"));   // shipped/shared data dirs
     for (auto& c : cands) if (fs::is_regular_file(c)) return c;
     throw Error(cat("profile '", n, "' not found; searched:\n  ", join(cands, "\n  ")));
+}
+
+
+Strings profile_dirs(const std::string& home) {
+    Strings dirs;
+    if (const char* e = std::getenv("HOLDFAST_PROFILES")) dirs.push_back(e);
+    if (!home.empty()) dirs.push_back(home + "/.config/holdfast/profiles");
+    dirs.push_back("/etc/holdfast/profiles");
+    for (const auto& r : data_roots(home)) dirs.push_back(r + "/profile");
+    return dirs;
 }
 
 }  // namespace hf

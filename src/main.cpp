@@ -9,6 +9,7 @@
 #include "cli/doctor.hpp"
 #include "core/bundle.hpp"
 #include "core/datadefs.hpp"
+#include "core/desktop.hpp"
 #include "core/libs_cmd.hpp"
 #include "core/session.hpp"
 #include "util/log.hpp"
@@ -78,11 +79,7 @@ static int cmd_list(const Strings& a, bool verbose) {
         else throw Error("usage: holdfast list [host|bundle|libs|os|deps|displays] [-v]");
         filter = true;
     }
-    Strings dirs;
-    if (const char* e = std::getenv("HOLDFAST_PROFILES")) dirs.push_back(e);
-    if (!home.empty()) dirs.push_back(home + "/.config/holdfast/profiles");
-    dirs.push_back("/etc/holdfast/profiles");
-    for (const auto& r : roots) dirs.push_back(r + "/profile");
+    const Strings dirs = profile_dirs(home);
     std::set<std::string> seen;
     for (auto& d : dirs) {
         std::error_code ec;
@@ -142,10 +139,13 @@ int main(int argc, char** argv) {
         RunOptions& o = cli.run;
         const Strings& pos = cli.pos;
 
+        if (!o.opens.empty() && cmd != "run" && cmd != "print") throw Error("--open applies to `run` and `print`");
+        if (o.opens.size() > 8) throw Error("--open: at most 8 paths");
         if (o.debug && cmd != "run" && cmd != "print") throw Error("--debug applies to `run` (open a shell in the sandbox) and `print` (show how)");
 
         if (cmd == "list") return cmd_list(pos, cli.verbose);
         if (cmd == "instances") return cmd_instances(pos, cli.verbose);
+        if (cmd == "desktop") return cmd_desktop(pos);
 
         if (cmd == "libs") {
             if (pos.size() > 1 || (cli.check && cli.refresh)) throw Error("usage: holdfast libs [--check|--refresh] [OS]");

@@ -198,6 +198,33 @@ While the sandbox runs, anything in it can sign with the key (so push to anythin
 an `ssh` client inside (`[bin] allow = ssh` and `[libs] use = ssh`) and a route to port 22
 (`[network] ports = 22 443` with an allow list). Bundle userlands are not supported yet.
 
+## [desktop]  `launcher = yes|no` (default `no`) · `terminal = yes|no` (default `no`: `Terminal=true`, for a profile that is a shell with no window of its own) · `open_mount = file|dir` · `mime = TYPE …` (see below) · `title = TEXT` (default `Holdfast: <name>`, 1-64 characters, no control characters)
+Opt in to an application-menu entry. Nothing is written until you run `holdfast desktop install`, which writes
+`$XDG_DATA_HOME/applications/holdfast-NAME.desktop` (default `~/.local/share/applications`) for every profile with
+`launcher = yes`, and removes entries of profiles that no longer opt in. `holdfast desktop` lists what it would write;
+`holdfast desktop remove` deletes every entry it wrote. It only touches files that carry its marker first line. The entry
+runs `<this binary> run NAME`.
+
+`mime = text/markdown …` makes the entry open files: it adds `MimeType=` and `--open=%f` to `Exec`. `holdfast run PROFILE
+--open=PATH` (repeatable, at most 8) mounts what you name read-write at its own path and appends the path to the command.
+Careful: the path becomes an argument of the profile's `command`, so use it only with a program that opens what it is given.
+
+`open_mount = file|dir` (default `file`) decides how much comes with it:
+- `file`: exactly that one regular file, nothing around it. A directory is refused. holdfast also refuses a file that you
+  do not own, that is executable, that has other hard links, that sits under a denied path or a protected `.git`, under
+  `~/.config/autostart`, `.config/systemd`, `.local/bin`, `.local/share/applications` or an editor config dir, or that is a
+  dotfile directly in `$HOME`: anything the host would later run. Symlinks are judged by their target. An editor that
+  saves by renaming a new file over the old one cannot do that to a single mounted file.
+- `dir`: the directory becomes the **working tree**, exactly as `--cwd=DIR` (mounted at `[profile] cwd_dest`, `.git`
+  entries read-only when `[git] protect = yes`), so editors can write swap files and save by rename. An opened file brings
+  its directory and is passed as `/shared/NAME`; an opened directory is passed as `/shared`. All paths must be in one
+  directory. The directory must be yours and never `$HOME`, `/`, a denied tree, a system path, or one that is or contains
+  `~/.config/autostart`, `.local/bin` and the other places listed above (so not `~/.config` or `~/.local` either). If the
+  directory of a *file* is refused, holdfast warns and mounts only the file. It overrides `--no-cwd` and the `cwd` prompt
+  (you named it); combining it with `--cwd` is an error.
+
+Launcher entries pass `--no-cwd`: they start in `$HOME`, which can never be a working tree.
+`holdfast desktop install` does not make a profile the default opener: do that yourself, e.g. `xdg-mime default holdfast-NAME.desktop text/markdown`.
 ## [git]  `protect = yes|no` – re-bind every `.git` read-only under the mounted tree.
 ## [fonts]  `allow = family …` – substring match on font file paths; only these are visible.
 `fallback = error|any` (default `error`): with `any`, when none of the allowed families is installed, every font file under the

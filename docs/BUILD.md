@@ -12,7 +12,9 @@ curl -fsSL "https://github.com/10per5/predep/releases/latest/download/predep-lin
 predep                # build the holdfast binary            -> bin/holdfast
 predep check          # build + unit tests                   (zero warnings is the bar)
 predep e2e            # real-bwrap smoke test (non-root, needs userns)
-sudo predep install   # optional; installs the binary, data/ (profiles, libs, os) and docs
+predep install        # optional; installs the binary, data/ (profiles, libs, os) and docs under /opt/holdfast. Run it as
+                      # yourself: predep refuses sudo and asks for it only for the copies that need it (/opt).
+holdfast desktop install   # optional; menu entries for profiles with `[desktop] launcher = yes` (see PROFILE_REFERENCE)
 ```
 
 Or directly: `premake5 gmake && make config=release -j$(nproc) && ./bin/holdfast_tests`.

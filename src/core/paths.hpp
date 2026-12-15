@@ -74,6 +74,13 @@ public:
     void deny_path(const fs::path& p);
     // Throws PolicyError when `dir` must never be mounted as the working tree.
     void check_cwd(const fs::path& dir) const;
+    // Throws PolicyError when `file` (canonical) must not be mounted read-write because the caller named it with
+    // `--open`. Stricter than check_bind: a writable file the host later EXECUTES (shell rc, autostart, ~/.local/bin,
+    // user units, desktop entries, anything with an exec bit) is a way out of the sandbox, and so is a hard link to
+    // a file somewhere else.
+    void check_file(const fs::path& file) const;
+    // Same idea for the directory `--open` makes the working tree (`[desktop] open_mount = dir`): check_cwd plus the places the host runs.
+    void check_dir(const fs::path& dir) const;
     const std::vector<fs::path>& deny() const { return deny_; }
     bool is_sensitive_root(const fs::path& p) const;
 private:

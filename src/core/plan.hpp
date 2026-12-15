@@ -18,6 +18,8 @@ struct PlanCtx {
     std::vector<fs::path> cameras;    // device nodes offered to a `camera = v4l2` profile (see find_cameras)
     fs::path portal_bus;              // the filtered session bus of `screencast = portal`; empty = none
     Strings command_override;
+    std::vector<fs::path> open_files;  // --open (single-file mode): bound read-write at their own path, canonical, checked again here
+    Strings open_args;                // ... and appended to the command, in the order given
     bool expand_command = true;       // expand $VAR/~/ in the command words; false for profile-author shell (dep `run` lines)
     bool userns_disable_supported = false;
     bool network = false;             // sandbox shares a (possibly netns-restricted) network

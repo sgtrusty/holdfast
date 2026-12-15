@@ -49,7 +49,7 @@ holdfast print|check PROFILE                holdfast net-test PROFILE | net-clea
 holdfast list [host|bundle|libs|os|deps|displays]
 holdfast instances PROFILE                  holdfast path PROFILE[@INSTANCE]
 holdfast doctor | help | version
-opts: --net=none|pasta|host|wireguard --allow=HOST,... --lan --wg=FILE --cwd=DIR --no-cwd -y -n/--dry-run --refresh --check -v
+opts: --net=none|pasta|host|wireguard --allow=HOST,... --lan --wg=FILE --cwd=DIR --no-cwd --open=PATH -y -n/--dry-run --refresh --check -v
 ```
 There is no bundle or purge command: a bundle profile sets its userland up on first `run`, and state is plain folders
 under the data dir that you can inspect or delete (`doctor` prints the location). Details: `docs/CONCEPTS.md`, `src/cli/args.cpp`.

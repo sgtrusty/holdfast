@@ -21,12 +21,24 @@ struct RunOptions {
     bool lan = false;                   // --lan: as [network] lan = yes
     std::optional<std::string> wg_conf;
     std::optional<std::string> instance;   // --instance=NAME / PROFILE@NAME: a named state dir ("default" when unset)
+    Strings opens;                      // --open=PATH (file or directory): mounted read-write at its own path, its path appended to the command
     Strings command;                    // overrides [profile] command
 };
 
 // Profile sanity checks that don't need root or a display. Throws ProfileError.
 void validate_profile(const Profile& p, bool has_command_override);
 
+
+// What `--open PATH ...` asks for, decided against the profile. The directory case is not a second mount mechanism:
+// it is the working tree (as `--cwd=DIR`), so it is mounted at [profile] cwd_dest with the same checks and `.git` rule.
+struct OpenPlan {
+    std::optional<fs::path> tree;   // [desktop] open_mount = dir: becomes the working tree
+    std::vector<fs::path> files;    // bound one by one: open_mount = file (the default), or the directory was refused
+    Strings args;                   // appended to the command, as the sandbox sees them (under cwd_dest for the tree)
+};
+// Canonical paths, policy-checked. Throws Error/PolicyError. `open_mount = file` refuses a directory; `dir` needs every
+// path in one directory, and a directory the policy refuses falls back to the one file (narrower, never wider).
+OpenPlan resolve_opens(const Profile& p, const Strings& opens, const Policy& policy);
 // Apply --instance / PROFILE@INSTANCE (RunOptions::instance) to a loaded profile; throws on a name that cannot be a
 // directory. run/print/net-test call it themselves; check calls it before validating.
 void apply_instance(Profile& p, const RunOptions& o);

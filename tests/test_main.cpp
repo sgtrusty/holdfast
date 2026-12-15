@@ -19,6 +19,7 @@
 #include "cli/args.hpp"
 #include "cli/doctor.hpp"
 #include "util/style.hpp"
+#include "core/desktop.hpp"
 #include "core/plan.hpp"
 #include "core/session.hpp"
 #include "core/toolimg.hpp"
@@ -1061,6 +1062,9 @@ int main() {
         Cli n = parse_args("print", {"-n", "--no-cwd", "--wg=/x.conf", "p"});
         CHECK(n.run.dry && n.run.no_cwd && n.run.wg_conf == std::string("/x.conf"));
         for (const char* net : {"none", "pasta", "host", "wireguard"}) CHECK(parse_args("run", {std::string("--net=") + net, "p"}).run.net.has_value());
+        Cli f = parse_args("run", {"--open=docs/a.md", "--open=/abs/../b.md", "--open=", "p"});
+        CHECK(f.run.opens.size() == 2 && f.run.opens[0] == (fs::current_path() / "docs/a.md").string() && f.run.opens[1] == "/b.md");
+        CHECK(parse_args("run", {"--open=", "p"}).run.opens.empty());               // what a desktop entry's `--open=%f` is with no file
         THROWS(Error, parse_args("run", {"--bogus", "p"}));
         THROWS(Error, parse_args("run", {"--net=bogus", "p"}));
         CHECK(!handle_meta({"run"}).has_value());                                    // real commands are not meta commands
@@ -1613,6 +1617,69 @@ int main() {
         fs::remove_all(d);
     });
 
+    test("profile: [desktop] launcher is opt-in and the title is strict", [] {
+        const std::string head = "[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n";
+        Profile off = parse_profile(head, "t");
+        CHECK(!off.desktop_launcher && off.desktop_title.empty());
+        Profile on = parse_profile(head + "[desktop]\nlauncher = yes\ntitle = Holdfast: t\n", "t");
+        CHECK(on.desktop_launcher && on.desktop_title == "Holdfast: t");
+        THROWS(ProfileError, parse_profile(head + "[desktop]\nlauncher = maybe\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[desktop]\nexec = rm -rf ~\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[desktop]\ntitle =\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[desktop]\ntitle = " + std::string(65, 'x') + "\n", "t"));
+    });
+
+    test("desktop: entry text is fixed, opt-in only, and refuses unsafe input", [] {
+        const std::string head = "[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n";
+        const Profile off = parse_profile(head, "t");
+        THROWS(Error, render_desktop(off, "/opt/holdfast/bin/holdfast"));
+        const Profile on = parse_profile(head + "[desktop]\nlauncher = yes\n", "t");
+        const std::string t = render_desktop(on, "/opt/holdfast/bin/holdfast");
+        CHECK(t.find("\nName=Holdfast: t\n") != std::string::npos);
+        CHECK(t.find("\nExec=/opt/holdfast/bin/holdfast run t --no-cwd\n") != std::string::npos);
+        CHECK(t.find("MimeType") == std::string::npos);                       // no file argument yet: no MIME claims
+        CHECK(t.find("\nTerminal=false\n") != std::string::npos);
+        const Profile tty = parse_profile(head + "[desktop]\nlauncher = yes\nterminal = yes\n", "t");
+        CHECK(render_desktop(tty, "/opt/holdfast/bin/holdfast").find("\nTerminal=true\n") != std::string::npos);
+        THROWS(ProfileError, parse_profile(head + "[desktop]\nterminal = sometimes\n", "t"));
+        const Profile md = parse_profile(head + "[desktop]\nlauncher = yes\nmime = text/markdown text/x-markdown\n", "t");
+        const std::string mt = render_desktop(md, "/opt/holdfast/bin/holdfast");
+        CHECK(mt.find("\nExec=/opt/holdfast/bin/holdfast run t --no-cwd --open=%f\n") != std::string::npos);
+        CHECK(mt.find("\nMimeType=text/markdown;text/x-markdown;\n") != std::string::npos);
+        THROWS(ProfileError, parse_profile(head + "[desktop]\nmime = text/markdown;x-scheme-handler/http\n", "t"));   // no smuggled entries
+        THROWS(ProfileError, parse_profile(head + "[desktop]\nmime = markdown\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[desktop]\nmime =\n", "t"));
+        CHECK(t.rfind("# Written by `holdfast desktop`", 0) == 0);            // the marker install/remove rely on
+        THROWS(Error, render_desktop(on, "/opt/hold fast/holdfast"));          // not escaped, refused
+        THROWS(Error, render_desktop(on, "relative/holdfast"));
+        Profile bad = on; bad.name = "t\nExec=rm";
+        THROWS(Error, render_desktop(bad, "/opt/holdfast/bin/holdfast"));
+        CHECK(!profile_dirs("/home/x").empty());
+        THROWS(Error, cmd_desktop({"frobnicate"}));
+    });
+
+    test("--open: only a plain document of yours is mounted read-write", [] {
+        char tmpl[] = "/tmp/hf-file-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        User u; u.uid = getuid(); u.gid = getgid(); u.name = "t"; u.home = d + "/home"; u.runtime_dir = d + "/run";
+        fs::create_directories(u.home / "docs"); fs::create_directories(u.home / ".config/autostart");
+        fs::create_directories(u.home / ".ssh"); fs::create_directories(u.home / ".local/bin");
+        auto mk = [&](const fs::path& f, mode_t m) { write_file(f, "x", m); ::chmod(f.c_str(), m); return f; };
+        Policy pol(u, {});
+        pol.check_file(mk(u.home / "docs/a.md", 0644));                                         // the normal case
+        THROWS(PolicyError, pol.check_file(mk(u.home / "docs/run.sh", 0755)));                   // exec bit
+        THROWS(PolicyError, pol.check_file(mk(u.home / ".bashrc", 0644)));                       // dotfile in $HOME
+        THROWS(PolicyError, pol.check_file(mk(u.home / ".config/autostart/x.desktop", 0644)));   // run at login
+        THROWS(PolicyError, pol.check_file(mk(u.home / ".local/bin/tool", 0644)));
+        THROWS(PolicyError, pol.check_file(mk(u.home / ".ssh/config", 0644)));                   // the normal deny list still applies
+        fs::create_hard_link(u.home / "docs/a.md", u.home / "docs/b.md");
+        THROWS(PolicyError, pol.check_file(u.home / "docs/b.md"));                               // another name for the same file
+        fs::create_symlink(u.home / ".ssh/config", u.home / "docs/link.md");
+        THROWS(PolicyError, pol.check_file(fs::canonical(u.home / "docs/link.md")));             // a symlink is judged by its target
+        THROWS(PolicyError, pol.check_file(u.home / "docs"));                                    // a directory is not a file
+        fs::remove_all(d);
+    });
+
     test("profile: camera and screencast are off unless asked for", [] {
         const std::string head = "[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n";
         Profile off = parse_profile(head, "t");
@@ -1687,6 +1754,94 @@ int main() {
         const Strings h = build_plan(on, c).b.args();
         CHECK(has_seq(h, {"--dev-bind", cam0.string(), cam0.string()}) && !has_seq(h, {"--dev-bind", cam1.string(), cam1.string()}));
         fs::remove_all(d);
+    });
+
+    test("plan: --open binds a single file at its own path and appends it to the command", [] {
+        char tmpl[] = "/tmp/hf-plan-file-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.uid = getuid(); u.home = d + "/home"; fs::create_directories(u.home / "docs");
+        u.runtime_dir = d + "/run";
+        const fs::path doc = fs::canonical(u.home) / "docs/a.md";
+        write_file(doc, "x", 0644);
+        const std::string head = "[profile]\nname=t\ncommand=sh -c ed\n[bin]\nallow = sh\n[fs]\nlibs=full\n";
+        Policy pol(u, {});
+        PlanCtx c; c.user = u; c.paths = make_paths(u, "t"); c.paths.data = d + "/data"; c.paths.home = d + "/data/home";
+        c.policy = &pol; c.session = d + "/sess"; fs::create_directories(c.session);
+        const Profile p = parse_profile(head, "t");
+        const Strings none = build_plan(p, c).b.args();
+        CHECK(!has_seq(none, {"--bind", doc.string(), doc.string()}));                      // no --open: nothing extra
+        c.open_files = {doc}; c.open_args = {doc.string()};
+        const Plan fp = build_plan(p, c);
+        const Strings& a = fp.b.args();
+        CHECK(has_seq(a, {"--bind", doc.string(), doc.string()}));                          // that file, rw, same path
+        const Strings& cmd = fp.b.cmd();
+        CHECK(cmd.size() == 4 && cmd[2] == "ed" && cmd[3] == doc.string());                 // last argv word, after the command
+        CHECK(std::count(a.begin(), a.end(), "--bind") == std::count(none.begin(), none.end(), "--bind") + 1);   // and nothing else
+        fs::create_directories(u.home / "r/.git"); write_file(u.home / "r/.git/config", "x", 0644);
+        c.open_files = {fs::canonical(u.home / "r/.git/config")};
+        THROWS(PolicyError, build_plan(p, c));                                              // inside a protected .git
+        c.open_files = {fs::canonical(u.home) / ".bashrc"};
+        write_file(c.open_files[0], "x", 0644);
+        THROWS(PolicyError, build_plan(p, c));                                              // the host would run it at login
+        fs::remove_all(d);
+    });
+
+    test("--open: a directory becomes the working tree, and the argument is the path the sandbox sees", [] {
+        char tmpl[] = "/tmp/hf-open-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        User u; u.uid = getuid(); u.gid = getgid(); u.name = "t"; u.home = d + "/home"; u.runtime_dir = d + "/run";
+        for (const char* s : {"docs/sub", "other"}) fs::create_directories(u.home / s);
+        const fs::path h = fs::canonical(u.home);
+        for (const char* f : {"docs/a.md", "docs/sub/b.md", "other/c.md", "top.md"}) write_file(h / f, "x", 0644);
+        Policy pol(u, {});
+        const std::string head = "[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n";
+        const Profile single = parse_profile(head, "t");
+        const Profile wide = parse_profile(head + "[desktop]\nopen_mount = dir\n", "t");
+
+        const OpenPlan s = resolve_opens(single, {(h / "docs/a.md").string()}, pol);          // default: just that file
+        CHECK(!s.tree && s.files.size() == 1 && s.args == Strings{(h / "docs/a.md").string()});
+        THROWS(Error, resolve_opens(single, {(h / "docs").string()}, pol));                   // a directory needs open_mount = dir
+        THROWS(Error, resolve_opens(single, {(h / "nope.md").string()}, pol));
+
+        const OpenPlan f = resolve_opens(wide, {(h / "docs/a.md").string()}, pol);
+        CHECK(f.tree == h / "docs" && f.files.empty() && f.args == Strings{"/shared/a.md"});   // its directory, seen under cwd_dest
+        const OpenPlan sub = resolve_opens(wide, {(h / "docs/sub/b.md").string()}, pol);
+        CHECK(sub.tree == h / "docs/sub" && sub.args == Strings{"/shared/b.md"});
+        const OpenPlan dir = resolve_opens(wide, {(h / "docs").string()}, pol);
+        CHECK(dir.tree == h / "docs" && dir.args == Strings{"/shared"});                       // opening the directory itself
+        THROWS(Error, resolve_opens(wide, {(h / "docs/a.md").string(), (h / "other/c.md").string()}, pol));   // one tree only
+        THROWS(PolicyError, resolve_opens(wide, {h.string()}, pol));                           // $HOME is never a working tree
+        const OpenPlan top = resolve_opens(wide, {(h / "top.md").string()}, pol);             // its directory is $HOME: just the file
+        CHECK(!top.tree && top.files.size() == 1);
+        fs::remove_all(d);
+    });
+
+    test("--open: a directory is judged like a working tree, plus the places the host runs", [] {
+        char tmpl[] = "/tmp/hf-dir-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        User u; u.uid = getuid(); u.gid = getgid(); u.name = "t"; u.home = d + "/home"; u.runtime_dir = d + "/run";
+        for (const char* s : {"docs", ".config/autostart", ".config/app", ".ssh", ".local/bin", ".local/share/notes"})
+            fs::create_directories(u.home / s);
+        Policy pol(u, {});
+        pol.check_dir(u.home / "docs");                                                     // the normal case
+        pol.check_dir(u.home / ".local/share/notes");
+        THROWS(PolicyError, pol.check_dir(u.home));                                         // $HOME
+        THROWS(PolicyError, pol.check_dir(u.home / ".ssh"));                                // the deny list
+        THROWS(PolicyError, pol.check_dir(u.home / ".config"));                             // holds autostart
+        THROWS(PolicyError, pol.check_dir(u.home / ".config/autostart"));
+        THROWS(PolicyError, pol.check_dir(u.home / ".local/bin"));
+        THROWS(PolicyError, pol.check_dir(u.home / ".local"));                              // holds .local/bin
+        THROWS(PolicyError, pol.check_dir(u.home / "docs/missing"));
+        fs::remove_all(d);
+    });
+
+    test("profile: [desktop] open_mount is file unless it says dir", [] {
+        const std::string head = "[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n";
+        CHECK(!parse_profile(head, "t").desktop_open_dir);
+        CHECK(!parse_profile(head + "[desktop]\nopen_mount = file\n", "t").desktop_open_dir);
+        CHECK(parse_profile(head + "[desktop]\nopen_mount = dir\n", "t").desktop_open_dir);
+        THROWS(ProfileError, parse_profile(head + "[desktop]\nopen_mount = any\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[desktop]\nopen = dir\n", "t"));                  // the old, vaguer name is gone
     });
 
     test("camera: a name alone never makes a device node", [] {

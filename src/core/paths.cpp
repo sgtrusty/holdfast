@@ -1,6 +1,7 @@
 #include "core/paths.hpp"
 
 #include <glob.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -240,6 +241,53 @@ void Policy::allow_ro(const fs::path& root) { allow_.push_back(root); }
 
 void Policy::check_cwd(const fs::path& dir) const {
     check_bind(dir, true);
+}
+
+// Where the host runs or loads what is written: login/startup files, autostart, user units, ~/.local/bin, desktop
+// entries, editor and git config. A writable mount that reaches one of these is a way out of the sandbox.
+static const char* const kExecLocs[] = {
+    ".config/autostart", ".config/systemd", ".config/environment.d", ".config/fish", ".config/plasma-workspace",
+    ".local/bin", ".local/share/applications", ".local/share/systemd", ".local/share/dbus-1", ".config/git",
+    ".config/nvim", ".vim", ".emacs.d", ".config/Code", ".profile.d",
+};
+
+void Policy::check_file(const fs::path& file) const {
+    check_bind(file, true);
+    const fs::path c = canon(file);
+    struct stat st{};
+    if (::lstat(c.c_str(), &st) != 0 || !S_ISREG(st.st_mode))
+        throw PolicyError(cat("--open: '", c.string(), "' is not a regular file"));
+    if (st.st_uid != user_.uid)
+        throw PolicyError(cat("--open: '", c.string(), "' is not owned by you"));
+    if (st.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH | S_ISUID | S_ISGID))
+        throw PolicyError(cat("--open: '", c.string(), "' is executable; a writable program the host may run is not mounted"));
+    if (st.st_nlink > 1)
+        throw PolicyError(cat("--open: '", c.string(), "' has other hard links, which could be a sensitive file under another name"));
+    // A leading-dot name directly in $HOME is refused wholesale: shell and X startup files are all of that shape
+    // (.bashrc, .zshenv, .profile, .xinitrc, ...), and a document is not.
+    const fs::path h = canon(user_.home);
+    if (c.parent_path() == h && c.filename().string().rfind('.', 0) == 0)
+        throw PolicyError(cat("--open: '", c.string(), "' is a dotfile in your home directory (shell and login startup files live there)"));
+    for (const char* r : kExecLocs)
+        if (path_under(c, canon(h / r)))
+            throw PolicyError(cat("--open: '", c.string(), "' is under ~/", r, ", where the host runs or loads what is written"));
+}
+
+void Policy::check_dir(const fs::path& dir) const {
+    check_cwd(dir);                                          // not $HOME, /, media roots, system paths, denied trees
+    const fs::path c = canon(dir);
+    struct stat st{};
+    if (::lstat(c.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
+        throw PolicyError(cat("--open: '", c.string(), "' is not a directory"));
+    if (st.st_uid != user_.uid)
+        throw PolicyError(cat("--open: '", c.string(), "' is not owned by you"));
+    // Under one of those places, or an ancestor that would take it along (~/.config, ~/.local/share, ~/.local).
+    const fs::path h = canon(user_.home);
+    for (const char* r : kExecLocs) {
+        const fs::path loc = canon(h / r);
+        if (path_under(c, loc) || path_under(loc, c))
+            throw PolicyError(cat("--open: '", c.string(), "' is or contains ~/", r, ", where the host runs or loads what is written"));
+    }
 }
 
 }  // namespace hf

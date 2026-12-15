@@ -122,6 +122,12 @@ struct Profile {
     bool clipboard_sanitize = true;   // strip control chars before the text reaches the host clipboard
     std::string clipboard_path = "/tmp/clip_pipe";
     bool git_protect = true;
+    // [desktop]: opt-in application-menu entry, written by premake5 (see premake5.lua) and installed by predep
+    bool desktop_launcher = false;
+    std::string desktop_title;        // empty = "Holdfast: <name>"
+    bool desktop_terminal = false;    // Terminal=true: the launcher opens a terminal for a profile with no window of its own
+    Strings desktop_mime;             // MimeType=: also turns on `--open=%f` in Exec (the file the desktop hands over is mounted)
+    bool desktop_open_dir = false;    // `open_mount = dir`: --open makes the opened directory (or the opened file's) the working tree; default: that one file only
     Strings font_families;            // [fonts] allow: substring match on font file paths
     bool font_fallback_any = false;   // [fonts] fallback = any: use every installed font when none of `allow` exists
 
@@ -149,5 +155,7 @@ bool valid_instance_name(const std::string& name);
 std::string state_label(const Profile& p);
 // Resolve "name" or a path to a profile file.
 fs::path find_profile(const std::string& name_or_path, const std::string& home);
+// Every directory profiles are looked up in, in search order (first match wins): what `list` and `desktop` walk.
+Strings profile_dirs(const std::string& home);
 
 }  // namespace hf
