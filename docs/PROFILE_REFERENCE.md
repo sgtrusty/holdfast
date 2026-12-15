@@ -198,7 +198,7 @@ While the sandbox runs, anything in it can sign with the key (so push to anythin
 an `ssh` client inside (`[bin] allow = ssh` and `[libs] use = ssh`) and a route to port 22
 (`[network] ports = 22 443` with an allow list). Bundle userlands are not supported yet.
 
-## [desktop]  `launcher = yes|no` (default `no`) · `terminal = yes|no` (default `no`: `Terminal=true`, for a profile that is a shell with no window of its own) · `open_mount = file|dir` · `mime = TYPE …` (see below) · `title = TEXT` (default `Holdfast: <name>`, 1-64 characters, no control characters)
+## [desktop]  `launcher = yes|no` (default `no`) · `terminal = yes|no` (default `no`: `Terminal=true`, for a profile that is a shell with no window of its own) · `open_mount = file|dir` · `mime = TYPE …` (see below) · `icon = NAME` (default `holdfast`: the file `data/icon/NAME.svg` or `.png`, resolved to an absolute `Icon=` path when the entry is written; a missing file skips the entry with that reason)  · `title = TEXT` (default `Holdfast: <name>`, 1-64 characters, no control characters)
 Opt in to an application-menu entry. Nothing is written until you run `holdfast desktop install`, which writes
 `$XDG_DATA_HOME/applications/holdfast-NAME.desktop` (default `~/.local/share/applications`) for every profile with
 `launcher = yes`, and removes entries of profiles that no longer opt in. `holdfast desktop` lists what it would write;

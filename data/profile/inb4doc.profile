@@ -51,7 +51,11 @@ allow_host = yes              # consent: shares your real session
 [desktop]
 launcher = yes
 open_mount = dir
+# Markdown files open in it from the file manager ("Open With"). Without a mime the entry has no %f, and some launchers
+# then append the file anyway, which holdfast rejects ("expected exactly one PROFILE").
+mime     = text/markdown
 title    = Holdfast: inb4doc
+# icon defaults to data/icon/holdfast.svg (holdfast's own); set `icon = NAME` to use another file from data/icon
 
 [git]
 protect = yes

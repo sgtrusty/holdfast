@@ -255,6 +255,12 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                     p.desktop_mime.push_back(w);
                 }
             }
+            else if (k == "icon") {
+                // A data/icon file name, never a path: it is looked up under the data roots, not opened as given.
+                static const std::regex icon_ok("^[a-z0-9][a-z0-9_-]{0,31}$");
+                if (!std::regex_match(v, icon_ok)) bad(l, o, "icon must be the name of a file in data/icon (a-z, 0-9, _ -), no path");
+                p.desktop_icon = v;
+            }
             else if (k == "title") {
                 // It lands in a .desktop file, where a newline would start a new key (e.g. Exec=).
                 if (v.empty() || v.size() > 64) bad(l, o, "title must be 1-64 characters");

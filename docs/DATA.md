@@ -10,6 +10,7 @@ data/
   os/NAME.profile        one OS setup: a bundle's pinned Alpine or Debian + packages, or a host distro's resolved library files
   dep/NAME.profile       one install step for a bundle profile (build or fetch a tool into its $HOME)
   display/NAME.profile   one kind of display: a private Xephyr (+ window manager) or your real session
+  icon/NAME.png          an application-menu icon a profile names with `[desktop] icon = NAME` (.svg also works)
 ```
 
 Every file is a `.profile` in the same INI-style syntax (TOML is a roadmap item; the files will be converted, not

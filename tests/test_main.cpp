@@ -1651,6 +1651,14 @@ int main() {
         THROWS(ProfileError, parse_profile(head + "[desktop]\nmime =\n", "t"));
         CHECK(t.rfind("# Written by `holdfast desktop`", 0) == 0);            // the marker install/remove rely on
         THROWS(Error, render_desktop(on, "/opt/hold fast/holdfast"));          // not escaped, refused
+        const Profile ic = parse_profile(head + "[desktop]\nlauncher = yes\nicon = my-app\n", "t");
+        CHECK(ic.desktop_icon == "my-app");
+        CHECK(render_desktop(ic, "/opt/holdfast/bin/holdfast", "/opt/holdfast/data/icon/my-app.png")
+                  .find("\nIcon=/opt/holdfast/data/icon/my-app.png\nTerminal=false\n") != std::string::npos);
+        CHECK(render_desktop(on, "/opt/holdfast/bin/holdfast").find("Icon=") == std::string::npos);
+        THROWS(Error, render_desktop(ic, "/opt/holdfast/bin/holdfast", "/icons/a b.png"));      // like Exec=: refused, not escaped
+        THROWS(ProfileError, parse_profile(head + "[desktop]\nicon = ../../etc/passwd\n", "t"));  // a name, never a path
+        THROWS(ProfileError, parse_profile(head + "[desktop]\nicon = A\n", "t"));
         THROWS(Error, render_desktop(on, "relative/holdfast"));
         Profile bad = on; bad.name = "t\nExec=rm";
         THROWS(Error, render_desktop(bad, "/opt/holdfast/bin/holdfast"));

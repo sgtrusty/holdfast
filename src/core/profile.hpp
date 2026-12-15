@@ -125,6 +125,7 @@ struct Profile {
     // [desktop]: opt-in application-menu entry, written by premake5 (see premake5.lua) and installed by predep
     bool desktop_launcher = false;
     std::string desktop_title;        // empty = "Holdfast: <name>"
+    std::string desktop_icon;         // NAME of data/icon/NAME.png (or .svg); empty = the shipped "holdfast" icon
     bool desktop_terminal = false;    // Terminal=true: the launcher opens a terminal for a profile with no window of its own
     Strings desktop_mime;             // MimeType=: also turns on `--open=%f` in Exec (the file the desktop hands over is mounted)
     bool desktop_open_dir = false;    // `open_mount = dir`: --open makes the opened directory (or the opened file's) the working tree; default: that one file only

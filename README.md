@@ -1,3 +1,5 @@
+<p align="center"><img src="data/icon/holdfast.svg" alt="holdfast" width="96" height="96"></p>
+
 # holdfast
 
 A small C++20 tool that launches programs inside a **bubblewrap** sandbox whose contents are *declared*, not

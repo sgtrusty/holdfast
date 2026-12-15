@@ -6,7 +6,8 @@ namespace hf {
 
 // The text of the .desktop file for one profile, running `exe run NAME`. Pure (no I/O) so it can be tested. Throws
 // Error if the profile did not opt in, or if `exe` or the name could not be put into an Exec= line safely.
-std::string render_desktop(const Profile& p, const std::string& exe);
+// `icon` is the absolute path of the resolved data/icon file ("" = none).
+std::string render_desktop(const Profile& p, const std::string& exe, const std::string& icon = "");
 
 // The directory the entries go to: $XDG_DATA_HOME/applications (when set, absolute and not root) or
 // <home>/.local/share/applications.

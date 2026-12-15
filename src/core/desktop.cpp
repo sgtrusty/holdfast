@@ -39,6 +39,18 @@ fs::path self_exe() {
     return exe;
 }
 
+// data/icon/NAME.png or .svg under the first data root that has it. Absolute, so the entry needs no icon theme install.
+// A missing file is an error (the entry is skipped with the reason), not a silently iconless launcher.
+std::string find_icon(const std::string& home, const std::string& name) {
+    for (const auto& root : data_roots(home))
+        for (const char* ext : {".png", ".svg"}) {
+            const fs::path f = fs::path(root) / "icon" / (name + ext);
+            std::error_code ec;
+            if (fs::is_regular_file(f, ec)) return fs::weakly_canonical(f, ec).string();
+        }
+    throw Error("icon '" + name + "' not found: add data/icon/" + name + ".png (or .svg)");
+}
+
 // Every opted-in profile, first match wins like `list` (a user copy hides a shipped one). A broken profile file is a
 // warning, not a stop: one typo must not keep the rest of the menu from updating.
 std::vector<Entry> collect(const std::string& home, const fs::path& dir, const std::string& exe) {
@@ -56,7 +68,7 @@ std::vector<Entry> collect(const std::string& home, const fs::path& dir, const s
                 const Profile p = load_profile_file(f);
                 if (!p.desktop_launcher) continue;
                 out.push_back({p.name, p.desktop_title.empty() ? "Holdfast: " + p.name : p.desktop_title,
-                               dir / (kPrefix + p.name + ".desktop"), render_desktop(p, exe)});
+                               dir / (kPrefix + p.name + ".desktop"), render_desktop(p, exe, find_icon(home, p.desktop_icon.empty() ? "holdfast" : p.desktop_icon))});
             } catch (const Error& ex) {
                 log::warn(cat(f.string(), ": skipped: ", ex.what()));
             }
@@ -80,7 +92,7 @@ Strings our_files(const fs::path& dir) {
 
 }  // namespace
 
-std::string render_desktop(const Profile& p, const std::string& exe) {
+std::string render_desktop(const Profile& p, const std::string& exe, const std::string& icon) {
     if (!p.desktop_launcher) throw Error("profile '" + p.name + "' has no [desktop] launcher = yes");
     static const std::regex name_ok("^[a-z0-9][a-z0-9_-]{0,31}$");
     if (!std::regex_match(p.name, name_ok)) throw Error("profile name '" + p.name + "' cannot be used in a launcher");
@@ -90,6 +102,10 @@ std::string render_desktop(const Profile& p, const std::string& exe) {
         throw Error("the holdfast binary path '" + exe + "' has characters a launcher cannot carry; install it under a plain path such as /opt/holdfast/bin");
     const std::string title = p.desktop_title.empty() ? "Holdfast: " + p.name : p.desktop_title;
     if (title.size() > 64 || has_control(title)) throw Error("bad [desktop] title in profile '" + p.name + "'");
+    // Icon= is a plain path too: same rule as Exec=, so an odd file name cannot add a key or a field code.
+    static const std::regex icon_path_ok("^/[A-Za-z0-9/._+-]+$");
+    if (!icon.empty() && !std::regex_match(icon, icon_path_ok))
+        throw Error("the icon path '" + icon + "' has characters a launcher cannot carry");
     std::string mime;
     for (const auto& m : p.desktop_mime) mime += m + ";";
     // --no-cwd: a launcher starts in $HOME, which is never offered as a working tree (it would fail the policy check).
@@ -97,7 +113,7 @@ std::string render_desktop(const Profile& p, const std::string& exe) {
     // nothing and `--open=` is ignored, so a click on the menu entry still just starts the profile.
     return cat(kMarker, "\n[Desktop Entry]\nType=Application\nName=", title, "\nComment=", p.name,
                " inside a holdfast sandbox\nExec=", exe, " run ", p.name, " --no-cwd", mime.empty() ? "" : " --open=%f",
-               mime.empty() ? "" : "\nMimeType=" + mime, "\nTerminal=", p.desktop_terminal ? "true" : "false", "\nCategories=Utility;\n");
+               mime.empty() ? "" : "\nMimeType=" + mime, (icon.empty() ? "" : "\nIcon=" + icon), "\nTerminal=", p.desktop_terminal ? "true" : "false", "\nCategories=Utility;\n");
 }
 
 fs::path desktop_dir(const std::string& home) {
