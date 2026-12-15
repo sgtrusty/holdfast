@@ -120,6 +120,13 @@ Cli parse_args(const std::string& cmd, const Strings& rest) {
         else if (a.rfind("--ssh-key=", 0) == 0) {
             c.run.ssh_key = a.substr(10);
             if (c.run.ssh_key->empty()) throw Error("--ssh-key expects a key name from HOLDFAST_SSH_KEYS, or a path");
+            // A path relative to where you typed it (../keys/k, ./k) is made absolute here, once; a bare name still means
+            // "look it up in $HOLDFAST_SSH_KEYS", and rule files never get this (they must not depend on the cwd).
+#ifndef HOLDFAST_PARANOID_SSH
+            std::string& k = *c.run.ssh_key;
+            if (k.find('/') != std::string::npos && k[0] != '/' && k.rfind("~/", 0) != 0)
+                k = (fs::current_path() / k).lexically_normal().string();
+#endif
         }
         else if (a.rfind("--wg=", 0) == 0) c.run.wg_conf = a.substr(5);
         else if (a.rfind("--cwd=", 0) == 0) c.run.cwd = a.substr(6);

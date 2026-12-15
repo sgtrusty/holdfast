@@ -970,10 +970,20 @@ int main() {
         setenv("HOLDFAST_SSH_KEYS", "relative/dir", 1);
         THROWS(Error, ssh::find_key("work", d));
         unsetenv("HOLDFAST_SSH_KEYS");
+#ifndef HOLDFAST_PARANOID_SSH
         // an absolute or ~/ path needs no HOLDFAST_SSH_KEYS
         CHECK(ssh::find_key(d + "/proj/keys/work", d) == fs::path(d + "/proj/keys/work"));
         CHECK(ssh::find_key("~/proj/keys/work", d) == fs::path(d + "/proj/keys/work"));
         THROWS(Error, ssh::find_key("work", d));
+#endif
+#ifdef HOLDFAST_PARANOID_SSH
+        setenv("HOLDFAST_SSH_KEYS", "~/proj/keys", 1);
+        CHECK(ssh::find_key("work", d) == fs::path(d + "/proj/keys/work"));
+        for (const char* bad : {d.c_str(), "~/proj/keys/work", "../keys/work", "keys/work"})
+            THROWS(Error, ssh::find_key(bad, d));
+        THROWS(Error, ssh::find_key((d + "/proj/keys/work"), d));              // absolute: refused even inside the dir
+        unsetenv("HOLDFAST_SSH_KEYS");
+#endif
         const auto rules = parse_ssh_rules("# c\n~/code/ = personal\n\n" + d + "/code/work = work\n~/code/work/acme/ = ~/proj/keys/work\n", d, "r");
         CHECK(rules.size() == 3);
         CHECK(match_ssh_rule(rules, d + "/code/x")->key == "personal");
@@ -1019,6 +1029,11 @@ int main() {
         CHECK(has_seq(ssh::agent_argv("/s"), {"-P", "/nonexistent/*"}));                  // the host agent loads no libraries
         CHECK(parse_args("run", {"--ssh-key=work", "p"}).run.ssh_key == std::string("work"));
         THROWS(Error, parse_args("run", {"--ssh-key=", "p"}));
+#ifndef HOLDFAST_PARANOID_SSH
+        CHECK(parse_args("run", {"--ssh-key=../keys/k", "p"}).run.ssh_key ==
+              (fs::current_path().parent_path() / "keys/k").string());                      // relative path: resolved against cwd
+        CHECK(parse_args("run", {"--ssh-key=~/k", "p"}).run.ssh_key == std::string("~/k"));
+#endif
         CHECK(!parse_profile("[profile]\nname=t\n", "t").ssh_allow_key);                  // opt-in per profile
         CHECK(parse_profile("[ssh]\nallow_key = yes\n", "t").ssh_allow_key);
         THROWS(ProfileError, parse_profile("[ssh]\nkey = work\n", "t"));

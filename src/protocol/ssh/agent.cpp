@@ -15,9 +15,17 @@
 namespace hf::ssh {
 
 fs::path find_key(const std::string& spec, const fs::path& home) {
+    static const std::regex ok("^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$");
+#ifdef HOLDFAST_PARANOID_SSH
+    // Paranoid build: a key is only ever a plain name inside $HOLDFAST_SSH_KEYS. No absolute, ~/ or relative paths,
+    // so a typo or a ../ can never point the agent at some other key.
+    if (!std::regex_match(spec, ok))
+        throw Error("ssh key: this build (PARANOID_SSH) only takes a file name from HOLDFAST_SSH_KEYS, not a path: " + spec);
+    fs::path key = expand_home(spec, home);   // a plain name has no ~/, so this stays relative
+#else
     fs::path key = expand_home(spec, home);
+#endif
     if (!key.is_absolute()) {
-        static const std::regex ok("^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$");
         if (!std::regex_match(spec, ok))
             throw Error("ssh key: expected a file name in HOLDFAST_SSH_KEYS, or an absolute (or ~/) path: " + spec);
         const auto dir = ssh_keys_dir(home);
