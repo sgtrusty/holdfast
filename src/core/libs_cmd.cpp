@@ -45,8 +45,7 @@ int cmd_libs(const std::string& name_arg, bool check, bool refresh) {
         for (const auto& [src, dst] : resolve_lib(load_lib(ln, roots), pol)) v.push_back(dst.string());
         std::sort(v.begin(), v.end());
         if (v.empty()) {                                                          // an empty [files.*.lib] section would re-parse as absent
-            log::warn(cat("lib '", ln, "': no files resolved on this host (commands not installed?); not recorded"));
-            continue;
+            continue;                                                             // resolve_lib already said why
         }
         fresh[ln] = v;
         log::info(cat("lib ", ln, ": ", v.size(), " files"));

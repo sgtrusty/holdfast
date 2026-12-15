@@ -17,7 +17,10 @@ cwd         = ask             # confirm before mounting the current directory
 concurrent  = yes             # several lazygits at once, sharing this home, like on the host
 
 [bin]
-allow = lazygit git sh ssh
+allow = lazygit git sh bash ssh
+# Commands that git hooks / lazygit custom commands typically call (libs: coreutils, text):
+allow = sha256sum cut tr head tail sort uniq wc cat ls mkdir rm cp mv dirname basename env expr xargs find
+allow = sed grep awk
 # lazygit starts $EDITOR for commit messages and custom commands. Add the tool
 # and a lib that provides it (data/lib/*.profile), e.g.:
 # allow = nvim
@@ -28,7 +31,7 @@ allow = lazygit git sh ssh
 libs = minimal                # bind only lazygit/git/sh and their locked library files
 
 [libs]
-use = git shell ssh           # `git` provides lazygit and git; `shell` provides sh; `ssh` the client
+use = git shell ssh coreutils text         # `git` provides lazygit and git; `shell` provides sh; `ssh` the client
 # `libs = minimal` reads the saved file list for this OS. On a new host (and
 # after an OS upgrade) generate it once, else use `libs = full`:
 #   holdfast libs --refresh        # writes <data dir>/os/<os>.profile

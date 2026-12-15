@@ -83,6 +83,7 @@ std::string replace_all(std::string s, const std::string& from, const std::strin
 struct Collector {
     const Policy& pol;
     std::string lib;                          // for warnings; set by resolve_lib
+    std::set<std::string> skipped;            // optional dependencies missing on this host
     std::vector<fs::path> roots;              // directories bound whole (their contents need no extra binds)
     std::map<std::string, fs::path> binds;    // destination -> host source; std::map order puts parents first
     std::map<std::string, bool> strict;       // host path -> "its dependencies are required, not optional"
@@ -165,8 +166,7 @@ struct Collector {
                 if (required)
                     throw Error(cat("cannot find ", name, " (needed by ", obj.string(), ") in the library search path; "
                                     "set `libs = full` in [fs] to mount the host library directories instead"));
-                log::warn(cat("lib '", lib, "': skipping the dependency ", name, " of ", obj.string(),
-                              ": it is not installed on this host, so that file cannot load here either"));
+                skipped.insert(name);                     // reported once per lib in resolve_lib, not once per file
                 continue;
             }
             add_found(*found, required);
@@ -207,9 +207,10 @@ std::vector<std::pair<fs::path, fs::path>> resolve_lib(const LibDef& d, const Po
     }
     for (const auto& s : support) c.scan(s);
 
+    Strings missing;
     for (const std::string& cmd : d.commands) {
         auto host = which(cmd);
-        if (!host) { log::warn(cat("lib '", d.name, "': command not found on this host, skipped: ", cmd)); continue; }
+        if (!host) { missing.push_back(cmd); continue; }
         c.enqueue(canon(*host), true);
     }
     for (const std::string& pat : d.sonames)
@@ -220,8 +221,15 @@ std::vector<std::pair<fs::path, fs::path>> resolve_lib(const LibDef& d, const Po
             }
 
     c.run();
+    if (!c.skipped.empty()) {
+        Strings deps(c.skipped.begin(), c.skipped.end());
+        log::warn(cat("lib '", d.name, "': skipped ", deps.size(), " dependencies not installed on this host "
+                      "(files needing them cannot load here either): ", join(deps, " ")));
+    }
     std::vector<std::pair<fs::path, fs::path>> out;
     for (const auto& [dst, src] : c.binds) out.emplace_back(src, dst);
+    if (out.empty()) log::warn(cat("lib '", d.name, "': nothing resolved on this host, not recorded", missing.empty() ? "" : cat(" (not installed: ", join(missing, " "), ")")));
+    else if (!missing.empty()) log::warn(cat("lib '", d.name, "': not installed on this host, skipped: ", join(missing, " ")));
     return out;
 }
 
