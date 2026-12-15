@@ -44,6 +44,12 @@ std::string nft_lan_block(const Strings& local);
 std::string network_prefix(const std::string& addr, const std::string& mask);
 Strings local_prefixes();                            // network_prefix of every non-loopback interface address
 
+// Whether the host has an IPv6 default route. Without one pasta cannot carry IPv6, and a client that tries the AAAA
+// address first sees a reset ("Connection refused") instead of falling back quickly.
+bool host_has_ipv6_route();
+// The same map without IPv6 addresses; throws Error when a host would be left with none.
+std::map<std::string, Strings> without_ipv6(const std::map<std::string, Strings>& addrs);
+
 // /etc/hosts lines pinning each name to the addresses the filter lets through.
 std::string pinned_hosts(const std::map<std::string, Strings>& addrs);
 

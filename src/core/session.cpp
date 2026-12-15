@@ -282,7 +282,8 @@ int run_profile(Profile p, RunOptions o) {
             nft = find_nft();
             std::string ruleset;
             if (c.net_filtered) {
-                const auto addrs = resolve_allow(p.net_allow, pr.paths.cache / "pasta-iplist.toml", std::time(nullptr), o.refresh, system_resolve);
+                auto addrs = resolve_allow(p.net_allow, pr.paths.cache / "pasta-iplist.toml", std::time(nullptr), o.refresh, system_resolve);
+                if (!host_has_ipv6_route()) addrs = without_ipv6(addrs);   // narrows the allow list; never widens it
                 c.pinned_hosts = pinned_hosts(addrs);
                 ruleset = nft_ruleset(addrs, p.net_ports);
             } else {

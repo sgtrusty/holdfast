@@ -208,6 +208,36 @@ Strings local_prefixes() {
     return {out.begin(), out.end()};
 }
 
+bool host_has_ipv6_route() {
+    // A default route (destination ::/0) on a non-loopback interface; /proc/net/ipv6_route columns: dest, dest-plen, ... , device.
+    std::error_code ec;
+    if (!fs::exists("/proc/net/ipv6_route", ec)) return false;
+    std::istringstream in(read_file("/proc/net/ipv6_route"));
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream f(line);
+        std::string dest, plen, skip, dev;
+        f >> dest >> plen;
+        for (int i = 0; i < 8; ++i) f >> skip;                 // next hop plen, next hop, metric, refcnt, use, flags
+        f >> dev;
+        if (dest == "00000000000000000000000000000000" && plen == "00" && !dev.empty() && dev != "lo") return true;
+    }
+    return false;
+}
+
+std::map<std::string, Strings> without_ipv6(const std::map<std::string, Strings>& addrs) {
+    std::map<std::string, Strings> out;
+    for (const auto& [host, list] : addrs) {
+        for (const auto& a : list)
+            if (a.find(':') == std::string::npos) out[host].push_back(a);
+        // Fail closed with a clear message rather than pin a name that can never connect.
+        if (out[host].empty())
+            throw Error(cat("net allow: '", host, "' only has IPv6 addresses and this host has no IPv6 route; "
+                            "remove it from [network] allow or run with --net=none"));
+    }
+    return out;
+}
+
 std::string pinned_hosts(const std::map<std::string, Strings>& addrs) {
     std::string s;
     for (const auto& [host, list] : addrs)

@@ -895,10 +895,18 @@ int main() {
         dep.net = NetMode::None;
         CHECK(dep_profile(p, dep).net_allow.empty());
         if (fs::is_directory("data/profile")) {
-            const Strings forges = {"github.com", "codeberg.org", "gitlab.com"};
+            const Strings forges = {"github.com", "codeberg.org", "gitlab.com", "git.sr.ht"};
             for (const char* n : {"lazygit", "lazygit-dev"})
                 CHECK(parse_profile(read_file(std::string("data/profile/") + n + ".profile"), n).net_allow == forges);
         }
+    });
+
+    test("net allow: IPv6 is dropped when the host has no route", [] {
+        const std::map<std::string, Strings> m = {{"git.sr.ht", {"2a03:6000:1813:1337::155", "46.23.81.155"}}};
+        const auto v4 = without_ipv6(m);
+        CHECK(v4.at("git.sr.ht") == Strings{"46.23.81.155"});
+        CHECK(pinned_hosts(v4) == "46.23.81.155 git.sr.ht\n");
+        THROWS(Error, without_ipv6({{"v6only.example.org", {"2606:4700:90:0:f22e:fbec:5bed:a9b9"}}}));
     });
 
     test("net allow: addresses, cache and ruleset", [] {

@@ -59,7 +59,7 @@ dirs = .config/lazygit .local/state/lazygit .ssh   # .ssh holds known_hosts, nev
 # WARNING: anything run in here (git hooks, custom commands) can still send the
 # mounted repository to an account on one of those hosts.
 mode = pasta                  # override per run with --net=none
-allow = github.com codeberg.org gitlab.com
+allow = github.com codeberg.org gitlab.com git.sr.ht
 ports = 22 443
 
 [ssh]
@@ -68,7 +68,7 @@ ports = 22 443
 # WARNING: while it runs, anything in the sandbox can sign in as you with that key (it cannot read the key).
 allow_key = yes
 # The key works only for these servers. For one not yet in ~/.config/holdfast/known_hosts, run asks y/N.
-hosts = github.com codeberg.org gitlab.com
+hosts = github.com codeberg.org gitlab.com git.sr.ht
 
 [git]
 protect = no                  # lazygit must write .git (index, refs, objects)

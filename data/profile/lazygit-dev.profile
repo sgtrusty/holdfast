@@ -30,7 +30,7 @@ user = sandbox
 # WARNING: anything run in here (git hooks, custom commands) can still send the
 # mounted repository to an account on one of those hosts.
 mode = pasta                  # override per run with --net=none
-allow = github.com codeberg.org gitlab.com
+allow = github.com codeberg.org gitlab.com git.sr.ht
 
 [git]
 protect = yes                 # lazygit has to write .git (stage/commit); you opted into that
