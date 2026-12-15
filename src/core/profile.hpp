@@ -1,18 +1,25 @@
 // holdfast - declarative sandbox profile (INI-style, strict: unknown keys fail)
 #pragma once
 #include <utility>
+#include <vector>
 
 #include "util/common.hpp"
 
 namespace hf {
 
 enum class RootMode { Host, Bundle };
-enum class NetMode { None, Host, Pasta, Ivpn };
+enum class Distro { Alpine, Debian };             // what a bundle userland is built from (musl/apk or glibc/apt)
+enum class NetMode { None, Host, Pasta, Wireguard };
 enum class LibsMode { Minimal, Full };
 enum class TermMode { Filter, Passthrough };
 enum class DisplayProtocol { X11, Wayland };       // which display protocol the sandboxed program speaks
-enum class DisplayMode { Host, Nested };           // the host's display server (explicit opt-in) | a private one (X11: Xephyr)
+// Host: the host's display server (explicit opt-in) | Nested: a private one (X11: Xephyr) | Auto: follow the session
+// (host Wayland when one is running, else a private nested X11 server).
+enum class DisplayMode { Host, Nested, Auto };
 enum class CwdMode { None, Ask, Yes };
+enum class AudioMode { None, Pulse, Pipewire };   // which host sound server socket the sandbox may reach
+enum class CameraMode { None, V4l2 };             // whether the host's /dev/video* nodes enter the sandbox
+enum class ScreencastMode { None, Portal };       // may programs ask your desktop's portal to share the screen (Wayland)
 
 struct MountSpec {
     std::string src;       // may contain $VARS / globs, expanded at plan time
@@ -28,7 +35,10 @@ struct DepRecipe {
     std::string os;                // the userland it is built for; the using profile must name the same os
     NetMode net = NetMode::None;   // [network] mode: none (default) or pasta
     Strings needs;                 // commands that must already exist in the userland (its packages come from data/os)
+    Strings packages;              // [dep] packages: apk/apt names installed into a COPY of the userland; the diff becomes the dep
     Strings run;                   // shell lines, run once with the profile's identity and $HOME
+    Strings tool;                  // [install] tool: $HOME-relative dirs the recipe writes (e.g. .local/bin, go); the shared
+                                   // squashfs image packs exactly these, and instances mount them read-only
     std::string digest;            // hash of os+net+needs+run: a changed recipe is detected, never silently re-run
 };
 
@@ -47,9 +57,14 @@ struct DisplayDef {
 struct Profile {
     // [profile]
     std::string name, description;
+    // NOT profile data: chosen per run (PROFILE@NAME / --instance=NAME) and applied by apply_instance(). Every name,
+    // including `default`, gets its own state under <data>/profiles/<name>/instances/.
+    std::string instance = "default";
+    bool name_set = false;              // NOT profile data: [profile] name was present (copied-profile warning)
     RootMode root = RootMode::Host;
     Strings command;
     std::string hostname = "holdfast";
+    bool concurrent = false;       // several sandboxes of one instance may share its home (like several host processes)
     bool new_session = true;       // only used when the terminal is not proxied (see `terminal`)
     TermMode terminal = TermMode::Filter;   // pty proxy that strips dangerous escape sequences
     bool disable_userns = true;
@@ -81,6 +96,9 @@ struct Profile {
 
     // [network]
     NetMode net = NetMode::None;
+    Strings net_allow;             // [network] allow (pasta): only these hosts; empty = any internet host
+    bool net_lan = false;          // [network] lan (pasta): also reach the local network
+    std::vector<int> net_ports = {443};   // [network] ports: TCP ports open to the allowed hosts
     std::string wg_conf, ns_name;
     bool net_verify = true;
     int subnet_octet = 0;          // 0 => derived from ns name
@@ -90,13 +108,22 @@ struct Profile {
     bool allow_host_display = false;   // [display] allow_host: consent when that display is mode = host (it hands over your real session)
     std::optional<DisplayDef> display;   // NOT parsed: resolve_profile_data() fills it from display_use
 
-    // [audio] [clipboard] [git] [fonts]
-    bool audio = false;
+    // [ssh]
+    bool ssh_allow_key = false;    // [ssh] allow_key: this profile accepts --ssh-key=NAME
+    Strings ssh_hosts;             // [ssh] hosts: the only servers a supplied key may sign in to
+
+    // [audio] [camera] [screencast] [clipboard] [git] [fonts]
+    AudioMode audio = AudioMode::None;
+    CameraMode camera = CameraMode::None;
+    ScreencastMode screencast = ScreencastMode::None;
+    Strings camera_instances, screencast_instances;   // `instances =`: only these get it; empty = every instance
     bool clipboard_out = false;
+    bool clipboard_image = false;     // mode = image: the sandbox may also read an IMAGE (never text) from the host clipboard
     bool clipboard_sanitize = true;   // strip control chars before the text reaches the host clipboard
     std::string clipboard_path = "/tmp/clip_pipe";
     bool git_protect = true;
-    Strings font_families;
+    Strings font_families;            // [fonts] allow: substring match on font file paths
+    bool font_fallback_any = false;   // [fonts] fallback = any: use every installed font when none of `allow` exists
 
     // [deps] use: the data/dep recipes installed into this profile's persistent $HOME (bundle mode only).
     Strings dep_use;
@@ -104,15 +131,22 @@ struct Profile {
     // Everything below is NOT parsed from the profile: resolve_profile_data() fills it from the profile's data/os file
     // (bundle kind) and its data/dep recipes, so one OS setup and each install step are declared exactly once.
     std::string bundle_id;         // = the os name; every profile naming the same os shares one userland
+    Distro distro = Distro::Alpine;
     std::string alpine_version;
     std::string alpine_mirror = "https://dl-cdn.alpinelinux.org/alpine";
     std::string alpine_sha256;     // optional pin of the minirootfs tarball
-    Strings apk_packages;
+    std::string debian_url;        // Debian: https URL of one exact rootfs tarball
+    std::string debian_sha256;     // and its required pin
+    Strings os_packages;           // installed with the userland's own package manager
     std::vector<DepRecipe> deps;   // in `use` order
 };
 
 Profile parse_profile(const std::string& text, const std::string& origin);
 Profile load_profile_file(const fs::path& p);
+// An instance name becomes a directory and part of a netns name: [a-z0-9][a-z0-9_-]{0,31}.
+bool valid_instance_name(const std::string& name);
+// "claude" for instance "default", "claude@work" otherwise: what to show in logs and refresh hints.
+std::string state_label(const Profile& p);
 // Resolve "name" or a path to a profile file.
 fs::path find_profile(const std::string& name_or_path, const std::string& home);
 

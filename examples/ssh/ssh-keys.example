@@ -1,0 +1,6 @@
+# Copy to ~/.config/holdfast/ssh-keys and edit. holdfast only reads this file, never writes it.
+# Format:  <folder> = <key name in $HOLDFAST_SSH_KEYS, or a path>
+# The deepest folder that contains the mounted working tree wins.
+~/code/personal/  = personal
+~/code/work/      = work
+~/code/work/acme/ = ~/keys/acme-deploy

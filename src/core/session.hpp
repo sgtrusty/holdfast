@@ -12,19 +12,42 @@ struct RunOptions {
     bool refresh = false;               // bundle profiles: redo a changed userland / the dep recipes first
     bool userland_ready = false;        // the caller (bundle_ensure running a dep) already prepared the userland: do not recurse
     bool debug = false;                 // --debug: an interactive shell in this exact sandbox instead of the profile's command
+    bool expand_command = true;         // expand $VAR/~/ in the command words; false when command is profile-author shell
     std::optional<fs::path> cwd;
     std::optional<NetMode> net;
+    std::optional<std::string> ssh_key; // --ssh-key=NAME|PATH: a private key (a name is looked up in $HOLDFAST_SSH_KEYS)
+    bool no_ssh_key = false;            // --no-ssh-key: ignore the folder rules
+    std::optional<Strings> allow;       // --allow: replaces [network] allow for this run
+    bool lan = false;                   // --lan: as [network] lan = yes
     std::optional<std::string> wg_conf;
+    std::optional<std::string> instance;   // --instance=NAME / PROFILE@NAME: a named state dir ("default" when unset)
     Strings command;                    // overrides [profile] command
 };
 
 // Profile sanity checks that don't need root or a display. Throws ProfileError.
 void validate_profile(const Profile& p, bool has_command_override);
 
+// Apply --instance / PROFILE@INSTANCE (RunOptions::instance) to a loaded profile; throws on a name that cannot be a
+// directory. run/print/net-test call it themselves; check calls it before validating.
+void apply_instance(Profile& p, const RunOptions& o);
+
 // The command `--debug` runs: bash if the profile can run it, else sh. It never adds a binary to the sandbox, because a
 // debug shell that quietly changed what the profile gets would defeat the point. Host mode needs `bash` or `sh` in
-// [bin] allow (Error otherwise); a bundle userland brings its own shell (Alpine: busybox sh, bash if installed).
+// [bin] allow (Error otherwise); a bundle userland brings its own shell (Alpine: busybox sh, bash if installed; Debian: dash, bash).
 Strings debug_shell(const Profile& p);
+
+// Lock on one instance home (RAII). Exclusive by default, shared when the profile is `concurrent`. Throws Error when
+// another sandbox holds a conflicting lock.
+class InstanceLock {
+public:
+    InstanceLock(const fs::path& state, const std::string& label, bool shared);
+    ~InstanceLock();
+    InstanceLock(const InstanceLock&) = delete;
+    InstanceLock& operator=(const InstanceLock&) = delete;
+
+private:
+    int fd_ = -1;
+};
 
 int run_profile(Profile p, RunOptions o);
 int net_test(Profile p, const RunOptions& o);

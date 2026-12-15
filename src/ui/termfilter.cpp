@@ -35,6 +35,28 @@ bool all_numeric(const std::string& params, int max = 1000000) {     // "", "1;2
     for (const std::string& p : split(params, ';')) { int v; if (!p.empty() && !numeric(p, v, max)) return false; }
     return true;
 }
+// Strict: anything outside the alphabet, or data after the padding, yields nothing at all.
+std::string base64_decode(const std::string& s) {
+    std::string out;
+    unsigned acc = 0;
+    int bits = 0;
+    size_t i = 0;
+    for (; i < s.size() && s[i] != '='; ++i) {
+        const char c = s[i];
+        unsigned v;
+        if (c >= 'A' && c <= 'Z') v = static_cast<unsigned>(c - 'A');
+        else if (c >= 'a' && c <= 'z') v = static_cast<unsigned>(c - 'a') + 26;
+        else if (c >= '0' && c <= '9') v = static_cast<unsigned>(c - '0') + 52;
+        else if (c == '+') v = 62;
+        else if (c == '/') v = 63;
+        else return {};
+        acc = (acc << 6) | v;
+        bits += 6;
+        if (bits >= 8) { bits -= 8; out.push_back(static_cast<char>((acc >> bits) & 0xff)); }
+    }
+    if (s.size() - i > 2 || s.find_first_not_of('=', i) != std::string::npos) return {};
+    return out;
+}
 
 }  // namespace
 
@@ -51,7 +73,7 @@ std::string TermFilter::feed(const char* data, size_t n) {
                 if (b == 0x07) finish_osc(out);                       // BEL terminator
                 else if (b == 0x1b) st_ = St::OscEsc;
                 else if (b == 0x18 || b == 0x1a) abort_to_ground();   // CAN/SUB cancel
-                else if (osc_.size() <= kMaxOsc) osc_.push_back(static_cast<char>(b));
+                else if (osc_.size() <= (clipboard_ && osc_.rfind("52;", 0) == 0 ? kMaxClipOsc : kMaxOsc)) osc_.push_back(static_cast<char>(b));
                 else overflow_ = true;
                 break;
             case St::OscEsc:
@@ -234,7 +256,12 @@ void TermFilter::finish_osc(std::string& out) {
         out += "\x1b]2;[sandbox] " + clean + "\x1b\\";
     } else if ((ps == 10 || ps == 11 || ps == 12) && text == "?") {    // colour QUERIES only; setting colours could hide text
         out += "\x1b]" + std::to_string(ps) + ";?\x1b\\";
-    }                                                                  // 52 clipboard, 8 hyperlinks, 7, 9, 99, 133, 777, 1337, ... dropped
+    } else if (ps == 52 && clipboard_) {                               // "52;<selection>;<base64>": kept for the host, never printed
+        const size_t sep = text.find(';');
+        if (sep == std::string::npos || text.find_first_not_of("cpqs01234567") < sep) return;
+        std::string decoded = base64_decode(text.substr(sep + 1));    // "?" (a read request) is not base64: nothing
+        if (!decoded.empty()) copied_ = std::move(decoded);
+    }                                                                  // otherwise 52, 8 hyperlinks, 7, 9, 99, 133, 777, 1337, ... dropped
 }
 
 std::string TermFilter::restore() const {

@@ -1,10 +1,16 @@
 #include "core/plan.hpp"
 
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+
 #include <algorithm>
+#include <regex>
 #include <set>
+#include <vector>
 
 #include "core/launch.hpp"
 #include "core/seccomp.hpp"
+#include "ui/clipboard.hpp"
 #include "util/log.hpp"
 #include "util/sys.hpp"
 
@@ -36,18 +42,39 @@ std::vector<fs::path> find_git_entries(const fs::path& root, size_t cap) {
     return out;
 }
 
+std::vector<fs::path> find_cameras(const fs::path& dev) {
+    static const std::regex node("^video[0-9]{1,3}$");
+    constexpr unsigned kVideo4Linux = 81;                      // the kernel's character major for V4L2
+    std::vector<fs::path> out;
+    std::error_code ec;
+    for (fs::directory_iterator it(dev, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!std::regex_match(it->path().filename().string(), node)) continue;
+        struct stat st{};
+        // A device bind hands over real hardware, so the name is not enough: no symlinks, and the right driver.
+        if (::lstat(it->path().c_str(), &st) != 0 || !S_ISCHR(st.st_mode) || major(st.st_rdev) != kVideo4Linux) continue;
+        out.push_back(it->path());
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 Strings match_font_files(const fs::path& root, const Strings& families, size_t cap) {
     static const std::set<std::string> exts = {".ttf", ".otf", ".ttc", ".woff", ".woff2", ".pcf", ".gz"};
     Strings out;
     std::error_code ec;
     if (!fs::is_directory(root, ec)) return out;
+    // Empty `families` means every font: the explicit fallback when none of a profile's allowed families exists.
     fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
     while (!ec && it != end) {
         std::error_code e2;
         if (it->is_regular_file(e2) && exts.count(lower(it->path().extension().string()))) {
             std::string lp = lower(it->path().string());
-            for (auto& f : families) {
-                if (lp.find(lower(f)) != std::string::npos) { out.push_back(it->path().string()); break; }
+            if (families.empty()) {
+                out.push_back(it->path().string());
+            } else {
+                for (auto& f : families) {
+                    if (lp.find(lower(f)) != std::string::npos) { out.push_back(it->path().string()); break; }
+                }
             }
             if (out.size() >= cap) break;
         }
@@ -73,7 +100,7 @@ void mount_identity(ArgBuilder& b, const Profile& p, const PlanCtx& c) {
                "nobody:x:65534:65534:nobody:/:/sbin/nologin\n", 0644);
     write_file(c.session / "group", "root:x:0:\n" + U + ":x:" + gid + ":\nnogroup:x:65534:\n", 0644);
     write_file(c.session / "nsswitch.conf", "passwd: files\ngroup: files\nshadow: files\nhosts: files dns\n", 0644);
-    write_file(c.session / "hosts", "127.0.0.1 localhost " + p.hostname + "\n::1 localhost\n", 0644);
+    write_file(c.session / "hosts", "127.0.0.1 localhost " + p.hostname + "\n::1 localhost\n" + c.pinned_hosts, 0644);
     b.ro_bind(c.session / "passwd", "/etc/passwd");
     b.ro_bind(c.session / "group", "/etc/group");
     b.ro_bind(c.session / "nsswitch.conf", "/etc/nsswitch.conf");
@@ -84,11 +111,86 @@ void mount_identity(ArgBuilder& b, const Profile& p, const PlanCtx& c) {
 // resolver on 127.0.0.x is not reachable from inside the private namespace.
 void bind_resolv_conf(ArgBuilder& b, const PlanCtx& c) {
     if (c.pasta) {
-        write_file(c.session / "resolv.conf", pasta_resolv_conf(), 0644);
+        write_file(c.session / "resolv.conf", c.net_filtered ? "# holdfast: no DNS; [network] allow names are in /etc/hosts\n" : pasta_resolv_conf(), 0644);
         b.ro_bind(c.session / "resolv.conf", "/etc/resolv.conf");
     } else if (fs::exists("/etc/resolv.conf")) {
         b.ro_bind("/etc/resolv.conf", "/etc/resolv.conf");
     }
+}
+
+// `libs = minimal`: bind exactly the files resolve_profile_data() took from the OS's saved file list for the
+// libs this profile `use`s. Nothing is analysed at run time; the list is created once per OS by
+// `holdfast libs --refresh` and committed under data/os/.
+// overlayfs's deletion marker, as write_delta creates it.
+bool is_whiteout(const fs::path& p) {
+    struct stat st{};
+    return ::lstat(p.c_str(), &st) == 0 && S_ISCHR(st.st_mode) && st.st_rdev == 0;
+}
+
+// Mount `rel` as the shared userland plus the package layers on top of it (later deps win). Directories that more than
+// one of them has are merged by a read-only overlayfs; otherwise the topmost entry is used alone. A symlink is
+// recreated with --symlink and never used as a source: bwrap would resolve it on the HOST.
+void mount_stacked(ArgBuilder& b, const PlanCtx& c, const std::vector<fs::path>& layers, const fs::path& rel) {
+    struct Source { fs::path path; bool layer; };
+    std::vector<Source> stack;                                       // bottom to top
+    fs::file_type top = fs::file_type::not_found;
+    const auto add = [&](const fs::path& root, bool layer) {
+        const fs::path p = root / rel;
+        std::error_code ec;
+        const fs::file_type t = fs::symlink_status(p, ec).type();
+        if (t == fs::file_type::not_found) return;
+        const bool whiteout = layer && is_whiteout(p);
+        if (!whiteout && t != fs::file_type::directory && t != fs::file_type::regular && t != fs::file_type::symlink)
+            throw Error(cat("unexpected special file in the userland: ", p.string()));
+        if (whiteout || t != fs::file_type::directory || top != fs::file_type::directory) stack.clear();
+        top = whiteout ? fs::file_type::not_found : t;
+        if (!whiteout) stack.push_back({p, layer});
+    };
+    add(c.paths.rootfs, false);
+    for (const auto& l : layers) add(l, true);
+    if (stack.empty()) return;
+
+    const fs::path dest = fs::path("/") / rel;
+    if (top == fs::file_type::symlink) {
+        b.symlink(fs::read_symlink(stack.back().path).string(), dest);
+        return;
+    }
+    for (const auto& s : stack)
+        if (s.layer) c.policy->check_bind(s.path, false);
+    if (stack.size() == 1) { b.ro_bind(stack.front().path, dest); return; }
+    for (const auto& s : stack) b.overlay_src(s.path);
+    b.ro_overlay(dest);
+}
+
+// Names inside <root>/<dir> over the userland and the layers. A symlinked <dir> is not listed: that would read the host.
+std::set<std::string> stacked_names(const PlanCtx& c, const std::vector<fs::path>& layers, const char* dir, bool with_base) {
+    std::set<std::string> names;
+    const auto list = [&](const fs::path& root) {
+        std::error_code ec;
+        if (fs::symlink_status(root / dir, ec).type() != fs::file_type::directory) return;
+        for (const auto& e : fs::directory_iterator(root / dir)) names.insert(e.path().filename().string());
+    };
+    if (with_base) list(c.paths.rootfs);
+    for (const auto& l : layers) list(l);
+    return names;
+}
+
+// The installed `packages` layers of this profile, in [deps] order.
+std::vector<fs::path> package_layers(const Profile& p, const PlanCtx& c) {
+    std::vector<fs::path> out;
+    for (const auto& d : p.deps) {
+        if (d.packages.empty()) continue;
+        const fs::path dir = c.paths.state / "deps" / d.name;
+        std::error_code ec;
+        if (fs::exists(dir / "manifest", ec))
+            throw Error(cat("the dep layer for '", d.name, "' was built by an older holdfast; rebuild it with: holdfast run --refresh ",
+                            state_label(p)));
+        const fs::file_type t = fs::symlink_status(dir / "root", ec).type();
+        if (t == fs::file_type::not_found) continue;                 // not installed yet: nothing to mount
+        if (t != fs::file_type::directory) throw Error(cat("the dep layer for '", d.name, "' is not a directory"));
+        out.push_back(dir / "root");
+    }
+    return out;
 }
 
 // `libs = minimal`: bind exactly the files resolve_profile_data() took from the OS's saved file list for the
@@ -160,37 +262,46 @@ void mount_host_rootfs(ArgBuilder& b, const Profile& p, const PlanCtx& c, const 
     }
 }
 
-void mount_bundle_rootfs(ArgBuilder& b, const Profile& p, const PlanCtx& c, std::set<std::string>& etc_skip) {
+void mount_bundle_rootfs(ArgBuilder& b, const Profile& p, const PlanCtx& c) {
     const fs::path R = c.paths.rootfs;
     if (!fs::is_directory(R / "usr"))
-        throw Error(cat("the Alpine userland for profile '", p.name, "' is not set up yet; run the profile once (holdfast run ", p.name, ") and it is created"));
-    for (const char* t : {"bin", "sbin", "lib", "lib64", "usr"}) {
-        fs::path s = R / t;
+        throw Error(cat("the userland for profile '", p.name, "' is not set up yet; run the profile once (holdfast run ", p.name, ") and it is created"));
+    const std::vector<fs::path> layers = package_layers(p, c);
+    for (const char* t : {"bin", "sbin", "lib", "lib64", "usr"}) mount_stacked(b, c, layers, t);
+    // Not part of the shared userland's runtime view: only what a layer touches appears. /var is mounted per child so
+    // the sandbox's own /var/tmp stays.
+    for (const char* t : {"opt", "srv"}) {
         std::error_code ec;
-        if (fs::is_symlink(s, ec)) b.symlink(fs::read_symlink(s).string(), fs::path("/") / t);
-        else if (fs::is_directory(s, ec)) b.ro_bind(s, fs::path("/") / t);
+        for (const auto& l : layers)
+            if (fs::symlink_status(l / t, ec).type() == fs::file_type::directory) { mount_stacked(b, c, layers, t); break; }
     }
-    // /etc is rebuilt on a tmpfs: bundle files minus anything identity/network related.
+    for (const auto& n : stacked_names(c, layers, "var", false))
+        if (n != "tmp" && n != "run") mount_stacked(b, c, layers, fs::path("var") / n);
+    // /etc is rebuilt on a tmpfs: userland and layer files minus anything identity/network related, which neither the
+    // bundle nor a package may decide.
     static const std::set<std::string> skip = {"passwd", "group", "shadow", "gshadow", "nsswitch.conf", "resolv.conf",
                                                "hosts", "hostname", "machine-id" /* see mount_identity: no stable host id */, "mtab", "passwd-", "group-", "shadow-"};
-    etc_skip.insert(skip.begin(), skip.end());
     b.tmpfs("/etc");
-    std::error_code ec;
-    for (const auto& e : fs::directory_iterator(R / "etc", ec)) {
-        std::string n = e.path().filename().string();
-        if (etc_skip.count(n)) continue;
-        if (e.is_symlink()) b.symlink(fs::read_symlink(e.path()).string(), fs::path("/etc") / n);
-        else b.ro_bind(e.path(), fs::path("/etc") / n);
-    }
+    for (const auto& n : stacked_names(c, layers, "etc", true))
+        if (!skip.count(n)) mount_stacked(b, c, layers, fs::path("etc") / n);
     if (c.network) {
-        // resolv.conf from host (or from the ip-netns overlay when running under ivpn).
+        // resolv.conf from host (or from the ip-netns overlay when running under wireguard).
         bind_resolv_conf(b, c);
     }
 }
 
 void mount_fonts(ArgBuilder& b, const Profile& p, const PlanCtx& c, const fs::path& fonts_root) {
     Strings files = match_font_files(fonts_root, p.font_families);
-    if (files.empty()) throw Error(cat("[fonts] no font files matching '", join(p.font_families, ","), "' under ", fonts_root.string()));
+    if (files.empty() && p.font_fallback_any) {
+        files = match_font_files(fonts_root, {}, 600);
+        if (!files.empty())
+            log::warn(cat("[fonts] none of '", join(p.font_families, ","), "' is installed under ", fonts_root.string(),
+                          "; falling back to every available font (a larger fingerprinting surface)"));
+    }
+    if (files.empty())
+        throw Error(p.font_fallback_any
+                        ? cat("[fonts] no font files at all under ", fonts_root.string(), "; install a font package")
+                        : cat("[fonts] no font files matching '", join(p.font_families, ","), "' under ", fonts_root.string()));
     b.tmpfs("/usr/share/fonts");
     for (auto& f : files) {
         fs::path rel = fs::relative(f, fonts_root);
@@ -243,7 +354,7 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
     if (p.net == NetMode::Host)
         log::warn("net=host shares the host network namespace, which also exposes host *abstract* unix sockets "
                   "(e.g. the X11 server's @/tmp/.X11-unix/X0, some D-Bus) regardless of display=none. "
-                  "Use net=ivpn for a private namespace.");
+                  "Use net=wireguard for a private namespace.");
     b.flag("--die-with-parent");
     if (p.new_session && !c.pty_proxy) b.flag("--new-session");   // blocks TIOCSTI keystroke injection; with a pty proxy the sandbox's tty IS the proxy
     b.raw({"--cap-drop", "ALL"});
@@ -259,13 +370,12 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
     b.raw({"--chmod", "0700", (fs::path("/run/user") / uid).string()});
 
     // -- userland ---------------------------------------------------------------
-    std::set<std::string> etc_skip;
     fs::path fonts_root;
     if (p.root == RootMode::Host) {
         mount_host_rootfs(b, p, c, vc);
         fonts_root = "/usr/share/fonts";
     } else {
-        mount_bundle_rootfs(b, p, c, etc_skip);
+        mount_bundle_rootfs(b, p, c);
         fonts_root = c.paths.rootfs / "usr/share/fonts";
     }
     mount_identity(b, p, c);
@@ -274,10 +384,20 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
     for (const auto& t : p.tmpfs) b.tmpfs(expand(t, vc));
 
     // -- persistent fake $HOME --------------------------------------------------
-    make_private_dir(c.paths.home);
-    for (auto s : kXdgSub) make_private_dir(c.paths.home / s);
-    for (auto& d : p.home_dirs) make_private_dir(c.paths.home / d);
+    // print/check build the same plan but must not create state (an empty directory would also change what a first
+    // real run does).
+    if (!c.dry) {
+        make_private_dir(c.paths.home);
+        for (auto s : kXdgSub) make_private_dir(c.paths.home / s);
+        for (auto& d : p.home_dirs) make_private_dir(c.paths.home / d);
+    }
     b.bind(c.paths.home, fhome);
+
+    // A named instance's tool comes from the shared squashfs image (read-only), mounted at the declared $HOME-relative
+    // tool dirs; the writable config/history state of $HOME (.local/share, .config, ...) stays in the instance home.
+    // The default instance owns a writable tool copy.
+    for (const auto& d : c.tool_dirs)
+        if (!c.tool_mnt.empty()) b.ro_bind(c.tool_mnt / d, fhome / d);
 
     for (const auto& m : p.home_binds) {
         fs::path src = c.user.home / expand(m.src, vc);
@@ -327,28 +447,84 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
         }
         for (const auto& [k, v] : c.display->env) b.setenv(k, v);
     }
-    if (p.audio) {
-        fs::path sock = c.user.runtime_dir / "pulse/native";
+    if (p.audio != AudioMode::None) {
+        const bool pipewire = p.audio == AudioMode::Pipewire;
+        const fs::path sock = c.user.runtime_dir / (pipewire ? "pipewire-0" : "pulse/native");
+        const fs::path in_box = fs::path("/run/user") / uid / (pipewire ? "pipewire-0" : "pulse/native");
         if (fs::exists(sock)) {
-            fs::path in_box = fs::path("/run/user") / uid / "pulse/native";
             b.ro_bind(sock, in_box);
-            b.setenv("PULSE_SERVER", "unix:" + in_box.string());
-            log::warn("audio=pulse also grants MICROPHONE access to every process in the sandbox "
+            if (pipewire) {
+                b.setenv("PIPEWIRE_RUNTIME_DIR", (fs::path("/run/user") / uid).string());
+                b.setenv("PIPEWIRE_REMOTE", "pipewire-0");
+            } else {
+                b.setenv("PULSE_SERVER", "unix:" + in_box.string());
+            }
+            log::warn(std::string("audio=") + (pipewire ? "pipewire" : "pulse") +
+                      " also grants MICROPHONE access to every process in the sandbox "
                       "(the browser's permission prompt does not protect you from a compromised process).");
         } else {
-            log::warn("audio=pulse requested but " + sock.string() + " does not exist");
+            log::warn(std::string("audio=") + (pipewire ? "pipewire" : "pulse") + " requested but " + sock.string() +
+                      " does not exist");
         }
+    }
+    // -- camera / screen sharing -----------------------------------------------
+    if (p.camera == CameraMode::V4l2) {
+        Strings bound;
+        for (const auto& dev : c.cameras) {
+            // Checked as a read: the node is not a writable tree, but `[fs] deny` must be able to hold back one camera.
+            try { c.policy->check_bind(dev, false); }
+            catch (const PolicyError& e) { log::warn(std::string("camera skipped: ") + e.what()); continue; }
+            b.dev_bind(dev, dev);
+            bound.push_back(dev.string());
+        }
+        if (bound.empty())
+            log::warn("camera=v4l2 requested but there is no usable /dev/video* device (one plugged in later is not seen)");
+        else
+            log::warn(cat("camera=v4l2: every process in the sandbox can switch on ", join(bound, " "),
+                          " (the browser's permission prompt does not protect you from a compromised process)."));
+    }
+    if (p.screencast == ScreencastMode::Portal && !c.portal_bus.empty()) {
+        const fs::path in_box = fs::path("/run/user") / uid / "bus";
+        b.bind(c.portal_bus, in_box);                  // rw: connecting to a socket needs write access to its node
+        b.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + in_box.string());
+        log::warn("screencast=portal: programs in the sandbox can ask your desktop to share the screen; your portal's picker is "
+                  "the only gate, and some portal setups share without asking");
+    }
+    if (!c.ssh_agent.empty()) {
+        const fs::path in_box = fs::path("/run/user") / uid / "ssh-agent.sock";
+        b.bind(c.ssh_agent, in_box);                   // rw: connecting to a socket needs write access to its node
+        b.setenv("SSH_AUTH_SOCK", in_box.string());
+        if (!c.ssh_known_hosts.empty()) b.ro_bind(c.ssh_known_hosts, "/etc/ssh/ssh_known_hosts");
+        log::warn("ssh key: programs in the sandbox can sign in as you with it until it exits (they cannot read the key)");
     }
     if (p.clipboard_out) {
         write_file(c.session / "clip", "", 0600);
         b.bind(c.session / "clip", p.clipboard_path);
+        log::warn("clipboard=out: programs in the sandbox can replace your host clipboard at any time; check what you paste");
+    }
+    std::string path_prefix;                           // the clipboard stand-ins must win over any real xclip/wl-paste
+    if (p.clipboard_image) {
+        // Host -> sandbox, image/png only. `clipimg` is mounted READ-ONLY: only the host writes the answer there, so a
+        // sandbox symlink cannot make the (possibly root) bridge write elsewhere. `clipreq` is read, never written, by the host.
+        const fs::path box = fs::path("/run/user") / uid / "holdfast-clip";
+        make_private_dir(c.session / "clipimg");
+        make_private_dir(c.session / "clipbin");
+        write_file(c.session / "clipreq", "", 0600);
+        for (const char* tool : {"wl-paste", "xclip", "wl-copy"})
+            write_file(c.session / "clipbin" / tool, clip_shim(tool, box.string(), p.clipboard_path), 0700);
+        b.ro_bind(c.session / "clipbin", box / "bin");
+        b.ro_bind(c.session / "clipimg", box / "img");
+        b.bind(c.session / "clipreq", box / "req");
+        path_prefix = (box / "bin").string() + ":";
+        log::warn("clipboard=image: programs in the sandbox can read any IMAGE on your host clipboard whenever they ask "
+                  "(text is never readable); don't leave a screenshot of secrets there");
     }
 
     // -- environment (--clearenv was emitted at the top: see the comment there) ----------------
     b.setenv("HOME", fhome.string()).setenv("USER", U).setenv("LOGNAME", U).setenv("SHELL", "/bin/sh");
     b.setenv("XDG_RUNTIME_DIR", (fs::path("/run/user") / uid).string());
-    if (p.root == RootMode::Host) b.setenv("PATH", "/usr/bin:" + (fhome / ".local/bin").string());
-    else b.setenv("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + (fhome / ".local/bin").string() + ":" +
+    if (p.root == RootMode::Host) b.setenv("PATH", path_prefix + "/usr/bin:" + (fhome / ".local/bin").string());
+    else b.setenv("PATH", path_prefix + "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + (fhome / ".local/bin").string() + ":" +
                           (fhome / ".cargo/bin").string() + ":" + (fhome / "go/bin").string());
     Strings pass = {"TERM", "LANG", "COLORTERM"};
     pass.insert(pass.end(), p.env_pass.begin(), p.env_pass.end());
@@ -361,7 +537,11 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
     b.chdir(wd);
     Strings cmd = c.command_override.empty() ? p.command : c.command_override;
     if (cmd.empty()) throw ProfileError("no command: set [profile] command or pass one after --");
-    for (auto& w : cmd) w = expand(w, vc);
+    // Command words are profile data, so $VAR/~/ is expanded here. A dep's `run` lines are a shell script (invariant 1):
+    // its `$` belongs to that shell, and expand() would either reject `$ver` or substitute the HOST $HOME for the
+    // sandbox's. install_dep() therefore turns this off for the whole script.
+    if (c.expand_command)
+        for (auto& w : cmd) w = expand(w, vc);
     if (c.display && !c.display->background.empty()) {   // X11: the window manager; nothing for Wayland
         Strings wrapped = {"/bin/sh", "-c", c.display->background + " & exec \"$@\"", "holdfast"};
         wrapped.insert(wrapped.end(), cmd.begin(), cmd.end());

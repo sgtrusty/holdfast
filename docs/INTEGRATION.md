@@ -22,7 +22,14 @@ holdfast run [options] PROFILE [-- COMMAND [ARGS...]]
 - **Fail closed.** An unknown key, a missing bundle, a denied mount or a missing library list is an error with a message
   that says what to run or change. Fix the profile; do not look for a way around the check.
 - Useful options: `-y` (do not ask before mounting the working tree), `--cwd=DIR` (mount DIR, implies yes),
-  `--no-cwd`, `--net=none|pasta|host|ivpn`, `-n` (same as `print`), `-v`.
+  `--no-cwd`, `--net=none|pasta|host|wireguard`, `--allow=HOST,...`, `--lan`, `--ssh-key=NAME|PATH`, `--no-ssh-key`, `-n` (same as `print`), `-v`.
+- Instances: `PROFILE@NAME` (or `--instance=NAME`) selects one named state dir of the same profile, e.g.
+  `holdfast run claude@work`. Without it the profile runs as instance `default`. Each instance has its own `$HOME`, lock
+  and network namespace; the userland stays shared. `PROFILE` is still a name or a path, and a path
+  containing `@` is never split. A new instance starts with empty writable state of its own; the dep-installed tool
+  comes from a shared read-only squashfs image, packed by the first run of any instance from the recipe's declared
+  `[install] tool` dirs (compile-time option, on by default). State is never copied between instances.
+  `holdfast instances PROFILE` lists the ones that exist on disk; `holdfast path PROFILE[@INSTANCE]` prints one home.
 - Dry runs: `holdfast print PROFILE` shows the exact `bwrap` argv and changes nothing; `holdfast check PROFILE` validates.
 - Debugging a profile: `holdfast run --debug PROFILE` opens `bash` (else `sh`) in that exact sandbox instead of its command:
   same mounts, network, seccomp and terminal filter, nothing added. A host profile needs `bash` or `sh` in `[bin] allow`.
@@ -71,12 +78,12 @@ libs = full                  # zero setup. `libs = minimal` (the default) additi
 user = agent
 ```
 
-Network is off unless you ask: `--net=pasta` (private namespace, outbound only) is the way to give a sandbox internet.
+Network is off unless you ask: `--net=pasta` (internet, no LAN; add `--allow=HOST,...` to narrow it) is the way to give a sandbox internet.
 Reference: `docs/PROFILE_REFERENCE.md`. Concepts: `docs/CONCEPTS.md`.
 
 ## Rules for agents and automation
 
-- Run holdfast as the normal user, never as plain root (it refuses that). The one exception is `net = ivpn`, which needs
+- Run holdfast as the normal user, never as plain root (it refuses that). The one exception is `net = wireguard`, which needs
   root for the network namespace and uses `sudo` itself (`docs/NETWORK.md`); do not add `sudo` for anything else.
 - Do not weaken a profile to make something work: leave `seccomp`, `terminal`, `[git] protect`, `cwd` and the network at
   their defaults unless the user explicitly asked, and say so when you change one.

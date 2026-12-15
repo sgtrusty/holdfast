@@ -45,7 +45,7 @@ bool has_nft_forward_drop(const std::string& ruleset);
 // One actionable paragraph: the four counters, where they stop, the likely cause and the fix.
 std::string explain_handshake_failure(const HandshakeTrail& t, const std::string& host_veth, const std::string& endpoint_ip, int endpoint_port);
 
-std::string derive_ns_name(const std::string& profile);   // "hf-<profile>"
+std::string derive_ns_name(const std::string& profile, const std::string& instance = "");   // "hf-<profile>[-<instance>]"
 int derive_octet(const std::string& ns_name);              // 1..254
 bool valid_ns_name(const std::string& n);
 

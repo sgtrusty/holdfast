@@ -21,7 +21,7 @@ Terminal and end-to-end checks: `sh tests/e2e.sh ./bin/holdfast`, `sh tests/e2e_
 ## Requirements
 
 - Linux, a C++20 compiler, `premake5` (any recent 5.x), `make`, `predep`.
-- `bwrap` (tested with 0.9.0; 0.8 or newer is needed for `--disable-userns`).
+- `bwrap` 0.11.0 or newer, not installed setuid (`packages` deps are stacked with overlayfs).
 - `libseccomp` headers (`libseccomp-dev` / `libseccomp-devel`) for the default seccomp filter. `HOLDFAST_SECCOMP=OFF`
   builds without it; profiles must then say `seccomp = none`.
 - No other third-party C++ libraries.
@@ -37,9 +37,9 @@ Run `holdfast doctor` to see which optional features your host supports.
 |---|---|
 | `mode = pasta`, and setting up a bundle profile | `pasta` (package `passt`) |
 | bundle mode (first run) | `curl tar gzip sha256sum` (they run inside a sandbox, the binaries come from the host) |
-| `mode = ivpn` | `ip iptables wg-quick wg ping sudo setpriv` |
+| `mode = wireguard` | `ip iptables wg-quick wg ping sudo setpriv` |
 | nested display | `Xephyr` |
-| clipboard bridge | `xclip` or `wl-copy` |
+| clipboard bridge | `xclip` or `wl-copy` (`mode = image`: `xclip` or `wl-paste`) |
 
 ## Ubuntu 24.04+
 

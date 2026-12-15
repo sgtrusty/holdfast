@@ -1,5 +1,9 @@
 #include "cli/args.hpp"
 
+#include <algorithm>
+
+#include "net/allow.hpp"
+
 #include "util/style.hpp"
 
 namespace hf {
@@ -10,8 +14,23 @@ NetMode parse_net(const std::string& m) {
     if (m == "none") return NetMode::None;
     if (m == "pasta") return NetMode::Pasta;
     if (m == "host") return NetMode::Host;
-    if (m == "ivpn") return NetMode::Ivpn;
-    throw Error("--net expects none|pasta|host|ivpn");
+    if (m == "wireguard") return NetMode::Wireguard;
+    throw Error("--net expects none|pasta|host|wireguard");
+}
+
+// --allow=host,host
+Strings parse_allow(std::string v) {
+    std::replace(v.begin(), v.end(), ',', ' ');
+    const Strings hosts = split_ws(v);
+    for (const auto& h : hosts)
+        if (!valid_allow_host(h)) throw Error("--allow expects host names separated by commas: " + h);
+    if (hosts.empty()) throw Error("--allow expects host names separated by commas");
+    return hosts;
+}
+
+// Only these commands take a PROFILE; `holdfast libs OS` and `net-cleanup NAME` arguments are never split on '@'.
+bool takes_profile(const std::string& cmd) {
+    return cmd == "run" || cmd == "print" || cmd == "check" || cmd == "net-test" || cmd == "path";
 }
 
 }  // namespace
@@ -27,16 +46,18 @@ void print_usage(FILE* f) {
     std::fprintf(f, "  holdfast %s<command>%s [options] [PROFILE] [-- CMD...]\n", a.c, a.r);
 
     head("RUN");
-    row("run PROFILE [-- CMD...]", "run a sandbox (CMD overrides the profile)");
-    row("run --refresh PROFILE", "bundle profiles: rebuild the Alpine userland first");
+    row("run PROFILE[@INSTANCE] [-- CMD...]", "run a sandbox (CMD overrides the profile)");
+    row("run --refresh PROFILE", "bundle profiles: rebuild the userland first");
     row("print PROFILE", "show the exact bwrap argv, change nothing");
     row("check PROFILE", "validate a profile");
 
     head("PROFILES AND DATA");
-    row("list [libs|os|deps|displays]", "list profiles (or lib / os / dep / display files)");
+    row("list [host|bundle|libs|os|deps|displays]", "list profiles (optionally only host or bundle ones) or data files");
+    row("instances PROFILE", "list the profile's existing instances (default, work, ...)");
+    row("path PROFILE[@INSTANCE]", "print its persistent home directory");
     row("libs [OS]", "scan this host, print its library file list");
 
-    head("NETWORK (ivpn)");
+    head("NETWORK (wireguard)");
     row("net-test PROFILE", "test the kill switch");
     row("net-cleanup NAME", "remove a stale namespace");
 
@@ -47,8 +68,13 @@ void print_usage(FILE* f) {
     head("OPTIONS");
     row("-y, --yes", "don't ask before mounting the working tree");
     row("--cwd=DIR, --no-cwd", "mount DIR / mount no working tree");
-    row("--net=none|pasta|host|ivpn", "override the profile's network mode");
-    row("--wg=FILE", "WireGuard config (ivpn)");
+    row("--instance=NAME", "use this profile's NAME state dir, e.g. claude@work");
+    row("--net=none|pasta|host|wireguard", "override the profile's network mode");
+    row("--allow=HOST,...", "pasta: reach only these hosts");
+    row("--lan", "pasta: also reach your local network");
+    row("--ssh-key=NAME|PATH", "use that private key via an agent on the host");
+    row("--no-ssh-key", "ignore ~/.config/holdfast/ssh-keys rules");
+    row("--wg=FILE", "WireGuard config (mode = wireguard)");
     row("--debug", "run: open bash (or sh) in the sandbox, not the command");
     row("-n, --dry-run", "same as print");
     row("--refresh", "run: redo changed userland / deps; libs: rewrite list");
@@ -57,6 +83,11 @@ void print_usage(FILE* f) {
 
     std::fprintf(f, "\n%sPROFILE%s is a name or a path to a .profile file. Names are looked up in your own profile dirs, then in the\n"
                     "data that ships with holdfast (next to the binary, e.g. /opt/holdfast/data/profile); `list -v` shows where.\n"
+                    "PROFILE@INSTANCE (or --instance=NAME) picks one named state dir of a profile: `claude` and `claude@work`\n"
+                    "share the profile, never credentials or history: a new instance starts with empty state and the\n"
+                    "dep-installed tool is packed once into a shared read-only squashfs image by the first run of any\n"
+                    "instance, from the recipe's declared `[install] tool` dirs (a compile-time option, on by default). `claude`\n"
+                    "alone is instance 'default'.\n"
                     "Docs: README.md and docs/. Colour is off when not a terminal, NO_COLOR is set, or TERM=dumb.\n", a.b, a.r);
 }
 
@@ -83,9 +114,36 @@ Cli parse_args(const std::string& cmd, const Strings& rest) {
         else if (a == "--check") c.check = true;
         else if (a == "--debug") c.run.debug = true;
         else if (a.rfind("--net=", 0) == 0) c.run.net = parse_net(a.substr(6));
+        else if (a.rfind("--allow=", 0) == 0) c.run.allow = parse_allow(a.substr(8));
+        else if (a == "--lan") c.run.lan = true;
+        else if (a == "--no-ssh-key") c.run.no_ssh_key = true;
+        else if (a.rfind("--ssh-key=", 0) == 0) {
+            c.run.ssh_key = a.substr(10);
+            if (c.run.ssh_key->empty()) throw Error("--ssh-key expects a key name from HOLDFAST_SSH_KEYS, or a path");
+            // A path relative to where you typed it (../keys/k, ./k) is made absolute here, once; a bare name still means
+            // "look it up in $HOLDFAST_SSH_KEYS", and rule files never get this (they must not depend on the cwd).
+#ifndef HOLDFAST_PARANOID_SSH
+            std::string& k = *c.run.ssh_key;
+            if (k.find('/') != std::string::npos && k[0] != '/' && k.rfind("~/", 0) != 0)
+                k = (fs::current_path() / k).lexically_normal().string();
+#endif
+        }
         else if (a.rfind("--wg=", 0) == 0) c.run.wg_conf = a.substr(5);
         else if (a.rfind("--cwd=", 0) == 0) c.run.cwd = a.substr(6);
+        else if (a.rfind("--instance=", 0) == 0) {
+            if (c.run.instance) throw Error("give the instance once: PROFILE@INSTANCE or --instance=NAME");
+            c.run.instance = a.substr(11);
+            if (c.run.instance->empty()) throw Error("--instance expects a name, e.g. --instance=work");
+        }
         else if (!a.empty() && a[0] == '-') throw Error("unknown option: " + a + " (see holdfast help)");
+        else if (takes_profile(cmd) && c.pos.empty() && a.find('/') == std::string::npos && a.find('@') != std::string::npos) {
+            // `claude@work`: the same profile with a different instance (state dir). A path may contain '@', a name may not.
+            const auto at = a.rfind('@');
+            if (at == 0 || at + 1 >= a.size()) throw Error("expected PROFILE@INSTANCE, e.g. claude@work");
+            if (c.run.instance) throw Error("give the instance once: PROFILE@INSTANCE or --instance=NAME");
+            c.run.instance = a.substr(at + 1);
+            c.pos.push_back(a.substr(0, at));
+        }
         else c.pos.push_back(a);
     }
     for (; i < rest.size(); ++i) c.run.command.push_back(rest[i]);

@@ -27,6 +27,13 @@ fs::path find_pasta() {
     throw Error("pasta not found; install passt (apt/dnf/pacman: passt) or choose another [network] mode");
 }
 
+fs::path find_nft() {
+    if (auto p = which("nft")) return *p;
+    std::error_code ec;
+    if (fs::exists("/usr/sbin/nft", ec)) return "/usr/sbin/nft";   // not on an ordinary user's PATH on Debian
+    throw Error("nft not found; install nftables (it keeps pasta off your LAN and enforces [network] allow), or use lan = yes / --lan to run unfiltered");
+}
+
 std::string pasta_resolv_conf() { return cat("nameserver ", kPastaDns, "\n"); }
 
 Strings pasta_argv(const fs::path& pasta, const Strings& inner) {
@@ -44,6 +51,12 @@ bool BwrapVersion::at_least(int a, int b, int c) const {
     return patch >= c;
 }
 
+void require_bwrap(const BwrapVersion& v) {
+    if (!v.at_least(0, 11, 0))
+        throw Error(cat("holdfast needs bubblewrap 0.11.0 or newer, found ", v.major, ".", v.minor, ".", v.patch,
+                        ": upgrade the bubblewrap package"));
+}
+
 BwrapVersion bwrap_version(const fs::path& bwrap) {
     auto r = capture({bwrap.string(), "--version"});
     std::smatch m;
@@ -54,15 +67,18 @@ BwrapVersion bwrap_version(const fs::path& bwrap) {
     return v;
 }
 
-Strings launcher_argv(const fs::path& bwrap, const fs::path& session, const ArgBuilder& b, const fs::path& seccomp) {
+Strings launcher_argv(const fs::path& bwrap, const fs::path& session, const ArgBuilder& b, const fs::path& seccomp,
+                      const fs::path& nft, const fs::path& rules) {
     fs::path args = session / "bwrap.args";
     write_file(args, b.serialize(), 0600);
     static const char* script =
-        "a=$1; s=$2; b=$3; shift 3\n"
+        "a=$1; s=$2; b=$3; n=$4; r=$5; shift 5\n"
+        // Inside pasta's namespace, before bwrap drops the capability to change it. No filter, no sandbox.
+        "if [ -n \"$r\" ]; then \"$n\" -f \"$r\" || { echo 'holdfast: could not install the network filter (nft); not starting' >&2; exit 126; }; fi\n"
         "exec 3<\"$a\" || exit 126\n"
         "if [ -n \"$s\" ]; then exec 4<\"$s\" || exit 126; exec \"$b\" --seccomp 4 --args 3 -- \"$@\"; fi\n"
         "exec \"$b\" --args 3 -- \"$@\"\n";
-    Strings v = {"/bin/sh", "-c", script, "holdfast", args.string(), seccomp.string(), bwrap.string()};
+    Strings v = {"/bin/sh", "-c", script, "holdfast", args.string(), seccomp.string(), bwrap.string(), nft.string(), rules.string()};
     v.insert(v.end(), b.cmd().begin(), b.cmd().end());
     return v;
 }
@@ -144,7 +160,7 @@ int exit_code(int status) {
 
 bool terminal_proxy_possible() { return isatty(STDIN_FILENO) && isatty(STDOUT_FILENO); }
 
-int run_sandbox(const Strings& argv, bool filter, bool wrapper_makes_ctty) {
+int run_sandbox(const Strings& argv, bool filter, bool wrapper_makes_ctty, const std::function<void(const std::string&)>& on_copy) {
     if (!filter || !terminal_proxy_possible()) return run_with_signals(argv);
 
     termios tio{};
@@ -202,6 +218,7 @@ int run_sandbox(const Strings& argv, bool filter, bool wrapper_makes_ctty) {
         RawTerm raw;
         raw.enter();
         TermFilter filt;
+        if (on_copy) filt.accept_clipboard();
         char buf[16384];
         bool in_open = true, master_open = true;
         auto pump = [&]() {                                    // pty -> filter -> terminal
@@ -209,6 +226,8 @@ int run_sandbox(const Strings& argv, bool filter, bool wrapper_makes_ctty) {
             if (r > 0) {
                 std::string o = filt.feed(buf, static_cast<size_t>(r));
                 if (!write_all(STDOUT_FILENO, o.data(), o.size())) { kill(pid, SIGHUP); master_open = false; }
+                // At most one copy per read, however many the program printed.
+                if (const std::string c = filt.take_clipboard(); !c.empty()) on_copy(c);
                 return true;
             }
             if (r < 0 && (errno == EINTR || errno == EAGAIN)) return true;

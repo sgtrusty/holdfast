@@ -12,8 +12,11 @@ namespace hf {
 //  - commands: found on PATH; their DT_NEEDED closure and PT_INTERP are read from the ELF headers (nothing is executed)
 //  - sonames:  globs searched in the loader's library directories (ld.so.conf + standard dirs), plus their closure
 //  - paths:    data/plugin directories (globs) bound whole; ELF files inside are scanned for what THEY link against
-// The result is what `holdfast libs` writes into data/os/*.profile. Fails closed: an unresolvable library or a
-// toolchain command (gcc, rustc, ... need crt files and static archives) throws an Error naming `libs = full`.
+// The result is what `holdfast libs` writes into data/os/*.profile. Fails closed on what the lib asks for
+// explicitly: an unresolvable command/soname or a toolchain command (gcc, rustc, ... need crt files and static
+// archives) throws an Error naming `libs = full`. An optional plugin found inside a `paths` directory that links
+// against something this host does not have (e.g. a python3 with a tkinter module but no tk) gets that dependency
+// skipped with a warning: it cannot load on the host either.
 std::vector<std::pair<fs::path, fs::path>> resolve_lib(const LibDef& def, const Policy& pol);
 
 }  // namespace hf

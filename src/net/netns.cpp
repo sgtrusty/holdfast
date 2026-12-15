@@ -28,7 +28,8 @@ WgInfo parse_wg_conf(const std::string& text) {
         std::smatch m;
         if (std::regex_search(line, m, hook))
             throw ProfileError("WireGuard config uses '" + trim(m[1].str()) +
-                               "': wg-quick would execute it as root / alter routing; remove it");
+                               "': wg-quick would execute it as root, and holdfast already installs the kill switch, routes and DNS "
+                               "itself; remove the PreUp/PostUp/PreDown/PostDown/SaveConfig/Table lines and keep the Interface/Peer keys");
         if (std::regex_match(line, m, dns)) {
             for (auto& d : split_ws([&] { std::string s = m[1].str(); for (auto& c : s) if (c == ',') c = ' '; return s; }()))
                 w.dns.push_back(d);
@@ -42,7 +43,10 @@ WgInfo parse_wg_conf(const std::string& text) {
             std::string port = colon == std::string::npos ? "" : v.substr(colon + 1);
             if (!std::regex_match(host, ipv4))
                 throw ProfileError("Endpoint must be an IPv4 literal (got '" + v +
-                                   "'); resolve hostnames yourself so no DNS query ever leaves outside the tunnel");
+                                   "'); resolve the server on this host first, e.g.\n"
+                                   "  getent ahostsv4 " + (std::regex_match(host, std::regex(R"(^[A-Za-z0-9][A-Za-z0-9._-]*$)")) ? host : "vpn.example.com") +
+                                   " | awk 'NR==1{print $1}'\n"
+                                   "then put that address in Endpoint; no DNS query may leave outside the tunnel");
             int p = 0;
             try { p = std::stoi(port); } catch (...) {}
             if (p < 1 || p > 65535) throw ProfileError("Endpoint port invalid: " + v);
@@ -138,7 +142,16 @@ bool valid_ns_name(const std::string& n) {
     static const std::regex ok("^hf-[a-z0-9_-]{1,40}$");
     return std::regex_match(n, ok);
 }
-std::string derive_ns_name(const std::string& profile) { return "hf-" + profile; }
+std::string derive_ns_name(const std::string& profile, const std::string& instance) {
+    std::string n = cat("hf-", profile, instance.empty() || instance == "default" ? "" : "-" + instance);
+    if (n.size() <= 40) return n;
+    // Two instances of one long-named app must still get distinct, valid names (valid_ns_name caps the part after "hf-").
+    uint32_t h = 2166136261u;
+    for (unsigned char c : n) { h ^= c; h *= 16777619u; }
+    char suffix[9] = {0};
+    std::snprintf(suffix, sizeof suffix, "%08x", h);
+    return n.substr(0, 31) + "-" + suffix;
+}
 
 int derive_octet(const std::string& n) {
     uint32_t h = 2166136261u;

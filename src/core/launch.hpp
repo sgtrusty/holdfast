@@ -1,5 +1,7 @@
 // holdfast - bwrap discovery and launching
 #pragma once
+#include <functional>
+
 #include "core/argbuilder.hpp"
 #include "util/sys.hpp"
 
@@ -8,13 +10,17 @@ namespace hf {
 fs::path find_bwrap();                       // throws if missing
 struct BwrapVersion { int major = 0, minor = 0, patch = 0; bool at_least(int a, int b, int c) const; };
 BwrapVersion bwrap_version(const fs::path& bwrap);
+void require_bwrap(const BwrapVersion& v);   // throws below the minimum (0.11.0: overlayfs for package layers)
 
 // Writes the NUL-separated args file (0600, in the private session dir) and returns the
 // argv of a tiny fixed trampoline that opens it as fd 3 (and seccomp as fd 4) and execs
 // bwrap. A file is used instead of an inherited pipe because sudo/setpriv close
 // unknown file descriptors. The trampoline script is constant: no user data is ever
 // interpolated into shell text.
-Strings launcher_argv(const fs::path& bwrap, const fs::path& session, const ArgBuilder& b, const fs::path& seccomp);
+// `rules` (with `nft`) is an nftables file loaded first; only meaningful when run inside pasta's namespace.
+Strings launcher_argv(const fs::path& bwrap, const fs::path& session, const ArgBuilder& b, const fs::path& seccomp,
+                      const fs::path& nft = {}, const fs::path& rules = {});
+fs::path find_nft();                         // throws if missing
 
 // pasta (from the passt package) gives the sandbox a *private* network namespace with outbound
 // connectivity. Unlike net=host this does not share the host's abstract unix sockets (X11, D-Bus), and
@@ -36,6 +42,8 @@ int run_with_signals(const Strings& argv);
 // because sudo's ticket is tied to it: a new session here would make sudo ask for the password a second time. The
 // pty then becomes the controlling terminal further in (`setsid -w -c`, see NetNs::wrap) instead of in this child.
 bool terminal_proxy_possible();
-int run_sandbox(const Strings& argv, bool filter, bool wrapper_makes_ctty = false);
+// `on_copy`: when set, the program's OSC 52 clipboard writes are handed to it (only with the filter active).
+int run_sandbox(const Strings& argv, bool filter, bool wrapper_makes_ctty = false,
+                const std::function<void(const std::string&)>& on_copy = {});
 
 }  // namespace hf

@@ -25,12 +25,13 @@ src/
   core/paths.{hpp,cpp}    on-disk layout, $VAR expansion + glob, Policy (deny-list / sensitive roots)
   core/argbuilder.hpp     typed bwrap argv builder (+ separate command vector, pretty printer)
   core/plan.{hpp,cpp}     Profile+PlanCtx -> bwrap argv (rootfs, identity, home, mounts, git guard,
-                          fonts, display, audio, clipboard, env); git/font/xauth helpers
+                          fonts, display, audio, camera, screencast, clipboard, env); git/font/camera helpers
   core/launch.{hpp,cpp}   bwrap discovery/version, args-file trampoline, signal-forwarding runner
-  core/bundle.{hpp,cpp}   Alpine fetch/verify/extract, provisioning stage, stamp, purge
+  core/bundle.{hpp,cpp}   Alpine/Debian fetch/verify/extract, provisioning stage, stamp, purge
   core/session.{hpp,cpp}  run_profile orchestration, validate_profile, net_test, doctor
   net/netns.{hpp,cpp}     WireGuard config parsing/sanitising, NetNs lifecycle, kill switch, self-test
   protocol/display/       display.{hpp,cpp} (Setup/Backend/open/validate), x11.{hpp,cpp} (Xephyr, host X11, xauth), wayland.{hpp,cpp} (host socket)
+  protocol/portal/        screencast.{hpp,cpp} (filtered session bus through xdg-dbus-proxy)
   ui/clipboard.{hpp,cpp}  ClipboardBridge, sanitize_clipboard  (ui/termfilter.*: terminal escape filter)
 tests/test_main.cpp       83 dependency-free unit checks      tests/e2e.sh  real-bwrap smoke test
 profiles/*.profile        example profiles                    docs/                this documentation
@@ -45,8 +46,10 @@ Dependency direction (no cycles): `util` ← `core/{profile,paths,argbuilder}` �
 ```
 holdfast run [opts] PROFILE [-- CMD...]     holdfast libs [--check|--refresh] [OS]
 holdfast print|check PROFILE                holdfast net-test PROFILE | net-cleanup NAME
-holdfast list [libs|os]                     holdfast doctor | help | version
-opts: --net=none|pasta|host|ivpn --wg=FILE --cwd=DIR --no-cwd -y -n/--dry-run --refresh --check -v
+holdfast list [host|bundle|libs|os|deps|displays]
+holdfast instances PROFILE                  holdfast path PROFILE[@INSTANCE]
+holdfast doctor | help | version
+opts: --net=none|pasta|host|wireguard --allow=HOST,... --lan --wg=FILE --cwd=DIR --no-cwd -y -n/--dry-run --refresh --check -v
 ```
 There is no bundle or purge command: a bundle profile sets its userland up on first `run`, and state is plain folders
 under the data dir that you can inspect or delete (`doctor` prints the location). Details: `docs/CONCEPTS.md`, `src/cli/args.cpp`.
@@ -60,12 +63,12 @@ is a `ProfileError`. Inline comments: whitespace + `#`.
 
 ## 5. Run pipeline (`run_profile`)
 
-1. Apply CLI overrides; `validate_profile` (regexes for user/hostname, `cwd_dest` not under system prefixes, `sh` present when `wm` is used, `wg_conf` present for ivpn, …).
+1. Apply CLI overrides; `validate_profile` (regexes for user/hostname, `cwd_dest` not under system prefixes, `sh` present when `wm` is used, `wg_conf` present for wireguard, …).
 2. `prepare`: resolve target user (`SUDO_USER` if root, refuse plain root), layout paths, build `Policy`, locate bwrap, probe version.
 3. Bundle mode: require installed bundle; warn when the provision stamp no longer matches the profile.
 4. Working tree: choose cwd; `Policy::check_cwd` (throws → exit 3); confirm on `/dev/tty` for `cwd=ask` (no tty ⇒ not mounted).
 5. Create the per-run **session dir** `<XDG_RUNTIME_DIR>/holdfast/<name>.<pid>` (0700; fallback `/tmp/holdfast-UID`).
-6. Start network (`NetNs::up`) → display (`display::open`: Xephyr, host X11 or the host Wayland socket) in that order.
+6. Start network (`NetNs::up`) → display (`display::open`: Xephyr, host X11 or the host Wayland socket) → the screencast proxy, in that order.
 7. `build_plan` (§6) – writes session files, returns the argv.
 8. Start `ClipboardBridge` if configured.
 9. `launcher_argv` writes `bwrap.args` (NUL-separated, 0600) and returns the trampoline argv; wrap with `NetNs::wrap` (`[sudo] ip netns exec NS setpriv --reuid … --`) or `as_user` (setpriv when root).
@@ -87,12 +90,12 @@ against bwrap 0.9.0). No user data is ever interpolated into script text.
 1. **Isolation core**: `--unshare-all --unshare-user --unshare-ipc --unshare-pid --unshare-uts --unshare-cgroup`, `--share-net` only when network ≠ none, `--die-with-parent`, `--new-session` (profile), `--cap-drop ALL`, `--disable-userns` (bwrap ≥ 0.8), `--hostname`, fresh `--proc`, `--dev`, tmpfs `/tmp` `/run`, `/run/user/UID` (0700), `/var/tmp`.
 2. **Userland**
    - *host*: `--dir /usr/bin`; `/bin /sbin /usr/sbin → usr/bin`; `/usr/lib /usr/lib64` read-only (when `libs=yes`); `/lib /lib64` symlinked or bound exactly as on the host; each `[bin] allow` entry: `which` → `realpath` → policy check → `--ro-bind real /usr/bin/NAME` (+ the real path itself for alternatives/multicall targets outside `$HOME`); defaults (`ld.so.cache`, terminfo, zoneinfo, `/etc/ssl`, ca-certificates, os-release, and `resolv.conf` only when networked).
-   - *bundle*: `bin sbin lib lib64 usr` of the rootfs read-only (symlinks preserved); `/etc` is a tmpfs repopulated entry-by-entry from the bundle except identity/network files (`passwd group shadow nsswitch.conf resolv.conf hosts hostname machine-id …`).
+   - *bundle*: `bin sbin lib lib64 usr` of the rootfs read-only (symlinks preserved), with any `packages` layers stacked on top by `--ro-overlay`; `/etc` is a tmpfs repopulated entry-by-entry from the bundle and layers except identity/network files (`passwd group shadow nsswitch.conf resolv.conf hosts hostname machine-id …`).
 3. **Identity**: generated `passwd` (root, fake user with real uid/gid, nobody), `group`, `nsswitch.conf`, `hosts` bound read-only. Host `/etc/passwd|group|machine-id` are never exposed.
-4. **Fonts** (when a display exists and `[fonts] allow` is set): `/usr/share/fonts` becomes a tmpfs holding only matching font *files* (path match, case-insensitive, ≤ 600) + a generated `fonts.conf`.
-5. **Home**: persistent `<state>/home` → `/home/<fake_user>` (XDG dirs pre-created); `[home] bind/ro_bind` map `$HOME/<rel>`; `[fs]` mounts (globs allowed). Every user-specified source passes `Policy::check_bind(canonical_path, rw)` and the *canonical* path is what bwrap receives (limits symlink-swap races).
+4. **Fonts** (when a display exists and `[fonts] allow` is set): `/usr/share/fonts` becomes a tmpfs holding only matching font *files* (path match, case-insensitive, ≤ 600) + a generated `fonts.conf`. With `[fonts] fallback = any`, a profile whose allowed families are all absent gets every font file instead, after a warning.
+5. **Home**: persistent `<state>/home` → `/home/<fake_user>` (XDG dirs pre-created); `[home] bind/ro_bind(_try)` map `$HOME/<rel>`; `[fs]` mounts (globs allowed). Every user-specified source passes `Policy::check_bind(canonical_path, rw)` and the *canonical* path is what bwrap receives (limits symlink-swap races).
 6. **Working tree**: `--bind CWD /shared`, then one `--ro-bind` per `.git` entry (dir or file; no descent into matches) *after* the rw bind so it overlays it. A bind-mount point cannot be renamed or removed from inside.
-7. **Display/audio/clipboard** binds + `DISPLAY`/`XAUTHORITY`/`PULSE_SERVER`.
+7. **Display/audio/camera/screencast/clipboard** binds + `DISPLAY`/`XAUTHORITY`/`PULSE_SERVER` or `PIPEWIRE_REMOTE`/`DBUS_SESSION_BUS_ADDRESS`; `--dev-bind` per camera.
 8. **Environment**: `--clearenv`; fixed `HOME USER LOGNAME SHELL XDG_RUNTIME_DIR PATH`; pass-through of `TERM LANG COLORTERM` + `[env] pass`; then `[env] set`, `[env] unset`.
 9. `--chdir` (`/shared` or fake home), optional `wm` wrapper (`sh -c '<wm> & exec "$@"'`), command.
 
@@ -114,8 +117,13 @@ but binaries are still checked against the deny set.
 
 ## 8. Bundle subsystem
 
+The description below is for Alpine. A Debian userland (`debian_url` + `debian_sha256`, cache `<data>/cache/debian/`)
+goes through the same bootstrap sandbox and stamps (`spec.stamp = sha256("debian"|url|pin|packages)`), and installs with
+`apt-get`; see `docs/DATA.md`.
+
 Layout: `<data>/cache/alpine/<arch>/alpine-minirootfs-X.Y.Z-<arch>.tar.gz`,
-`<data>/bundles/<os>/{rootfs,spec.stamp,tarball.sha256}`, `<data>/profiles/<name>/{home,provision.stamp}`; `<data>` =
+`<data>/bundles/<os>/{rootfs,spec.stamp,tarball.sha256}`, `<data>/profiles/<name>/tool.squashfs`, and per instance
+`<data>/profiles/<name>/instances/<instance>/{home,deps/}` (the default instance is `instances/default/`); `<data>` =
 `$HOLDFAST_HOME` or `~/.local/share/holdfast`. Arch ∈ {x86_64, aarch64}. `<os>` is the `data/os` file the profile names.
 
 `bundle_ensure` (called by `run`; `print`/`check` only verify): nothing installed → set it up; installed and
@@ -143,17 +151,21 @@ dns → wg-quick up → wg-iface rules → verify`. Any exception → `down()` (
 - Verify: ping the first DNS server (or 1.1.1.1) to trigger the handshake, then poll `wg show IF latest-handshakes` ≤ ~7 s.
 - Privilege: `sudo` (or direct when already root) for `ip/iptables/sysctl/wg-quick/install/rm`; a keepalive thread runs `sudo -n -v` every 45 s so teardown cannot hang on a password prompt. The sandbox itself always runs as the unprivileged user (`setpriv --reuid --regid --init-groups`). bwrap's user namespace cannot modify a netns owned by the initial user namespace, and caps are dropped.
 
-## 10. Display, clipboard, audio
+## 10. Display, clipboard, audio, camera, screencast
 
 - **Xephyr**: first free display ≥ 90 (checks socket + lock), retry on early death; 16 random bytes cookie written as an X authority file with `FamilyWild` (matches regardless of the sandbox's different hostname), passed via `-auth`, bound at `/tmp/.Xauthority` with `XAUTHORITY`; `-nolisten tcp -terminate`, window title marks it untrusted. Abstract-socket access is per-netns, and the cookie is enforced either way.
+- **Auto display**: resolves like `host` (Wayland when `WAYLAND_DISPLAY` is set), but the X11 branch is the private Xephyr above. The Wayland branch still needs `allow_host = yes`.
 - **Host X11**: only with `allow_host = yes` on a `server = host` display; shares the real socket (+ your `XAUTHORITY`); warned loudly.
-- **Clipboard**: inotify `IN_CLOSE_WRITE` on a session file bound into the sandbox; content ≤ 1 MiB is piped to `xclip -selection clipboard` / `wl-copy` as the user, then the file is truncated. One direction only.
-- **Audio**: binds only `$XDG_RUNTIME_DIR/pulse/native` read-only and sets `PULSE_SERVER`; logs the microphone warning.
+- **Clipboard**: inotify `IN_CLOSE_WRITE` on a session file bound into the sandbox; content ≤ 1 MiB is piped to `xclip -selection clipboard` / `wl-copy` as the user, then the file is truncated. One direction only.  `mode = image` adds a request/answer pair: the sandbox writes an id to a rw-bound `req` file, the bridge fetches `image/png` from the host, checks the PNG signature and size, and writes `img.png` + `status` into a directory bound read-only (so the sandbox cannot redirect the host write). `wl-paste`/`xclip`/`wl-copy` stand-ins in the sandbox `$PATH` expose nothing but image/png.
+- **Audio**: binds only `$XDG_RUNTIME_DIR/pulse/native` (mode `pulse`) or `$XDG_RUNTIME_DIR/pipewire-0` (mode `pipewire`) read-only, sets `PULSE_SERVER` or `PIPEWIRE_RUNTIME_DIR`/`PIPEWIRE_REMOTE`, and logs the microphone warning.
+- **Wayland host**: sets `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE=wayland` (Electron and WebRTC capture read the latter) and `MOZ_ENABLE_WAYLAND=1` (Firefox-family). A Wayland client compiles the keymap locally via libxkbcommon, unlike X11 clients that ask their server, so the host XKB data directories that exist (`/usr/share/X11/xkb`, `/usr/share/xkeyboard-config-2`, `/etc/xkb`) are bound read-only. "X11" in those paths is the historical XKB home (the format predates Wayland); the data is keyboard layouts, not X11-specific. Without the binds, a host-mode native-Wayland browser (librewolf-vpn) aborts: its libxkbcommon reads the host root, which `libs = full` never binds (only `/lib`, `/usr/lib`). Bundle userlands get none of these binds: they ship their own XKB data (libxkbcommon depends on it), and their read-only `/usr` has no mount point for a host-only path such as `/usr/share/xkeyboard-config-2` (bwrap would abort).
+- **Camera**: `find_cameras` takes `/dev/videoN` only if it is a character device of major 81 (no symlinks); each passes `Policy::check_bind` and is `--dev-bind`ed.
+- **Screencast**: `xdg-dbus-proxy --fd=N ADDRESS <session>/bus --filter` with the rules in `portal::proxy_argv`; the socket becomes `/run/user/<uid>/bus` in the sandbox. The proxy exits when holdfast closes the other end of `N`.
 
 ## 11. Error handling & exit codes
 `Error` → 1 · `PolicyError` → 3 · unexpected `std::exception` → 70 · usage → 2 · otherwise child status.
 All diagnostics go to stderr with `[hf]`, `[hf:WARN]`, `[hf:ERROR]` prefixes; stdout is reserved for
-`print`, `list`, `libs`, `doctor`. Colour (classic SGR, `src/util/style.cpp`) is used only when the stream is a terminal,
+`print`, `list`, `instances`, `path`, `libs`, `doctor`. Colour (classic SGR, `src/util/style.cpp`) is used only when the stream is a terminal,
 `NO_COLOR` is unset and `TERM` is not `dumb`; piped output is always plain.
 
 ## 12. Verification status (v0.1)
@@ -163,7 +175,7 @@ All diagnostics go to stderr with `[hf]`, `[hf:WARN]`, `[hf:ERROR]` prefixes; st
 | Parser, policy (incl. symlink bypass, ancestor exposure), WG parsing, git/font/xauth helpers, plan invariants | unit-tested (83 checks) |
 | Host-mode sandbox under real bwrap 0.9.0: whitelist, fake identity, no network, `.git` ro + not renamable, `$HOME` refusal | `tests/e2e.sh` |
 | netns lifecycle (add/veth/rules/kill-switch/teardown, concurrency lock, stale recovery, `ip_forward` restore, DNS overlay) | exercised for real with a stub `wg-quick`/`wg` |
-| Real WireGuard handshake against IVPN, `net-test` check 1 | **not exercised** (no tunnel available) |
+| Real WireGuard handshake against a real VPN server, `net-test` check 1 | **not exercised** (no tunnel available) |
 | Xephyr startup / cookie auth, clipboard bridge, host-X11, pulse | **not exercised** (no X server in CI image) |
 | Bundle setup on first `run` (sandboxed download, verify, extract, apk provisioning) and bundle-mode *run* | spec/stamp logic and plan generation unit-tested; the sandboxed network stages **not exercised** |
 | Seccomp, pasta, terminal filter, `libs = minimal` | see `docs/DEFERRED.md` (written and unit-tested; not yet exercised under a real bwrap) |

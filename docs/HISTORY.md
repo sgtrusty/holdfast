@@ -6,7 +6,7 @@ holdfast merges four earlier approaches.
 |---|---|
 | `develbox.sh` | **Bundle mode**: the sandbox's whole userland is a private, hash-verified Alpine minirootfs, so your host's `/usr`, `/etc`, `/bin` are never visible. Per-arch. |
 | `lvim` | **Host-whitelist mode**: expose only named binaries + libs from the host; fake `passwd`/`group`/`nsswitch`; persistent fake `$HOME`; `.git` re-bound read-only inside the mounted working tree; refusal to mount `$HOME`/`/`; one-way clipboard bridge; offline by default with an online "sync" switch. |
-| `run-ivpn-librewolf.sh` | **IVPN/WireGuard in a network namespace** with a kill switch, nested **Xephyr** display (only its socket is shared), minimal font set, mic warning. |
+| `run-ivpn-librewolf.sh` | **WireGuard VPN in a network namespace** with a kill switch, nested **Xephyr** display (only its socket is shared), minimal font set, mic warning. |
 | `wssch` bwrap helper | **Structure**: allowlist → argv builder → `--args` fd, `findGitDirs` pruning, `--clearenv`-style hygiene. |
 
 On top of that it adds a central **deny-list policy** (symlink-safe), strict profile parsing that fails closed, a hardened

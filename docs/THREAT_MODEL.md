@@ -14,13 +14,13 @@ plugin) running as your uid, able to execute arbitrary code *inside* the sandbox
 | Tamper with git history/hooks | `.git` entries re-bound read-only, un-renameable | Repos created *after* launch; hostile build files you later execute |
 | Keystroke injection to the launching tty (TIOCSTI) | The sandbox gets its own pty as controlling terminal (`terminal = filter`, default); seccomp blocks `TIOCSTI`/`TIOCLINUX`; `--new-session` when not proxied | `terminal = passthrough` with `new_session = no` |
 | Terminal escape sequences: clipboard write (OSC 52), title/hyperlink spoofing, reply injection (title reports), modes left on | Output filtered through an allowlist parser; modes reset on exit (see PROFILE_REFERENCE "Terminal filter") | Misleading *text* the program draws; bidi controls; `terminal = passthrough`; replies to allowed queries that arrive after exit |
-| Network exfiltration | Default fresh empty netns | `host`/`ivpn` give network by design |
+| Network exfiltration | Default fresh empty netns | `host`/`wireguard` give network by design |
 | IP / DNS leak when VPN drops | Default-DROP firewall armed before tunnel, endpoint-only host NAT, tunnel DNS, IPv6 policy DROP | Needs correct host `iptables`; nft-only hosts rely on the iptables-nft shim; Docker's FORWARD chain ordering is handled by inserting at position 1 |
 | Privilege escalation via VPN config | `PostUp`/hooks rejected; config copied; names validated before `rm -rf` | You still run wg-quick as root on a config you chose |
-| Snoop/inject via X11 | Private Xephyr + random cookie (no host X) | `server = host` on X11 is full exposure (needs `allow_host = yes`) |
-| Abuse of the host Wayland compositor | Wayland clients cannot read each other's windows or input by design; `server = host` needs `allow_host = yes` | The compositor may offer privileged extensions (screen capture, virtual input) to any client; `wp_security_context_v1` is not used yet |
-| Steal microphone | Off by default | `audio=pulse` exposes it to all processes |
-| Clipboard sniffing | One-way bridge only | Sandbox can overwrite your clipboard |
+| Snoop/inject via X11 | Private Xephyr + random cookie (no host X) | `server = host` on X11 is full exposure (needs `allow_host = yes`); `server = auto` keeps the X11 branch private |
+| Abuse of the host Wayland compositor | Wayland clients cannot read each other's windows or input by design; `server = host` (and the Wayland branch of `server = auto`) needs `allow_host = yes` | The compositor may offer privileged extensions (screen capture, virtual input) to any client; `wp_security_context_v1` is not used yet |
+| Steal microphone | Off by default | `audio=pulse` / `audio=pipewire` exposes it to all processes |
+| Clipboard sniffing | Without a display: one-way bridge by default; `mode = image` serves image/png only (text is never readable). Private Xephyr: its own clipboard | `[display] use = host` shares your real clipboard (read and write, every type), regardless of `[clipboard]`; with `mode = text` the sandbox can overwrite it; with `image` it can read a clipboard image |
 | Fingerprinting | Fake identity/hostname, no machine-id, restricted fonts | Browser-level fingerprints remain |
 | Tampered bundle download | HTTPS-only, sha256 verify, optional pin | Unpinned hash is same-origin; no GPG yet |
 | Stale network state / leaked rules | Lock + tag sweep + RAII teardown + `net-cleanup` | `SIGKILL` of holdfast leaves state until next run/`net-cleanup` |

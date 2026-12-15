@@ -4,6 +4,8 @@
 
 #include "core/datadefs.hpp"
 #include "core/ini.hpp"
+#include "net/allow.hpp"
+#include "util/log.hpp"
 #include "util/sys.hpp"
 
 namespace hf {
@@ -39,15 +41,34 @@ MountSpec parse_mount(const Line& l, bool rw, bool optional) {
 
 void append_words(Strings& dst, const std::string& v) { for (auto& w : split_ws(v)) dst.push_back(w); }
 
+// An empty list means "every instance", so a key that names nothing must not silently widen the grant.
+void append_instances(Strings& dst, const Line& l, const std::string& origin) {
+    const Strings names = split_ws(l.value);
+    if (names.empty()) bad(l, origin, "name at least one instance (or remove the key to allow all of them)");
+    for (const auto& n : names) {
+        if (!valid_instance_name(n)) bad(l, origin, "invalid instance name: " + n);
+        dst.push_back(n);
+    }
+}
+
 }  // namespace
+
+bool valid_instance_name(const std::string& name) {
+    static const std::regex ok("^[a-z0-9][a-z0-9_-]{0,31}$");
+    return std::regex_match(name, ok);
+}
 
 Profile parse_profile(const std::string& text, const std::string& o) {
     Profile p;
     for (const Line& l : parse_ini(text, o)) {
         const std::string &s = l.section, &k = l.key, &v = l.value;
         if (s == "profile") {
-            if (k == "name") p.name = v;
+            if (k == "name") { p.name = v; p.name_set = true; }
             else if (k == "description") p.description = v;
+            else if (k == "instance" || k == "harness")
+                // An instance is a *run* choice, not a property of the profile: one file serves `claude` and `claude@work`.
+                bad(l, o, "instances are chosen per run: holdfast run PROFILE@NAME (or --instance=NAME); "
+                          "a profile file describes the app once");
             else if (k == "mode") {
                 if (lower(v) == "host") p.root = RootMode::Host;
                 else if (lower(v) == "bundle") p.root = RootMode::Bundle;
@@ -56,9 +77,10 @@ Profile parse_profile(const std::string& text, const std::string& o) {
             else if (k == "command") p.command = split_words(v);
             else if (k == "hostname") p.hostname = v;
             else if (k == "os") {
-                if (!valid_data_name(v)) bad(l, o, "expected an os name (data/os/NAME.os)");
+                if (!valid_data_name(v)) bad(l, o, "expected an os name (data/os/NAME.profile)");
                 p.os = v;
             }
+            else if (k == "concurrent") p.concurrent = as_bool(l, o);
             else if (k == "new_session") p.new_session = as_bool(l, o);
             else if (k == "disable_userns") p.disable_userns = as_bool(l, o);
             else if (k == "terminal") {
@@ -105,13 +127,15 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                 p.lib_use.insert(p.lib_use.end(), names.begin(), names.end());
             }
             else if (k == "bind") bad(l, o, "concrete paths no longer live in profiles: name the libs you need with `use = ...`; "
-                                            "the per-OS paths are generated into data/os/*.os by `holdfast libs`");
+                                            "the per-OS paths are generated into data/os/*.profile by `holdfast libs`");
             else bad(l, o, "unknown key");
         } else if (s == "home") {
             if (k == "user") p.fake_user = v;
             else if (k == "dirs") append_words(p.home_dirs, v);
             else if (k == "bind") p.home_binds.push_back(parse_mount(l, true, false));
+            else if (k == "bind_try") p.home_binds.push_back(parse_mount(l, true, true));
             else if (k == "ro_bind") p.home_binds.push_back(parse_mount(l, false, false));
+            else if (k == "ro_bind_try") p.home_binds.push_back(parse_mount(l, false, true));
             else bad(l, o, "unknown key");
         } else if (s == "env") {
             if (k == "set") {
@@ -128,8 +152,24 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                 if (x == "none") p.net = NetMode::None;
                 else if (x == "host") p.net = NetMode::Host;
                 else if (x == "pasta") p.net = NetMode::Pasta;
-                else if (x == "ivpn" || x == "wireguard") p.net = NetMode::Ivpn;
-                else bad(l, o, "expected none|pasta|host|ivpn");
+                else if (x == "wireguard") p.net = NetMode::Wireguard;
+                else bad(l, o, "expected none|pasta|host|wireguard");
+            }
+            else if (k == "allow") {
+                for (const auto& h : split_ws(lower(v))) {
+                    if (!valid_allow_host(h)) bad(l, o, "expected host names (no IPs, wildcards or ports): " + h);
+                    p.net_allow.push_back(h);
+                }
+            }
+            else if (k == "lan") p.net_lan = as_bool(l, o);
+            else if (k == "ports") {
+                p.net_ports.clear();
+                for (const auto& w : split_ws(v)) {
+                    if (w.size() > 5 || w.find_first_not_of("0123456789") != std::string::npos || std::stoi(w) < 1 || std::stoi(w) > 65535)
+                        bad(l, o, "expected TCP ports 1..65535");
+                    p.net_ports.push_back(std::stoi(w));
+                }
+                if (p.net_ports.empty()) bad(l, o, "expected at least one port");
             }
             else if (k == "wg_conf") p.wg_conf = v;
             else if (k == "ns_name") p.ns_name = v;
@@ -137,6 +177,15 @@ Profile parse_profile(const std::string& text, const std::string& o) {
             else if (k == "subnet") {
                 try { p.subnet_octet = std::stoi(v); } catch (...) { bad(l, o, "expected 1..254"); }
                 if (p.subnet_octet < 1 || p.subnet_octet > 254) bad(l, o, "expected 1..254");
+            }
+            else bad(l, o, "unknown key");
+        } else if (s == "ssh") {
+            if (k == "allow_key") p.ssh_allow_key = as_bool(l, o);
+            else if (k == "hosts") {
+                for (const auto& h : split_ws(lower(v))) {
+                    if (!valid_allow_host(h)) bad(l, o, "expected host names (no IPs, wildcards or ports): " + h);
+                    p.ssh_hosts.push_back(h);
+                }
             }
             else bad(l, o, "unknown key");
         } else if (s == "display") {
@@ -152,16 +201,34 @@ Profile parse_profile(const std::string& text, const std::string& o) {
         } else if (s == "audio") {
             if (k == "mode") {
                 std::string x = lower(v);
-                if (x == "none") p.audio = false;
-                else if (x == "pulse") p.audio = true;
-                else bad(l, o, "expected none|pulse");
+                if (x == "none") p.audio = AudioMode::None;
+                else if (x == "pulse") p.audio = AudioMode::Pulse;
+                else if (x == "pipewire") p.audio = AudioMode::Pipewire;
+                else bad(l, o, "expected none|pulse|pipewire");
             } else bad(l, o, "unknown key");
+        } else if (s == "camera") {
+            if (k == "mode") {
+                std::string x = lower(v);
+                if (x == "none") p.camera = CameraMode::None;
+                else if (x == "v4l2") p.camera = CameraMode::V4l2;
+                else bad(l, o, "expected none|v4l2");
+            } else if (k == "instances") append_instances(p.camera_instances, l, o);
+            else bad(l, o, "unknown key");
+        } else if (s == "screencast") {
+            if (k == "mode") {
+                std::string x = lower(v);
+                if (x == "none") p.screencast = ScreencastMode::None;
+                else if (x == "portal") p.screencast = ScreencastMode::Portal;
+                else bad(l, o, "expected none|portal");
+            } else if (k == "instances") append_instances(p.screencast_instances, l, o);
+            else bad(l, o, "unknown key");
         } else if (s == "clipboard") {
             if (k == "mode") {
                 std::string x = lower(v);
-                if (x == "none") p.clipboard_out = false;
-                else if (x == "out") p.clipboard_out = true;
-                else bad(l, o, "expected none|out");
+                if (x == "none") { p.clipboard_out = false; p.clipboard_image = false; }
+                else if (x == "text" || x == "out") { p.clipboard_out = true; p.clipboard_image = false; }   // "out" is the old name
+                else if (x == "image") { p.clipboard_out = true; p.clipboard_image = true; }   // text out + image in
+                else bad(l, o, "expected none|text|image");
             }
             else if (k == "path") p.clipboard_path = v;
             else if (k == "sanitize") p.clipboard_sanitize = as_bool(l, o);
@@ -169,7 +236,13 @@ Profile parse_profile(const std::string& text, const std::string& o) {
         } else if (s == "git") {
             if (k == "protect") p.git_protect = as_bool(l, o); else bad(l, o, "unknown key");
         } else if (s == "fonts") {
-            if (k == "allow") append_words(p.font_families, v); else bad(l, o, "unknown key");
+            if (k == "allow") append_words(p.font_families, v);
+            else if (k == "fallback") {
+                const std::string x = lower(v);
+                if (x == "error" || x == "strict") p.font_fallback_any = false;
+                else if (x == "any") p.font_fallback_any = true;
+                else bad(l, o, "expected error|any");
+            } else bad(l, o, "unknown key");
         } else if (s == "bundle") {
             if (k == "provision")
                 bad(l, o, "moved out of profiles: write each install step as data/dep/NAME.profile and list it under [deps] use = NAME");
@@ -187,16 +260,31 @@ Profile parse_profile(const std::string& text, const std::string& o) {
             throw ProfileError(cat(o, ":", l.no, ": unknown section [", s, "]"));
         }
     }
+    if (p.net_allow.empty() && p.net_ports != std::vector<int>{443}) throw ProfileError(o + ": [network] ports only limits an allow list");
+    if (p.net_lan && !p.net_allow.empty()) throw ProfileError(o + ": [network] lan = yes does not combine with allow");
+    if (p.net_lan && (p.net == NetMode::Host || p.net == NetMode::Wireguard)) throw ProfileError(o + ": [network] lan only applies to mode = pasta");
+    if (!p.net_allow.empty() && (p.net == NetMode::Host || p.net == NetMode::Wireguard))
+        throw ProfileError(o + ": [network] allow only works with mode = pasta (or none, for --net=pasta)");
     return p;
 }
 
 Profile load_profile_file(const fs::path& path) {
-    Profile p = parse_profile(read_file(path), path.string());
-    if (p.name.empty()) p.name = path.stem().string();
+    const std::string text = read_file(path);
     static const std::regex ok("^[a-z0-9][a-z0-9_-]{0,31}$");
+    Profile p = parse_profile(text, path.string());
+    if (p.name.empty()) p.name = path.stem().string();
     if (!std::regex_match(p.name, ok))
         throw ProfileError(path.string() + ": profile name must match [a-z0-9][a-z0-9_-]{0,31}");
+    // A copied profile that keeps `name = ` pointed at another profile shares that profile's home, netns and dep stamps.
+    if (p.name_set && p.name != path.stem().string())
+        log::warn(cat(path.string(), ": name = '", p.name, "' differs from the file name; its state lives under profile '", p.name,
+                      "' (two profiles with one name share the same home and dep stamps). Rename the copy and its `name` if you "
+                      "wanted separate state, or run one of them as PROFILE@INSTANCE."));
     return p;
+}
+
+std::string state_label(const Profile& p) {
+    return p.instance == "default" ? p.name : cat(p.name, "@", p.instance);
 }
 
 fs::path find_profile(const std::string& n, const std::string& home) {

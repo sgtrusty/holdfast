@@ -50,6 +50,22 @@ if _OPTIONS["no-seccomp"] then
   seccomp = false
 end
 
+-- PARANOID_SSH: opt-in hardening. Every ssh key (a name, ~/ or absolute path, --ssh-key or rules file) must resolve
+-- inside $HOLDFAST_SSH_KEYS, which becomes mandatory. Off by default.
+--   HOLDFAST_PARANOID_SSH=ON predep   (or: premake5 gmake --paranoid-ssh)
+newoption {
+  trigger = "paranoid-ssh",
+  description = "Jail ssh keys: they must live inside $HOLDFAST_SSH_KEYS (no other paths, no ../)",
+}
+local paranoid_ssh = false
+local penv = os.getenv("HOLDFAST_PARANOID_SSH")
+if penv == "ON" or penv == "1" or penv == "on" then
+  paranoid_ssh = true
+end
+if _OPTIONS["paranoid-ssh"] then
+  paranoid_ssh = true
+end
+
 -- Shared, project-wide compiler settings (mirrors CMake target_compile_options
 -- on holdfast_core, which were PUBLIC).
 local WARN = {
@@ -65,6 +81,28 @@ local SHARED_DEFINES = {
 }
 if seccomp then
   table.insert(SHARED_DEFINES, "HOLDFAST_HAVE_SECCOMP=1")
+end
+if paranoid_ssh then
+  table.insert(SHARED_DEFINES, "HOLDFAST_PARANOID_SSH=1")
+end
+
+-- The dep-installed tool can be packed into a read-only squashfs image once per profile and shared by every
+-- instance (instead of a copy per instance). Needs squashfs-tools (mksquashfs) and squashfuse on the host.
+--   HOLDFAST_SQUASHFS=OFF predep       (or: premake5 gmake --no-squashfs)
+newoption {
+  trigger = "no-squashfs",
+  description = "Build without squashfs tool images (dep-installed tools stay per-instance copies)",
+}
+local squashfs = true
+local senv2 = os.getenv("HOLDFAST_SQUASHFS")
+if senv2 == "OFF" or senv2 == "0" or senv2 == "off" then
+  squashfs = false
+end
+if _OPTIONS["no-squashfs"] then
+  squashfs = false
+end
+if squashfs then
+  table.insert(SHARED_DEFINES, "HOLDFAST_SQUASHFS=1")
 end
 local SYSLIBS = { "pthread" }
 if seccomp then

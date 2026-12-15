@@ -7,7 +7,7 @@ an extra tool gets installed**, so that nothing host-specific is copied into pro
 data/
   profile/NAME.profile   intent: mounts, network, display, [bin] allow, [libs] use, [deps] use, [profile] os
   lib/NAME.profile       what one tool/library family needs (hand-written, distro-neutral)
-  os/NAME.profile        one OS setup: a bundle's pinned Alpine + packages, or a host distro's resolved library files
+  os/NAME.profile        one OS setup: a bundle's pinned Alpine or Debian + packages, or a host distro's resolved library files
   dep/NAME.profile       one install step for a bundle profile (build or fetch a tool into its $HOME)
   display/NAME.profile   one kind of display: a private Xephyr (+ window manager) or your real session
 ```
@@ -36,7 +36,8 @@ The same word, **refresh**, is used for bundles: `holdfast run --refresh PROFILE
 First match wins: `$HOLDFAST_DATA`, `$HOLDFAST_SHARE/data`, `~/.config/holdfast/data`, `/etc/holdfast/data`,
 `<share dir>/data` (installed by `predep install`). A user file therefore overrides a shipped one of the same name.
 Profiles are also still found in `$HOLDFAST_PROFILES`, `~/.config/holdfast/profiles`, `/etc/holdfast/profiles`.
-`holdfast list`, `holdfast list libs`, `holdfast list os` show what is visible.
+`holdfast list`, `holdfast list libs`, `holdfast list os` show what is visible; `holdfast list host` / `holdfast list
+bundle` narrows the profile list by userland kind.
 
 ## `data/lib/NAME.profile`
 
@@ -52,10 +53,15 @@ needs    = otherlib                          # other libs, followed transitively
 `base` (loader, libc, NSS/resolver, iconv, locales) is implicit in every minimal profile. You do not list it.
 Toolchain commands (`gcc cc g++ c++ ld lld clang rustc cargo`) are refused: they need crt files and static
 archives, which no minimal set provides. Profiles that need them say `libs = full`.
+A `commands`/`sonames` entry that cannot be resolved is an error. A plugin found inside a `paths` directory whose own
+dependency is not installed on the host (a Python `_tkinter` without `tk`, say) has that dependency skipped with a
+warning: it cannot load on the host either, so it must not stop the file list from being written for the whole OS. A
+lib that resolves to no files at all (none of its commands installed) is not recorded; a profile that `use`s it then
+fails with the "scan this system" message instead of an empty section.
 
 ## `data/os/NAME.profile`
 
-**Bundle** (the shared Alpine userland; replaces the old inline `[bundle]` keys):
+**Bundle** (a shared userland, Alpine or Debian; replaces the old inline `[bundle]` keys):
 
 ```ini
 [os]
@@ -65,9 +71,24 @@ alpine_sha256  = f8e1caf...        # pin the tarball (strongly recommended; with
 packages = ca-certificates build-base git bash curl go rust cargo
 ```
 
+**Debian bundle** (glibc, for apps that only publish glibc builds, which cannot run on Alpine's musl):
+
+```ini
+[os]
+kind = bundle
+debian_url    = https://.../<commit>/trixie/slim/oci/blobs/rootfs.tar.gz   # one exact rootfs .tar.gz, https only
+debian_sha256 = 40748add...                                                # required: there is no other check
+packages = ca-certificates curl libgtk-3-0t64
+```
+
+`debian_*` and `alpine_*` keys cannot be mixed. x86_64 only. Packages are installed with `apt-get install
+--no-install-recommends`. That one install sandbox also gets a seccomp filter (the default denylist plus ownership and
+identity calls that do nothing and report success), because it maps a single uid and Debian maintainer scripts `chown`
+to system users. No profile run ever uses that filter. Shipped: `debian-13-gui`.
+
 Every profile with `[profile] os = NAME` shares `<data>/bundles/NAME/rootfs`; the fake `$HOME` and the deps installed into
 it stay per profile. The first `holdfast run` of any of them creates the userland (inside sandboxes), and
-each later run verifies it was built from this file's current version/mirror/sha256/packages, refusing otherwise. After
+each later run verifies it was built from this file's current release or URL, sha256 and packages, refusing otherwise. After
 editing the file, `holdfast run --refresh PROFILE` rebuilds it for every profile sharing it (changes made inside are discarded).
 
 **Host** (the saved file list: which concrete files each lib needs on one distro and architecture):
@@ -109,6 +130,11 @@ mode = pasta                        # none (the default) | pasta
 run = go install github.com/jesseduffield/lazygit@sh-integration      # one shell line per `run`, in order
 ```
 
+The `run` lines are a **shell script** (the userland's `/bin/sh -c`), so `$HOME`, `$ver`, `${x#v}`, `$(uname -m)` belong to
+that shell and are **not** expanded by holdfast. In particular `$HOME` is the profile's fake home, not your host home.
+The `$VAR` expansion in `docs/PROFILE_REFERENCE.md` applies to profile values (`[fs]`, `[home]`, `[env]`, `command`, ...),
+not to a dep's install lines.
+
 A profile opts in with `[deps] use = lazygit delta ...`. A dep is **an ordinary run of that profile**, produced by the same
 code that runs it day to day, so nothing about the sandbox is special-cased for installs:
 
@@ -128,15 +154,42 @@ What happens, per dep:
 
 - Install into `$HOME` (`go install` already does; `cargo install --root "$HOME/go"`). The userland is read-only for a dep,
   so anything written elsewhere simply fails instead of silently landing in the shared rootfs.
+
+### `packages = ...`: a package layer instead of a $HOME install
+
+`[dep] packages = foo bar` installs those packages (apk or apt, by the userland) into a **throwaway copy** of the profile's os userland (the same
+writable, userns-root, pasta sandbox that installs the os packages — still no host root, no `sudo`), then keeps **only the
+files that changed** as the dep's artifact:
+
+- the shared userland is never modified and stays `bundle_verify`-verified;
+- the diff is stored under `<data>/profiles/<name>/instances/<instance>/deps/<dep>/root/` as an overlayfs upper directory (new and changed
+  entries, and a 0:0 character device, a "whiteout", for each entry the install removed). On every run it is stacked
+  **read-only over** the shared userland with `bwrap --ro-overlay`, so the app sees "shared base + this layer" and
+  nothing else. Several `packages` deps stack in `[deps]` order, later ones winning;
+- this needs bubblewrap 0.11.0 or newer (not setuid) and Linux 5.11 or newer;
+- the dep's stamp covers the recipe *and* the os spec it was diffed against, so a change to the os packages or the
+  recipe forces `holdfast run --refresh` to re-take the diff;
+- holdfast's synthetic `/etc` files (identity, network) are never taken from a layer;
+- an install that changes something a layer cannot express (a special file, a top-level entry, anything outside
+  `bin sbin lib lib64 usr etc var opt srv`) fails the dep: add that package to the os file instead.
+
+`packages = ...` and `[install] run = ...` are mutually exclusive, and `packages` requires `[network] mode = pasta`.
 - `needs` is checked first, inside the userland, so a missing `go` is one clear sentence instead of a half-run build.
-- Each dep has its own stamp (`<data>/profiles/<name>/deps/<dep>.stamp`, a hash of the recipe, including its os and network, plus the home path). A dep you
+- Each dep has its own stamp (`<data>/profiles/<name>/instances/<instance>/deps/<dep>.stamp`; a hash of the recipe,
+  including its os and network, plus the home path). A dep you
   add later installs on the next run; an edited recipe is refused until `holdfast run --refresh PROFILE`, which runs the
   recipes again. Delete a stamp, or the folder, to force one.
+- With the default squashfs build, a `run` dep that declares `[install] tool = DIR …` is installed on the first run
+  of any instance and packed once into `<data>/profiles/<name>/tool.squashfs`; every instance binds exactly those
+  dirs read-only. The image is re-packed by `holdfast run --refresh PROFILE`. `HOLDFAST_SQUASHFS=OFF` (or
+  `premake5 gmake --no-squashfs`) restores per-instance installs. A recipe that declares no `tool` always installs
+  per instance; the shipped recipes all install into clean `tool` dirs (e.g. `qwencode` installs the Node runtime and
+  npm prefix under `$HOME/.local/node` and symlinks into `$HOME/.local/bin`).
 - Recipes are trusted shell like any profile's `wm` line: read one before you use it. Deps are only for bundle mode.
 
 `holdfast list deps` shows what is available.
 
-**The one special step is not a dep:** installing the `data/os` file's `packages` with `apk add`. A package manager must own
+**The one special step is not a dep:** installing the `data/os` file's `packages` with `apk add` or `apt-get`. A package manager must own
 the whole userland, so that sandbox is deliberately different: the rootfs is writable, `--uid 0` makes it userns-root (your
 uid mapped to 0, no real privilege), and the network is pasta's. holdfast says so when it runs; it lives in
 `install_os_packages()` in `src/core/bundle.cpp`.
@@ -148,16 +201,21 @@ A sandbox profile says `[display] use = NAME`; this file says what that display 
 ```ini
 [display]
 description = private X11 server (Xephyr) with the i3 window manager
-server = xephyr          # xephyr | host   (required)
-size   = 1920x1280       # xephyr only, default 1280x800
-xauth  = yes             # xephyr only, default yes: private cookie file
-wm     = i3              # xephyr only: shell snippet started in the sandbox; needs `sh` in [bin] allow on host-root profiles
+server = xephyr          # xephyr | host | auto   (required)
+size   = 1920x1280       # xephyr and auto, default 1280x800
+xauth  = yes             # xephyr and auto, default yes: private cookie file
+wm     = i3              # xephyr and auto: shell snippet started in the sandbox; needs `sh` in [bin] allow on host-root profiles
 ```
 
 - `server = xephyr` is a private X11 server. X needs a separate window manager, hence `wm`.
 - `server = host` is your real session: Wayland when `WAYLAND_DISPLAY` is set, otherwise X11. It takes no other keys (Wayland
   needs no window manager, cookie or size). The sandbox profile must also say `[display] allow_host = yes`; consent is never in the shared file.
-- Keys that do not apply are errors. Shipped: `x11-xephyr`, `x11-xephyr-i3`, `host`. `holdfast list displays` shows what is visible.
+- `server = auto` follows the session like `host`, but the X11 branch is a **private** Xephyr server instead of your real X
+  server: Wayland when `WAYLAND_DISPLAY` is set (the sandbox profile needs `allow_host = yes`, because that branch shares your
+  compositor), otherwise `xephyr` with the `size`, `xauth` and `wm` keys above. This is the one display to use for a profile that
+  should work on both kinds of session without two copies.
+- Keys that do not apply are errors. Shipped: `x11-xephyr`, `x11-xephyr-i3`, `auto`, `host`. `holdfast list displays` shows
+  what is visible.
 
 ## How a minimal profile resolves (run time, no ELF parsing)
 

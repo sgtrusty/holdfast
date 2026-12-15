@@ -1,7 +1,7 @@
-// holdfast - "bundle" userland: a private Alpine minirootfs, shared by every profile that names the same `os`
+// holdfast - "bundle" userland: a private Alpine or Debian rootfs, shared by every profile that names the same `os`
 //
 // There is no bundle command. Running a bundle profile sets the userland up on first use, and everything that
-// touches the downloaded bytes (fetch, hash check, extraction, cleanup, `apk add`, your data/dep recipes) runs
+// touches the downloaded bytes (fetch, hash check, extraction, cleanup, `apk add`/`apt-get`, your data/dep recipes) runs
 // inside sandboxes. The result is plain folders under the data dir (<data>/bundles/<os>/, <data>/profiles/<name>/)
 // that you can open, edit or delete yourself.
 #pragma once
@@ -11,8 +11,19 @@
 namespace hf {
 
 std::string alpine_arch();
-std::string bundle_spec(const Profile& p);   // what must match for profiles that share an os: version, mirror, sha256, packages
+std::string bundle_spec(const Profile& p);   // what must match for profiles that share an os: release or URL, sha256, packages
+
+struct UserlandTarball { std::string url, name, sha256, cache_dir; };   // name: the file under <data>/cache/<cache_dir>/<arch>/
+UserlandTarball userland_tarball(const Profile& p);                      // throws on a definition that cannot be fetched
+const char* package_manager(const Profile& p);                           // "apk" or "apt"
+// Shell lines installing `packages` (each quoted) in the writable install sandbox.
+std::string package_install_script(const Profile& p, const Strings& packages);
 std::string dep_stamp(const Profile& p, const DepRecipe& d);   // recorded per profile and dep once the recipe ran
+
+// For a `packages` dep: what installing into `installed` changed over `base`, written to `delta_root` in overlayfs
+// upper-dir form (new and changed entries; a 0:0 character device for each removal). plan.cpp stacks it over the
+// shared userland read-only. Throws on anything a layer cannot express.
+void write_delta(const fs::path& base, const fs::path& installed, const fs::path& delta_root);
 
 // A dep is an ordinary run of the profile that uses it: same userland (read-only), same persistent $HOME, same fake
 // identity (your uid, not root), same seccomp filter and terminal filter, all produced by the normal profile code.
@@ -27,7 +38,7 @@ bool bundle_installed(const Paths& paths);
 void bundle_verify(const Profile& p, const Paths& paths);
 
 // Makes the userland and the profile's deps ready for `run`, doing only what is out of date:
-//   userland missing          -> download, verify, extract (sandboxed), then `apk add` the os packages (sandboxed)
+//   userland missing          -> download, verify, extract (sandboxed), then install the os packages (sandboxed)
 //   definition changed        -> error; `refresh` (holdfast run --refresh) rebuilds it, discarding changes made inside
 //   dep never installed       -> run its recipe (sandboxed, writable userland, persistent $HOME, network via pasta)
 //   dep recipe changed        -> error; `refresh` runs every dep recipe again

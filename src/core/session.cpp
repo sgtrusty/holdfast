@@ -1,17 +1,28 @@
 #include "core/session.hpp"
 
-#include <set>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cerrno>
+#include <cctype>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <regex>
 
 #include "core/bundle.hpp"
 #include "core/datadefs.hpp"
 #include "core/launch.hpp"
 #include "core/seccomp.hpp"
+#include "core/toolimg.hpp"
+#include "net/allow.hpp"
 #include "net/netns.hpp"
 #include "protocol/display/display.hpp"
+#include "protocol/portal/screencast.hpp"
+#include "protocol/ssh/agent.hpp"
 #include "ui/clipboard.hpp"
 #include "util/log.hpp"
 
@@ -45,23 +56,80 @@ struct Prepared {
     BwrapVersion ver;
 };
 
+}  // namespace
+
+// One instance home: exclusive by default (config/sqlite state does not survive two concurrent writers), shared for a
+// `concurrent` profile. Nothing reads another instance's live home, so there is no cross-instance copy to lock.
+InstanceLock::InstanceLock(const fs::path& state, const std::string& label, bool shared) {
+    make_private_dir(state);
+    const fs::path f = state / "lock";
+    fd_ = ::open(f.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd_ < 0) throw Error(cat("cannot create ", f.string(), ": ", std::strerror(errno)));
+    if (::flock(fd_, (shared ? LOCK_SH : LOCK_EX) | LOCK_NB) != 0) {
+        char buf[32] = {0};
+        const ssize_t n = ::read(fd_, buf, sizeof buf - 1);
+        ::close(fd_);
+        fd_ = -1;
+        // The pid is a hint only (a dep-install nested run does not write one): print it when that process still exists.
+        const std::string pid = n > 0 ? trim(std::string(buf, static_cast<size_t>(n))) : "";
+        const bool alive = !pid.empty() && std::all_of(pid.begin(), pid.end(), [](unsigned char c) { return std::isdigit(c) != 0; })
+                           && ::kill(std::atoi(pid.c_str()), 0) == 0;
+        throw Error(cat("instance '", label, "' is already in use", alive ? cat(" (pid ", pid, ")") : "",
+                        "; one sandbox at a time per home. Wait for it to exit, run another instance (",
+                        label.substr(0, label.find('@')), "@NAME), or set `concurrent = yes` in [profile] if several sandboxes may share this home (like several host processes)."));
+    }
+    if (!shared && ::ftruncate(fd_, 0) == 0) {
+        const std::string me = std::to_string(::getpid()) + "\n";
+        if (::write(fd_, me.data(), me.size()) < 0) log::warn("cannot record the pid in the instance lock file");
+    }
+}
+InstanceLock::~InstanceLock() {
+    if (fd_ < 0) return;
+    ::flock(fd_, LOCK_UN);
+    ::close(fd_);
+}
+
+namespace {
+
+
+// Blocking exclusive lock around the one-time bundle/dep setup of a `concurrent` profile.
+class SetupLock {
+public:
+    explicit SetupLock(const fs::path& state) {
+        fd_ = ::open((state / "setup.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (fd_ < 0) throw Error(cat("cannot create the setup lock in ", state.string(), ": ", std::strerror(errno)));
+        if (::flock(fd_, LOCK_EX) != 0) { ::close(fd_); throw Error("cannot take the setup lock"); }
+    }
+    ~SetupLock() { ::close(fd_); }   // closing releases the flock
+    SetupLock(const SetupLock&) = delete;
+    SetupLock& operator=(const SetupLock&) = delete;
+
+private:
+    int fd_ = -1;
+};
+
+// A new instance starts with empty writable state: its config/history belong to itself, never copied from another
+// identity. The tool comes from the shared squashfs image when this build packs one (toolimg), otherwise each
+// instance installs its own deps on its first run.
 Prepared prepare(const Profile& p) {
     Prepared r;
     r.user = resolve_user();
-    r.paths = make_paths(r.user, p.name, p.bundle_id);
+    r.paths = make_paths(r.user, p.name, p.bundle_id, p.instance);
     r.policy = std::make_unique<Policy>(r.user, expanded_denies(p));
+    r.policy->allow_ro(r.paths.state / "deps");                    // the generated package layer (see Policy::allow_ro)
     r.bwrap = find_bwrap();
     r.ver = bwrap_version(r.bwrap);
+    require_bwrap(r.ver);
     return r;
 }
 
 NetnsConfig netns_cfg(const Profile& p, const Prepared& pr, const fs::path& session, const VarCtx& vc) {
     NetnsConfig c;
-    c.ns_name = p.ns_name.empty() ? derive_ns_name(p.name) : p.ns_name;
+    c.ns_name = p.ns_name.empty() ? derive_ns_name(p.name, p.instance) : p.ns_name;
     const std::string conf = expand(p.wg_conf, vc);
     std::error_code ec;
     if (!fs::is_regular_file(conf, ec))
-        throw Error(cat("WireGuard config not found: ", conf, "\n  Download one from your VPN provider (IVPN: https://www.ivpn.net/setup/wireguard/) and save it there, "
+        throw Error(cat("WireGuard config not found: ", conf, "\n  Download one from your VPN provider and save it there, "
                         "or point at it with --wg=FILE (or [network] wg_conf).\n  It needs exactly one Endpoint, as an IPv4 literal, and no PostUp/PreUp hooks."));
     c.wg_conf = conf;
     c.session_dir = session;
@@ -72,6 +140,20 @@ NetnsConfig netns_cfg(const Profile& p, const Prepared& pr, const fs::path& sess
 }
 
 }  // namespace
+
+void apply_instance(Profile& p, const RunOptions& o) {
+    if (o.instance) {
+        // The name becomes a directory below <data>/profiles/<p.name>/instances/ and part of the netns name.
+        // `default` is no exception: its state also lives at .../instances/default/.
+        if (!valid_instance_name(*o.instance))
+            throw Error(cat("invalid instance '", *o.instance, "': use [a-z0-9][a-z0-9_-]{0,31}, e.g. work or personal"));
+        p.instance = *o.instance;
+    }
+    // Also without o.instance: `default` gets a restricted device only if it is listed.
+    auto excluded = [&](const Strings& only) { return !only.empty() && std::find(only.begin(), only.end(), p.instance) == only.end(); };
+    if (excluded(p.camera_instances)) p.camera = CameraMode::None;
+    if (excluded(p.screencast_instances)) p.screencast = ScreencastMode::None;
+}
 
 void validate_profile(const Profile& p, bool has_cmd) {
     static const std::regex user_ok("^[a-z_][a-z0-9_-]{0,31}$"), host_ok("^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$");
@@ -89,9 +171,18 @@ void validate_profile(const Profile& p, bool has_cmd) {
         if (!p.bins.empty()) log::warn("[bin] is ignored in bundle mode (the bundle is the whole userland)");
         if (p.bundle_id.empty()) throw ProfileError("bundle profile without a resolved os: set [profile] os = NAME (data/os/NAME.os, kind = bundle)");
     }
-    if (p.net == NetMode::Ivpn && p.wg_conf.empty()) throw ProfileError("[network] mode=ivpn needs wg_conf = /path/to/wireguard.conf");
+    if (p.net == NetMode::Wireguard && p.wg_conf.empty()) throw ProfileError("[network] mode=wireguard needs wg_conf = /path/to/wireguard.conf");
     display::validate(p);                              // consent for host displays, X11-only keys, unimplemented combinations
-    if (!p.display && p.audio) log::warn("audio without display: allowed, but unusual");
+    // The portal shares your REAL screen: beside a nested (private) display, or none, that would defeat the isolation.
+    if (p.screencast == ScreencastMode::Portal && (!p.display || display::effective_mode(*p.display) != DisplayMode::Host))
+        throw ProfileError("[screencast] mode = portal needs your real session ([display] use = host and allow_host = yes)");
+    if (!p.display && p.audio != AudioMode::None) log::warn("audio without display: allowed, but unusual");
+}
+
+static std::string join_ports(const std::vector<int>& ports) {
+    Strings words;
+    for (int p : ports) words.push_back(std::to_string(p));
+    return join(words, ",");
 }
 
 Strings debug_shell(const Profile& p) {
@@ -108,20 +199,51 @@ Strings debug_shell(const Profile& p) {
 }
 
 int run_profile(Profile p, RunOptions o) {
+    apply_instance(p, o);
     if (o.net) p.net = *o.net;
     if (o.wg_conf) p.wg_conf = *o.wg_conf;
+    if (o.lan) {
+        if (p.net != NetMode::Pasta) throw Error("--lan needs pasta networking: add --net=pasta");
+        p.net_lan = true;
+    }
+    if (o.allow) {
+        if (p.net != NetMode::Pasta) throw Error("--allow needs pasta networking: add --net=pasta");
+        p.net_allow = *o.allow;
+    }
     if (o.debug) {
         if (!o.command.empty()) throw Error("--debug replaces the command with a shell; drop the words after `--`");
         o.command = debug_shell(p);
-        p.env_set.emplace_back("PS1", cat("(holdfast:", p.name, ") \\w\\$ "));   // so you can tell which sandbox you are in
-        log::info(cat("debug: running ", o.command[0] == "/bin/sh" ? "bash (or sh)" : o.command[0], " in the sandbox of '", p.name,
-                      "' instead of its command; everything else is exactly what the profile gets"));
+        p.env_set.emplace_back("PS1", cat("(holdfast:", state_label(p), ") \\w\\$ "));   // so you can tell which sandbox you are in
+        log::info(cat("debug: running ", o.command[0] == "/bin/sh" ? "bash (or sh)" : o.command[0], " in the sandbox of '",
+                      state_label(p), "' instead of its command; everything else is exactly what the profile gets"));
     }
+    if (o.ssh_key && o.no_ssh_key) throw Error("--ssh-key and --no-ssh-key contradict each other");
+    if (o.ssh_key && !p.ssh_allow_key)
+        throw Error(cat("profile '", p.name, "' does not take an ssh key: add `[ssh] allow_key = yes` to it"));
     validate_profile(p, !o.command.empty());
     Prepared pr = prepare(p);
 
-    if (p.root == RootMode::Bundle && !o.userland_ready)
+    // One writer per home. A new instance starts with empty writable state (its tool comes from the shared squashfs
+    // image, or is installed per instance when built without it); nothing is ever copied from another identity.
+    // `print`/dry-run must not create anything, so neither happens there. A dep install is a *nested* run of the same
+    // profile (install_dep sets userland_ready): the outer run already holds the lock, and flock is per open file
+    // description, so a second InstanceLock in the same process would refuse itself.
+    // `concurrent = yes` takes the lock shared: several sandboxes of one instance run side by side on one home, like
+    // several host processes would (what that means for the files is up to the tool). Otherwise it is exclusive.
+    std::unique_ptr<InstanceLock> lock;
+    if (!o.dry && !o.userland_ready)
+        lock = std::make_unique<InstanceLock>(pr.paths.state, state_label(p), p.concurrent);
+    // A real run installs a missing tool image itself (the first run of any instance packs it, in bundle_ensure
+    // above). A dry run cannot install anything, so it fails closed on a missing image, like a missing userland.
+    if (o.dry) require_tool_image(pr.paths, p.name, p.instance, has_tool_deps(p));
+
+    if (p.root == RootMode::Bundle && !o.userland_ready) {
+        // Concurrent runs share one home, so the one-time build/dep install must not run twice at once: serialize it
+        // (a second run waits, then finds everything ready). Held only for setup, not for the whole run.
+        std::unique_ptr<SetupLock> setup;
+        if (p.concurrent && !o.dry) setup = std::make_unique<SetupLock>(pr.paths.state);
         bundle_ensure(p, pr.user, pr.paths, o.refresh, o.dry);   // first run builds it, in sandboxes
+    }
 
     // -- working tree ------------------------------------------------------------
     CwdMode cm = o.no_cwd ? CwdMode::None : (o.yes || o.cwd ? CwdMode::Yes : p.cwd);
@@ -135,28 +257,53 @@ int run_profile(Profile p, RunOptions o) {
     }
 
     SessionDir sd;
-    sd.path = make_session_dir(pr.user, pr.paths, p.name);
+    sd.path = make_session_dir(pr.user, pr.paths, state_label(p));
     VarCtx vc; vc.user = &pr.user; vc.paths = &pr.paths; vc.cwd = cwd;
 
     PlanCtx c;
     c.user = pr.user; c.paths = pr.paths; c.policy = pr.policy.get(); c.session = sd.path;
     c.cwd = cwd; c.mount_cwd = mount_cwd; c.command_override = o.command;
+    c.expand_command = o.expand_command;
+    c.dry = o.dry;
     c.userns_disable_supported = pr.ver.at_least(0, 8, 0);
     c.network = p.net != NetMode::None;
     c.pasta = p.net == NetMode::Pasta;
     c.pty_proxy = p.terminal == TermMode::Filter && terminal_proxy_possible();
-    fs::path pasta;
+    c.net_filtered = c.pasta && !p.net_allow.empty();
+    fs::path pasta, nft, rules;
     if (c.pasta && !o.dry) pasta = find_pasta();
+    if (c.pasta && p.net_lan) {
+        if (!p.net_allow.empty())
+            throw Error("lan access and an allow list do not combine: drop [network] allow (or --allow), or lan / --lan");
+        log::warn("lan: programs in the sandbox can reach every machine on your local network");
+    } else if (c.pasta) {
+        if (c.net_filtered) log::info(cat("net: only ", join(p.net_allow, " "), " (tcp ", join_ports(p.net_ports), ")"));
+        if (!o.dry) {                                  // print / check look nothing up and write nothing
+            nft = find_nft();
+            std::string ruleset;
+            if (c.net_filtered) {
+                auto addrs = resolve_allow(p.net_allow, pr.paths.cache / "pasta-iplist.toml", std::time(nullptr), o.refresh, system_resolve);
+                if (!host_has_ipv6_route()) addrs = without_ipv6(addrs);   // narrows the allow list; never widens it
+                c.pinned_hosts = pinned_hosts(addrs);
+                ruleset = nft_ruleset(addrs, p.net_ports);
+            } else {
+                ruleset = nft_lan_block(local_prefixes());
+            }
+            rules = sd.path / "net.nft";
+            write_file(rules, ruleset, 0600);
+        }
+    }
 
     std::unique_ptr<NetNs> ns;
     std::unique_ptr<display::Backend> disp;
     std::unique_ptr<ClipboardBridge> cb;
+    std::unique_ptr<ToolMount> tool;
 
-    if (p.net == NetMode::Ivpn) {
+    if (p.net == NetMode::Wireguard) {
         NetnsConfig nc = netns_cfg(p, pr, sd.path, vc);
         if (o.dry) {
             WgInfo w = parse_wg_conf(read_file(nc.wg_conf));
-            log::info(cat("[dry-run] ivpn: ns=", nc.ns_name, " endpoint=", w.endpoint_ip, ":", w.endpoint_port,
+            log::info(cat("[dry-run] wireguard: ns=", nc.ns_name, " endpoint=", w.endpoint_ip, ":", w.endpoint_port,
                           " dns=", join(w.dns, ",")));
         } else {
             ns = std::make_unique<NetNs>(pr.user, nc);
@@ -166,29 +313,78 @@ int run_profile(Profile p, RunOptions o) {
     disp = display::open(p, pr.user, sd.path, o.dry);   // nullptr without a display; X11 and Wayland differ only inside protocol/display
     if (disp) c.display = disp->setup();
 
+    if (p.camera == CameraMode::V4l2) c.cameras = find_cameras();
+    std::unique_ptr<portal::ScreenCastProxy> cast;
+    if (p.screencast == ScreencastMode::Portal) {
+        if (display::effective_protocol(*p.display) == DisplayProtocol::X11) {
+            log::info("screencast: on an X11 session programs capture the screen through X itself; the portal is not used");
+        } else {
+            c.portal_bus = sd.path / "bus";
+            if (!o.dry) cast = std::make_unique<portal::ScreenCastProxy>(pr.user, c.portal_bus);
+        }
+    }
+
+    std::unique_ptr<ssh::Agent> agent;
+    std::optional<std::string> key_spec = o.ssh_key;
+    // A folder rule is about the project, so it needs the project mounted; offline runs have nothing to sign in to.
+    if (!key_spec && !o.no_ssh_key && p.ssh_allow_key && mount_cwd && p.net != NetMode::None) {
+        if (const auto rule = match_ssh_rule(load_ssh_rules(pr.user.home), cwd)) {
+            key_spec = rule->key;
+            log::info(cat("ssh key '", rule->key, "': rule for ", rule->dir.string(), " in ", ssh_rules_file(pr.user.home).string(),
+                          " (--no-ssh-key to skip)"));
+        }
+    }
+    if (key_spec) {
+        const fs::path key = ssh::find_key(*key_spec, pr.user.home);    // checked even for print / check
+        pr.policy->deny_path(key);                                       // and it must not be inside what gets mounted
+        if (mount_cwd) pr.policy->check_cwd(cwd);
+        c.ssh_agent = sd.path / "ssh-agent.sock";
+        c.ssh_known_hosts = sd.path / "known_hosts";
+        ssh::HostSources src{ssh::system_lookup, ssh::system_scan, ssh::system_fingerprint, nullptr};
+        if (!o.dry) src.ask = confirm_tty;                            // -y covers the mount prompt only, never host keys
+        const ssh::Trusted trusted = ssh::trusted_hosts(p.ssh_hosts, ssh::trust_file(pr.user.home), pr.user.home / ".ssh/known_hosts", src);
+        write_file(c.ssh_known_hosts, trusted.lines, 0644);
+        if (!o.dry) agent = std::make_unique<ssh::Agent>(pr.user, c.ssh_agent, key, c.ssh_known_hosts, trusted.hosts);
+    }
+
+    // A named instance reads the tool from the shared squashfs image (the declared tool dirs ro-bound by the plan).
+    // `print` shows the binds without mounting; a real run mounts it, and the RAII unmount happens before the session
+    // dir is removed. The tool dirs the first run installed into its own home stay there, shadowed by the image bind:
+    // they are the user's to delete, like any stale experiment state.
+    if (toolimg_enabled() && has_tool_deps(p) && p.instance != "default") {
+        c.tool_mnt = sd.path / "tool";
+        c.tool_dirs = tool_dirs(p);
+        if (!o.dry) tool = std::make_unique<ToolMount>(tool_image_path(pr.paths, p.name), c.tool_mnt);
+    }
+
     Plan plan = build_plan(p, c);
 
     if (o.dry) {
         std::printf("%s\n", plan.b.pretty().c_str());
         return 0;
     }
-    if (p.clipboard_out) cb = std::make_unique<ClipboardBridge>(pr.user, sd.path / "clip", p.clipboard_sanitize);
+    if (p.clipboard_out)
+        cb = std::make_unique<ClipboardBridge>(pr.user, sd.path / "clip", p.clipboard_sanitize,
+            p.clipboard_image ? std::optional<ImageServe>(ImageServe{sd.path / "clipreq", sd.path / "clipimg"}) : std::nullopt);
 
-    Strings launch = launcher_argv(pr.bwrap, sd.path, plan.b, plan.seccomp);
+    Strings launch = launcher_argv(pr.bwrap, sd.path, plan.b, plan.seccomp, nft, rules);
     if (c.pasta) launch = pasta_argv(pasta, launch);
     Strings full = ns ? ns->wrap(launch, c.pty_proxy) : as_user(pr.user, launch);
-    log::info(cat("starting '", p.name, "' (", p.root == RootMode::Host ? "host-whitelist" : "bundle", " userland, net=",
-                  p.net == NetMode::None ? "none" : p.net == NetMode::Host ? "host" : p.net == NetMode::Pasta ? "pasta" : "ivpn", ")"));
-    int rc = run_sandbox(full, p.terminal == TermMode::Filter, ns && c.pty_proxy);
+    log::info(cat("starting '", state_label(p), "' (", p.root == RootMode::Host ? "host-whitelist" : "bundle", " userland, net=",
+                  p.net == NetMode::None ? "none" : p.net == NetMode::Host ? "host" : p.net == NetMode::Pasta ? "pasta" : "wireguard", ")"));
+    std::function<void(const std::string&)> on_copy;
+    if (cb) on_copy = [&](const std::string& raw) { cb->offer(raw); };
+    int rc = run_sandbox(full, p.terminal == TermMode::Filter, ns && c.pty_proxy, on_copy);
     if (rc != 0) log::info(cat("sandbox exited with code ", rc));
-    return rc;    // destructors: clipboard -> display backend (e.g. Xephyr) -> netns (rules, veth, namespace) -> session dir
+    return rc;    // destructors: screencast proxy -> clipboard -> display backend (e.g. Xephyr) -> netns -> session dir
 }
 
 int net_test(Profile p, const RunOptions& o) {
-    p.net = NetMode::Ivpn;
+    apply_instance(p, o);
+    p.net = NetMode::Wireguard;
     if (o.wg_conf) p.wg_conf = *o.wg_conf;
     Prepared pr = prepare(p);
-    SessionDir sd; sd.path = make_session_dir(pr.user, pr.paths, p.name);
+    SessionDir sd; sd.path = make_session_dir(pr.user, pr.paths, state_label(p));
     VarCtx vc; vc.user = &pr.user; vc.paths = &pr.paths;
     NetNs ns(pr.user, netns_cfg(p, pr, sd.path, vc));
     ns.up();

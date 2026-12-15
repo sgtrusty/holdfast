@@ -6,6 +6,7 @@
 #include "core/datadefs.hpp"
 #include "core/launch.hpp"
 #include "core/seccomp.hpp"
+#include "core/toolimg.hpp"
 #include "util/style.hpp"
 #include "util/sys.hpp"
 
@@ -17,13 +18,21 @@ struct FeatureSpec { const char* name; Strings tools; };
 
 // What each optional capability needs from the host. Add a feature here and it shows up in `doctor`.
 const std::vector<FeatureSpec>& feature_specs() {
-    static const std::vector<FeatureSpec> v = {
-        {"net = pasta",       {"pasta"}},
-        {"bundle profiles",   {"pasta", "curl", "tar", "gzip", "sha256sum"}},
-        {"net = ivpn",        {"ip", "iptables", "wg-quick", "wg", "ping", "sudo", "setpriv", "setsid", "?ip6tables"}},
-        {"display = x11 nested",  {"Xephyr"}},
-        {"clipboard = out",   {"xclip|wl-copy"}},
-    };
+    static const std::vector<FeatureSpec> v = [] {
+        std::vector<FeatureSpec> out = {
+            {"net = pasta",       {"pasta", "nft"}},
+            {"bundle profiles",   {"pasta", "curl", "tar", "gzip", "sha256sum"}},
+            {"net = wireguard",        {"ip", "iptables", "wg-quick", "wg", "ping", "sudo", "setpriv", "setsid", "?ip6tables"}},
+            {"display = x11 nested",  {"Xephyr"}},
+            {"screencast = portal",   {"xdg-dbus-proxy"}},
+            {"--ssh-key",             {"ssh-agent", "ssh-add", "ssh-keygen"}},
+            {"clipboard = out",   {"xclip|wl-copy"}},
+            {"clipboard = image", {"xclip|wl-paste"}},
+        };
+        if (toolimg_enabled())
+            out.push_back({"squashfs tool images", {"squashfuse", "fusermount", "?mksquashfs"}});
+        return out;
+    }();
     return v;
 }
 
@@ -31,8 +40,9 @@ const std::vector<FeatureSpec>& feature_specs() {
 const char* package_for(const std::string& tool) {
     static const std::vector<std::pair<const char*, const char*>> m = {
         {"bwrap", "bubblewrap"}, {"pasta", "passt"}, {"wg-quick", "wireguard-tools"}, {"wg", "wireguard-tools"},
-        {"Xephyr", "xserver-xephyr"}, {"ip", "iproute2"}, {"iptables", "iptables"}, {"setpriv", "util-linux"},
-        {"xclip", "xclip"}, {"wl-copy", "wl-clipboard"},
+        {"Xephyr", "xserver-xephyr"}, {"ip", "iproute2"}, {"nft", "nftables"}, {"ssh-agent", "openssh-client"}, {"ssh-add", "openssh-client"}, {"ssh-keygen", "openssh-client"}, {"iptables", "iptables"}, {"setpriv", "util-linux"},
+        {"xclip", "xclip"}, {"wl-copy", "wl-clipboard"}, {"wl-paste", "wl-clipboard"}, {"squashfuse", "squashfuse"}, {"fusermount", "fuse3"},
+        {"mksquashfs", "squashfs-tools"},
     };
     for (const auto& [t, pkg] : m) if (tool == t) return pkg;
     return nullptr;
@@ -85,6 +95,7 @@ int doctor() {
     try {                                                           // plain folders: open, edit or delete them yourself
         const User u = resolve_user();
         std::printf("  %-24s %s\n", "state, bundles, caches", make_paths(u, "x").data.c_str());
+        std::printf("  %-24s %s\n", "profile instances", (make_paths(u, "x").data / "profiles").c_str());
         bool first = true;
         for (const auto& r : data_roots(u.home.string())) {
             std::error_code ec;
@@ -102,8 +113,9 @@ int doctor() {
         ++bad;
     } else {
         const BwrapVersion v = bwrap_version(*bw);
-        row(" ok ", st.g, "bwrap", cat(v.major, ".", v.minor, ".", v.patch, "  ", bw->string()));
-        if (!v.at_least(0, 8, 0)) row("warn", st.y, "bwrap >= 0.8", "older bwrap works, but nested user namespaces are not blocked (--disable-userns)");
+        const std::string found = cat(v.major, ".", v.minor, ".", v.patch, "  ", bw->string());
+        if (v.at_least(0, 11, 0)) row(" ok ", st.g, "bwrap", found);
+        else { row("FAIL", st.x, "bwrap", found + ": holdfast needs 0.11.0 or newer"); ++bad; }
         const auto r = run({bw->string(), "--unshare-user", "--ro-bind", "/", "/", "true"}, true);
         if (r.ok()) {
             row(" ok ", st.g, "user namespaces", "unprivileged");

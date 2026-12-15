@@ -11,3 +11,4 @@ mode = pasta                # downloading sources needs the internet; leave this
 
 [install]
 run = go install github.com/jesseduffield/lazygit@sh-integration
+tool = go

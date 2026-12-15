@@ -15,7 +15,7 @@ Or, calling premake5 directly (predep is just a thin driver over `premake5 gmake
 premake5 gmake && make config=release -j$(nproc) && ./bin/holdfast_tests
 ```
 Zero warnings is the bar (`-Wall -Wextra -Wpedantic -Wshadow -Wconversion`). C++20, no new dependencies
-without an explicit request. `bwrap` 0.9.0 is the reference version for behavior. `-Werror` is ON by
+without an explicit request. `bwrap` 0.11.0 is the minimum and the reference version for behavior. `-Werror` is ON by
 default; set `HOLDFAST_WERROR=OFF` to build without it.
 
 The build is described in `premake5.lua`; `predep.toml` declares the `build`/`test`/`e2e`/`check`/`install`
@@ -52,7 +52,7 @@ The build is described in `premake5.lua`; `predep.toml` declares the `build`/`te
 ## Testing netns changes without a VPN
 In a container/VM where you are root: put stub `wg-quick`/`wg` scripts first in `PATH` (the stub
 creates a veth pair named after the config file, `wg show … latest-handshakes` prints `KEY<TAB>1700000000`),
-then run `SUDO_USER=<unprivileged-user> holdfast run <ivpn profile> -- <cmd>` and afterwards assert:
+then run `SUDO_USER=<unprivileged-user> holdfast run <wireguard profile> -- <cmd>` and afterwards assert:
 `ip netns list` empty, no `hfh*/hfn*/hfwg*` links, `iptables -S | grep holdfast` and the nat table empty,
 `ip_forward` restored, `/etc/netns/hf-*` gone. A second concurrent run must be refused by the lock.
 

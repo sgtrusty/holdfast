@@ -103,6 +103,7 @@ OsDef parse_os(const std::string& text, const std::string& origin, const std::st
             kind_seen = true;
         }
     if (!kind_seen) throw ProfileError(origin + ": [os] kind = host|bundle is required");
+    bool alpine_keys = false;
     for (const IniLine& l : lines) {
         if (l.section == "os") {
             if (l.key == "kind") continue;
@@ -116,11 +117,19 @@ OsDef parse_os(const std::string& text, const std::string& origin, const std::st
                 o.version = l.value;
             } else if (o.kind == OsKind::Bundle && l.key == "alpine_version") {
                 o.alpine_version = l.value;
+                alpine_keys = true;
             } else if (o.kind == OsKind::Bundle && l.key == "alpine_mirror") {
                 o.alpine_mirror = l.value;
+                alpine_keys = true;
             } else if (o.kind == OsKind::Bundle && l.key == "alpine_sha256") {
                 o.alpine_sha256 = lower(l.value);
+                alpine_keys = true;
                 if (!is_hex(o.alpine_sha256, 64)) bad(l, origin, "must be 64 hex chars");
+            } else if (o.kind == OsKind::Bundle && l.key == "debian_url") {
+                o.debian_url = l.value;
+            } else if (o.kind == OsKind::Bundle && l.key == "debian_sha256") {
+                o.debian_sha256 = lower(l.value);
+                if (!is_hex(o.debian_sha256, 64)) bad(l, origin, "must be 64 hex chars");
             } else if (o.kind == OsKind::Bundle && l.key == "packages") {
                 words(o.packages, l.value);
             } else {
@@ -143,7 +152,13 @@ OsDef parse_os(const std::string& text, const std::string& origin, const std::st
     }
     if (o.kind == OsKind::Host && o.id.empty())
         throw ProfileError(origin + ": [os] id (the /etc/os-release ID) is required for kind = host");
-    if (o.kind == OsKind::Bundle) {
+    if (!o.debian_url.empty() || !o.debian_sha256.empty()) o.distro = Distro::Debian;   // only legal for kind = bundle
+    if (o.kind == OsKind::Bundle && o.distro == Distro::Debian) {
+        if (alpine_keys) throw ProfileError(origin + ": [os] alpine_* and debian_* describe different userlands; keep one family");
+        if (o.debian_url.rfind("https://", 0) != 0) throw ProfileError(origin + ": [os] debian_url must be an https:// URL of a rootfs .tar.gz");
+        // Unlike Alpine there is no mirror-side .sha256 to fall back on: the pin alone says what you meant to run.
+        if (o.debian_sha256.empty()) throw ProfileError(origin + ": [os] debian_sha256 is required (sha256sum of the tarball)");
+    } else if (o.kind == OsKind::Bundle) {
         if (!is_exact_alpine_release(o.alpine_version))
             throw ProfileError(origin + ": [os] alpine_version must be an exact release such as 3.24.3 "
                                         "(moving aliases like latest-stable cannot be pinned or shared)");
@@ -168,6 +183,10 @@ DepRecipe parse_dep(const std::string& text, const std::string& origin, const st
                 Strings v; words(v, l.value);
                 for (auto& c : v) if (c.find('/') != std::string::npos || c.empty()) bad(l, origin, "command names have no '/': " + c);
                 d.needs.insert(d.needs.end(), v.begin(), v.end());
+            } else if (l.key == "packages") {
+                Strings v; words(v, l.value);
+                for (auto& c : v) if (c.find('/') != std::string::npos || c.empty()) bad(l, origin, "package names have no '/': " + c);
+                d.packages.insert(d.packages.end(), v.begin(), v.end());
             } else {
                 bad(l, origin, "unknown key");
             }
@@ -176,18 +195,36 @@ DepRecipe parse_dep(const std::string& text, const std::string& origin, const st
             const std::string m = lower(l.value);
             if (m == "none") d.net = NetMode::None;
             else if (m == "pasta") d.net = NetMode::Pasta;
-            else bad(l, origin, "a dep may use none or pasta (host would share abstract sockets, ivpn needs root)");
+            else bad(l, origin, "a dep may use none or pasta (host would share abstract sockets, wireguard needs root)");
         } else if (l.section == "install") {
-            if (l.key != "run") bad(l, origin, "unknown key (expected run)");
-            if (l.value.empty()) bad(l, origin, "empty command");
-            d.run.push_back(l.value);
+            if (l.key == "run") {
+                if (l.value.empty()) bad(l, origin, "empty command");
+                d.run.push_back(l.value);
+            } else if (l.key == "tool") {
+                // $HOME-relative dirs the recipe writes, e.g. .local/bin or go. Only these are packed into the shared
+                // squashfs image; everything else in $HOME stays writable per instance. Rejected: absolute or escaping.
+                Strings v; words(v, l.value);
+                for (const auto& t : v)
+                    if (t.empty() || t.front() == '/' || t.front() == '~' || t.find("..") != std::string::npos)
+                        bad(l, origin, "tool dirs are relative to $HOME, e.g. .local/bin or go");
+                d.tool.insert(d.tool.end(), v.begin(), v.end());
+            } else {
+                bad(l, origin, "unknown key (expected run, tool)");
+            }
         } else {
             throw ProfileError(cat(origin, ":", l.no, ": unknown section [", l.section, "]"));
         }
     }
     if (d.os.empty()) throw ProfileError(origin + ": [dep] os = NAME is required: a tool is built for one userland (musl vs glibc), so say which");
-    if (d.run.empty()) throw ProfileError(origin + ": [install] needs at least one `run = ...` line");
-    d.digest = sha256_str(cat(d.os, "|", d.net == NetMode::Pasta ? "pasta" : "none", "|", join(d.needs, " "), "|", join(d.run, "\n")));
+    if (d.run.empty() && d.packages.empty())
+        throw ProfileError(origin + ": [dep] needs [install] run = ... (a $HOME install) or packages = ... (a userland package install)");
+    if (!d.packages.empty() && !d.run.empty())
+        throw ProfileError(origin + ": [dep] cannot combine packages = ... and run = ...: packages installs into a copy of the userland, run installs into $HOME");
+    // packages mode installs with apk or apt over the network into a copy of the userland; refuse a silent offline install.
+    if (!d.packages.empty() && d.net != NetMode::Pasta)
+        throw ProfileError(origin + ": [dep] packages = ... installs over the network, so it needs [network] mode = pasta");
+    d.digest = sha256_str(cat(d.os, "|", d.net == NetMode::Pasta ? "pasta" : "none", "|", join(d.packages, " "), "|",
+                              join(d.needs, " "), "|", join(d.run, "\n")));
     return d;
 }
 
@@ -205,10 +242,11 @@ DisplayDef parse_display(const std::string& text, const std::string& origin, con
             const std::string x = lower(l.value);
             if (x == "xephyr") { d.protocol = DisplayProtocol::X11; d.mode = DisplayMode::Nested; }
             else if (x == "host") d.mode = DisplayMode::Host;      // protocol follows your session: see display::effective_protocol
-            else bad(l, origin, "expected xephyr|host (no display at all = leave `use` out of the profile)");
+            else if (x == "auto") { d.protocol = DisplayProtocol::X11; d.mode = DisplayMode::Auto; }   // X11 fields are the fallback
+            else bad(l, origin, "expected xephyr|host|auto (no display at all = leave `use` out of the profile)");
             have_server = true;
         } else if (l.key == "protocol" || l.key == "mode") {
-            bad(l, origin, "replaced by `server = xephyr|host`: Xephyr is X11, and host uses whatever your session runs");
+            bad(l, origin, "replaced by `server = xephyr|host|auto`: Xephyr is X11, host uses whatever your session runs, and auto does too but keeps X11 private");
         } else if (l.key == "size") {
             d.size = l.value;
             size_set = true;
@@ -224,10 +262,11 @@ DisplayDef parse_display(const std::string& text, const std::string& origin, con
             bad(l, origin, "unknown key");
         }
     }
-    if (!have_server) throw ProfileError(origin + ": [display] server = xephyr|host is required");
-    const bool x11_nested = d.mode == DisplayMode::Nested;
+    if (!have_server) throw ProfileError(origin + ": [display] server = xephyr|host|auto is required");
+    // `auto` falls back to Xephyr on an X11 session, so the X11 keys describe that branch. `host` never uses them.
+    const bool x11_nested = d.mode != DisplayMode::Host;
     if (!x11_nested && (size_set || xauth_set || !d.wm.empty()))
-        throw ProfileError(origin + ": size, xauth and wm configure Xephyr (server = xephyr); your host session has its own, and Wayland has no window manager to start");
+        throw ProfileError(origin + ": size, xauth and wm configure Xephyr (server = xephyr or auto); your host session has its own, and Wayland has no window manager to start");
     static const std::regex size_ok(R"(^\d{3,5}x\d{3,5}$)");
     if (x11_nested && !std::regex_match(d.size, size_ok)) throw ProfileError(origin + ": size must look like 1280x800");
     return d;
@@ -284,7 +323,13 @@ Strings list_data(const Strings& roots, const std::string& kind) {
 HostId read_host_id(const fs::path& path) {
     HostId h;
     std::string text;
-    try { text = read_file(path); } catch (const Error&) { return h; }
+    try { text = read_file(path); }
+    catch (const Error&) {
+        // /etc/os-release is a symlink on many distros (the os-release(5) layout) and read_file refuses to
+        // follow symlinks. Fall back to the real file rather than reporting an empty host id.
+        if (path != "/etc/os-release") return h;
+        try { text = read_file("/usr/lib/os-release"); } catch (const Error&) { return h; }
+    }
     std::istringstream in(text);
     for (std::string raw; std::getline(in, raw);) {
         const auto eq = raw.find('=');
@@ -340,10 +385,13 @@ void resolve_profile_data(Profile& p, const Strings& roots) {
             throw ProfileError(cat("bundle profile '", p.name, "' needs [profile] os = NAME (a kind = bundle file in data/os/)"));
         OsDef o = load_os(p.os, roots);
         if (o.kind != OsKind::Bundle) throw ProfileError(cat("os '", p.os, "' is a host OS definition; a bundle profile needs kind = bundle"));
+        p.distro = o.distro;
+        p.debian_url = o.debian_url;
+        p.debian_sha256 = o.debian_sha256;
         p.alpine_version = o.alpine_version;
         p.alpine_mirror = o.alpine_mirror;
         p.alpine_sha256 = o.alpine_sha256;
-        p.apk_packages = o.packages;
+        p.os_packages = o.packages;
         p.bundle_id = o.name;                       // every profile naming this os shares one userland
         std::set<std::string> seen_dep;
         p.deps.clear();
@@ -358,6 +406,17 @@ void resolve_profile_data(Profile& p, const Strings& roots) {
     }
     if (!p.dep_use.empty())
         throw ProfileError(cat("[deps] use needs mode = bundle: a host-mode profile has no writable userland to install into (profile '", p.name, "')"));
+    if (p.clipboard_image) {
+        // The stand-ins are sh scripts, so the mode brings what they run on (data/lib/clip-image: sh cat date sleep) instead
+        // of making every profile list it. Opt-in by the mode itself; the profile's own lists are only ever extended.
+        const LibDef cl = load_lib("clip-image", roots);
+        if (p.libs == LibsMode::Minimal && std::find(p.lib_use.begin(), p.lib_use.end(), cl.name) == p.lib_use.end())
+            p.lib_use.push_back(cl.name);
+        for (const std::string& cmd : cl.commands) {
+            const auto named = [&](const std::string& t) { return t.substr(0, t.find('=')) == cmd; };
+            if (std::none_of(p.bins.begin(), p.bins.end(), named)) p.bins.push_back(cmd);
+        }
+    }
     if (p.libs == LibsMode::Full) {
         if (!p.lib_use.empty()) log::warn("[libs] use is ignored with libs = full");
         return;

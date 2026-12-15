@@ -1,14 +1,28 @@
 // Minimal dependency-free test runner.
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <csignal>
 #include <functional>
 #include <set>
+#include <sstream>
+#ifdef HOLDFAST_HAVE_SECCOMP
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#endif
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "cli/args.hpp"
 #include "cli/doctor.hpp"
 #include "util/style.hpp"
 #include "core/plan.hpp"
+#include "core/session.hpp"
+#include "core/toolimg.hpp"
+#include "core/launch.hpp"
 #include "core/elf.hpp"
 #include "core/libs.hpp"
 #include "core/launch.hpp"
@@ -16,8 +30,12 @@
 #include "core/bundle.hpp"
 #include "protocol/display/display.hpp"
 #include "protocol/display/x11.hpp"
+#include "protocol/display/wayland.hpp"
+#include "protocol/portal/screencast.hpp"
+#include "protocol/ssh/agent.hpp"
 #include "ui/clipboard.hpp"
 #include "ui/termfilter.hpp"
+#include "net/allow.hpp"
 #include "net/netns.hpp"
 #include "util/sys.hpp"
 
@@ -60,13 +78,17 @@ int main() {
 
     test("profile parser", [] {
         Profile p = parse_profile("[profile]\nname=x\ncommand = a 'b c'  # trailing\nmode=bundle\n[fs]\nro_try = /a => /b\nrw = $HOME/p\n"
-                                  "[env]\nset = K=V=W\n[network]\nmode=ivpn\nsubnet=7\n[deps]\nuse = a b\nuse = c\n", "t");
+                                  "[env]\nset = K=V=W\n[network]\nmode=wireguard\nsubnet=7\n[deps]\nuse = a b\nuse = c\n", "t");
         CHECK(p.root == RootMode::Bundle);
         CHECK((p.command == Strings{"a", "b c"}));
         CHECK(p.mounts.size() == 2 && p.mounts[0].optional && !p.mounts[0].rw && p.mounts[0].dst == "/b" && p.mounts[1].rw);
         CHECK(p.env_set.at(0).second == "V=W");
-        CHECK(p.net == NetMode::Ivpn && p.subnet_octet == 7);
+        CHECK(p.net == NetMode::Wireguard && p.subnet_octet == 7);
         CHECK((p.dep_use == Strings{"a", "b", "c"}));
+        Profile f = parse_profile("[fonts]\nallow = liberation dejavu\n", "t");
+        CHECK(!f.font_fallback_any && (f.font_families == Strings{"liberation", "dejavu"}));   // fail closed unless asked
+        CHECK(parse_profile("[fonts]\nallow = liberation\nfallback = any\n", "t").font_fallback_any);
+        THROWS(ProfileError, parse_profile("[fonts]\nallow = liberation\nfallback = maybe\n", "t"));
         THROWS(ProfileError, parse_profile("[bundle]\nprovision = echo a\n", "t"));        // install steps live in data/dep now
         THROWS(ProfileError, parse_profile("[deps]\nuse = ../evil\n", "t"));
         THROWS(ProfileError, parse_profile("[deps]\nbogus = x\n", "t"));
@@ -75,6 +97,28 @@ int main() {
         THROWS(ProfileError, parse_profile("a=1\n", "t"));
         THROWS(ProfileError, parse_profile("[profile]\nmode=maybe\n", "t"));
         THROWS(ProfileError, parse_profile("[network]\nsubnet=300\n", "t"));
+    });
+
+    test("concurrent: parsed strictly, off by default; the instance lock is shared only on request", [] {
+        CHECK(!parse_profile("[profile]\nname=x\n", "t").concurrent);
+        CHECK(parse_profile("[profile]\nname=x\nconcurrent = yes\n", "t").concurrent);
+        THROWS(ProfileError, parse_profile("[profile]\nconcurrent = maybe\n", "t"));
+        char tmpl[] = "/tmp/hf-lock-XXXXXX";
+        CHECK(::mkdtemp(tmpl) != nullptr);
+        const fs::path d = fs::path(tmpl) / "state";
+        {
+            InstanceLock a(d, "x", true);
+            InstanceLock b(d, "x", true);                 // two shared holders coexist
+            THROWS(Error, InstanceLock(d, "x", false));   // an exclusive one is refused meanwhile
+        }
+        {
+            InstanceLock e(d, "x", false);
+            THROWS(Error, InstanceLock(d, "x", false));
+            THROWS(Error, InstanceLock(d, "x", true));
+        }
+        InstanceLock again(d, "x", false);                // released on destruction
+        std::error_code ec;
+        fs::remove_all(tmpl, ec);
     });
 
     test("expand", [] {
@@ -104,6 +148,22 @@ int main() {
         p.check_bind("/usr/lib", false);
         p.check_bind("/run/media/alice/USB/work", true);
         THROWS(PolicyError, p.check_cwd("/home/alice"));
+    });
+
+    test("policy: the dep layer under the data dir is bindable read-only only", [] {
+        char tmpl[] = "/tmp/hf-pol-dep-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.home = d + "/home";
+        const fs::path st = u.home / ".local/share/holdfast/profiles/b";
+        fs::create_directories(st / "deps/pkg/root/etc");
+        fs::create_directories(st / "home");
+        Policy p(u, {});
+        THROWS(PolicyError, p.check_bind(st / "deps/pkg/root/etc", false));    // denied with the rest of the data dir
+        p.allow_ro(st / "deps");
+        p.check_bind(st / "deps/pkg/root/etc", false);                         // the generated dep layer is the exception
+        THROWS(PolicyError, p.check_bind(st / "deps/pkg/root/etc", true));     // and never read-write
+        THROWS(PolicyError, p.check_bind(st / "home", false));                 // the rest of the data dir stays denied
+        fs::remove_all(d);
     });
 
     test("policy: ancestor exposure is refused only when the denied path exists", [] {
@@ -150,7 +210,7 @@ int main() {
         CHECK(!valid_ns_name("hf-"));
         CHECK(!valid_ns_name("../etc"));
         CHECK(!valid_ns_name("hf-a b"));
-        CHECK(!valid_ns_name("ivpn"));
+        CHECK(!valid_ns_name("vpn"));
         int o = derive_octet("hf-librewolf");
         CHECK(o >= 1 && o <= 254 && o == derive_octet("hf-librewolf"));
     });
@@ -200,6 +260,48 @@ int main() {
         CHECK(!parse_profile("[profile]\nname=t\ncommand=sh\n[clipboard]\nmode=out\nsanitize=no\n", "t").clipboard_sanitize);
     });
 
+    test("clipboard: mode none|out|image, png check, image-only stand-ins", [] {
+        const auto mode = [](const char* m) { return parse_profile(std::string("[profile]\nname=t\ncommand=sh\n[clipboard]\nmode=") + m + "\n", "t"); };
+        CHECK(!mode("none").clipboard_out && !mode("none").clipboard_image);
+        CHECK(mode("text").clipboard_out && !mode("text").clipboard_image && mode("out").clipboard_out && !mode("out").clipboard_image);   // text only stays text only
+        CHECK(mode("image").clipboard_out && mode("image").clipboard_image);
+        CHECK(!parse_profile("[profile]\nname=t\ncommand=sh\n", "t").clipboard_image);   // off by default
+        THROWS(ProfileError, mode("both"));
+        CHECK(is_png(std::string("\x89PNG\r\n\x1a\n", 8) + "data") && !is_png("hello world, not an image") && !is_png(""));
+        CHECK((paste_argv(true) == Strings{"wl-paste", "--no-newline", "--type", "image/png"}));
+        CHECK(paste_argv(false).back() == "-o" && paste_argv(false)[4] == "image/png");
+        for (const char* t : {"wl-paste", "xclip", "wl-copy"}) {
+            const std::string s = clip_shim(t, "/run/user/1000/holdfast-clip", "/tmp/clip_pipe");
+            CHECK(s.rfind("#!/bin/sh\n", 0) == 0 && s.find("D='/run/user/1000/holdfast-clip'") != std::string::npos);
+        }
+        const std::string xs = clip_shim("xclip", "/d", "/c");
+        CHECK(xs.find("image/png) fetch") != std::string::npos && xs.find("*) refuse") != std::string::npos);   // anything else is refused
+        CHECK(xs.find("-o|-out") != std::string::npos);
+    });
+
+    test("clipboard: trailing newlines, rate limit, plain-text type", [] {
+        CHECK(sanitize_clipboard("rm x\n") == "rm x");
+        CHECK(sanitize_clipboard("rm x\r\n\n \t") == "rm x");                  // blanks after the newline do not save it
+        CHECK(sanitize_clipboard("a\n  b  ") == "a\n  b  ");                   // no trailing newline: left alone
+        CHECK(sanitize_clipboard("\n\n").empty());
+
+        using std::chrono::milliseconds;
+        CopyLimiter l;
+        const CopyLimiter::Clock::time_point t0{};
+        CHECK(l.take(t0).empty());
+        l.offer("one");
+        CHECK(l.take(t0) == "one");                                             // the first copy is immediate
+        l.offer("two");
+        l.offer("three");
+        CHECK(l.take(t0 + milliseconds(999)).empty());
+        CHECK(l.take(t0 + milliseconds(1000)) == "three");                      // latest wins
+        CHECK(l.take(t0 + milliseconds(5000)).empty());                         // and is copied once
+        l.offer("last");
+        CHECK(l.drain() == "last" && l.drain().empty());
+
+        CHECK((copy_argv(true) == Strings{"wl-copy", "--type", "text/plain;charset=utf-8"}));
+    });
+
     test("profile: pasta, libs, seccomp keys", [] {
         Profile d = parse_profile("[profile]\nname=t\ncommand=sh\n", "t");
         CHECK(d.libs == LibsMode::Minimal && d.seccomp == "default" && d.net == NetMode::None);
@@ -209,6 +311,10 @@ int main() {
         CHECK(d.terminal == TermMode::Filter);
         CHECK(parse_profile("[profile]\nname=t\ncommand=sh\nterminal=passthrough\n", "t").terminal == TermMode::Passthrough);
         THROWS(ProfileError, parse_profile("[profile]\nname=t\ncommand=sh\nterminal=raw\n", "t"));
+        CHECK(d.audio == AudioMode::None);
+        CHECK(parse_profile("[profile]\nname=t\ncommand=sh\n[audio]\nmode=pulse\n", "t").audio == AudioMode::Pulse);
+        CHECK(parse_profile("[profile]\nname=t\ncommand=sh\n[audio]\nmode=pipewire\n", "t").audio == AudioMode::Pipewire);
+        THROWS(ProfileError, parse_profile("[profile]\nname=t\ncommand=sh\n[audio]\nmode=alsa\n", "t"));
     });
 
     test("elf: DT_NEEDED of this very binary", [] {
@@ -254,6 +360,49 @@ int main() {
         CHECK(elf_abi("/proc/self/exe").has_value());
     });
 
+    test("libs analysis: an optional plugin with a missing dependency is skipped, a command is fatal", [] {
+        // A copy of a real ELF whose libc dependency cannot be resolved: the state of a host that ships a Python
+        // extension module (_tkinter) but not the library it links against (libtk).
+        std::string bytes;
+        try { bytes = read_file(fs::canonical("/proc/self/exe"), 64u << 20); } catch (const Error&) { return; }
+        std::string from;                                               // this binary's own libc, e.g. libc.so.6
+        if (auto self = read_elf_deps(fs::canonical("/proc/self/exe")))
+            for (const auto& n : self->needed) if (n.rfind("libc", 0) == 0) { from = n; break; }
+        if (from.empty()) return;                                       // static or an unknown toolchain: nothing to assert
+        std::string missing = from;
+        missing.back() = '9';                                           // libc.so.9: no loader will find it
+        for (size_t p = 0; (p = bytes.find(from, p)) != std::string::npos; p += missing.size())
+            bytes.replace(p, from.size(), missing);
+
+        char tmpl[] = "/tmp/hf-libs-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        write_file(d + "/plugin", bytes, 0755);
+        bool broken = false;                                            // the copy really carries the unresolvable name
+        if (auto e = read_elf_deps(d + "/plugin"))
+            for (const auto& n : e->needed) if (n == missing) broken = true;
+        if (!broken) { fs::remove_all(d); return; }
+
+        User u = fake_user();
+        Policy pol(u, {});
+
+        LibDef plug;
+        plug.name = "plug"; plug.paths = {d};
+        bool root = false;
+        for (const auto& [src, dst] : resolve_lib(plug, pol))           // optional plugin: warn about it, keep the dir
+            if (dst.string() == d && src.string() == d) root = true;    // must not throw
+        CHECK(root);
+
+        const char* old = std::getenv("PATH");
+        const std::string old_path = old ? old : "";
+        setenv("PATH", d.c_str(), 1);
+        LibDef cmd;
+        cmd.name = "cmd"; cmd.commands = {"plugin"};
+        THROWS(Error, resolve_lib(cmd, pol));                           // explicitly listed: fail closed
+        if (old) setenv("PATH", old_path.c_str(), 1); else unsetenv("PATH");
+
+        fs::remove_all(d);
+    });
+
     test("seccomp denylist", [] {
         const Strings& d = seccomp_denylist();
         auto has = [&](const char* n) { for (auto& x : d) if (x == n) return true; return false; };
@@ -271,6 +420,77 @@ int main() {
 #endif
     });
 
+    test("seccomp: the Debian install filter fakes ownership calls and keeps the denylist", [] {
+        const Strings& fake = seccomp_fake_root_calls();
+        for (const auto& n : fake) CHECK(std::find(seccomp_denylist().begin(), seccomp_denylist().end(), n) == seccomp_denylist().end());
+#ifdef HOLDFAST_HAVE_SECCOMP
+        char tmpl[] = "/tmp/hf-sci-XXXXXX";
+        std::string dir = mkdtemp(tmpl);
+        write_install_seccomp(dir + "/i.bpf");
+        write_file(dir + "/owned", "x", 0600);
+        std::string bpf = read_file(dir + "/i.bpf");
+        std::vector<sock_filter> code(bpf.size() / sizeof(sock_filter));
+        std::memcpy(code.data(), bpf.data(), code.size() * sizeof(sock_filter));
+        const std::string file = dir + "/owned";
+        const pid_t pid = fork();                                              // a filter cannot be removed: load it in a child
+        if (pid == 0) {
+            sock_fprog prog{static_cast<unsigned short>(code.size()), code.data()};
+            if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) != 0) _exit(77);
+            const uid_t uid = getuid();
+            struct stat st{};
+            if (chown(file.c_str(), uid + 1, uid + 1) != 0) _exit(1);          // reports success ...
+            if (stat(file.c_str(), &st) != 0 || st.st_uid != uid) _exit(2);    // ... and did nothing
+            if (setuid(uid + 1) != 0 || getuid() != uid) _exit(3);
+            if (syscall(SYS_kexec_load, 0, 0, nullptr, 0) != -1 || errno != EPERM) _exit(4);
+            _exit(0);
+        }
+        int status = 0;
+        CHECK(pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status));
+        if (WEXITSTATUS(status) == 77) std::printf("  skipped: this kernel/sandbox does not allow loading a filter\n");
+        else CHECK(WEXITSTATUS(status) == 0);
+        fs::remove_all(dir);
+#else
+        THROWS(Error, write_install_seccomp("/tmp/never"));
+#endif
+    });
+
+    test("data/os: a Debian userland is pinned, fetched and installed with apt", [] {
+        const std::string sha(64, 'b'), url = "https://example.org/rootfs.tar.gz";
+        const std::string head = "[os]\nkind = bundle\n", good = head + "debian_url = " + url + "\ndebian_sha256 = " + sha + "\npackages = i3-wm\n";
+        OsDef o = parse_os(good, "t", "deb");
+        CHECK(o.distro == Distro::Debian && o.debian_url == url && o.debian_sha256 == sha && o.packages == Strings{"i3-wm"});
+        THROWS(ProfileError, parse_os(head + "debian_url = " + url + "\n", "t", "x"));                     // no pin, no userland
+        THROWS(ProfileError, parse_os(head + "debian_sha256 = " + sha + "\n", "t", "x"));
+        THROWS(ProfileError, parse_os(head + "debian_url = http://example.org/r.tar.gz\ndebian_sha256 = " + sha + "\n", "t", "x"));
+        THROWS(ProfileError, parse_os(head + "debian_url = " + url + "\ndebian_sha256 = abc\n", "t", "x"));
+        THROWS(ProfileError, parse_os(good + "alpine_version = 3.24.3\n", "t", "x"));                      // one family only
+        THROWS(ProfileError, parse_os(good + "alpine_mirror = https://x\n", "t", "x"));
+        THROWS(ProfileError, parse_os("[os]\nkind = host\nid = a\ndebian_url = " + url + "\n", "t", "x"));
+
+        Profile a;                                                             // Alpine
+        a.alpine_version = "3.24.3"; a.alpine_sha256 = sha; a.os_packages = {"git", "curl"};
+        // The exact pre-Debian text: changing it would force every existing userland to be rebuilt.
+        CHECK(bundle_spec(a) == sha256_str("3.24.3|https://dl-cdn.alpinelinux.org/alpine|" + sha + "|git curl"));
+        CHECK(userland_tarball(a).cache_dir == "alpine");
+        CHECK(userland_tarball(a).url.rfind("https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/", 0) == 0);
+        CHECK((package_install_script(a, {"git"}) == "apk update\napk add --no-cache git\n") && std::string(package_manager(a)) == "apk");
+
+        Profile d;
+        d.distro = Distro::Debian; d.debian_url = url; d.debian_sha256 = sha; d.os_packages = o.packages;
+        Profile d2 = d; d2.debian_url += "x";
+        CHECK(bundle_spec(d) != bundle_spec(a) && bundle_spec(d) != bundle_spec(d2));
+        if (host_arch() == "x86_64") {
+            const UserlandTarball t = userland_tarball(d);
+            CHECK(t.url == url && t.sha256 == sha && t.cache_dir == "debian" && t.name.find(sha) != std::string::npos);
+        } else {
+            THROWS(Error, userland_tarball(d));
+        }
+        const std::string s = package_install_script(d, {"a", "b; rm -rf /"});
+        CHECK(std::string(package_manager(d)) == "apt");
+        CHECK(s.find("install -y --no-install-recommends -- a 'b; rm -rf /'\n") != std::string::npos);   // quoted, after --
+        CHECK(s.find("APT::Sandbox::User=root") != std::string::npos && s.find("APT::Update::Error-Mode=any") != std::string::npos);
+    });
+
     test("terminal filter: allowlist passes what TUIs need", [] {
         auto f = [](const std::string& in) { TermFilter t; return t.feed(in); };
         for (const char* ok : {"hello\r\n\t\033[1;31mred\033[0m", "\033[1;38;2;1;2;3mx\033[4:3mu\033[0m", "\033[?1049h\033[2J\033[H\033[?1049l",
@@ -282,6 +502,21 @@ int main() {
         std::string o = split.feed("a\033]5");
         o += split.feed("2;c;eA\007x");
         CHECK(o == "ax");
+    });
+
+    test("terminal filter: OSC 52 is collected only when the clipboard is allowed, and never printed", [] {
+        TermFilter off;
+        CHECK(off.feed("a\033]52;c;Zm9v\007b") == "ab" && off.take_clipboard().empty());
+        TermFilter t;
+        t.accept_clipboard();
+        CHECK(t.feed("a\033]52;c;Zm9v\007b") == "ab" && t.take_clipboard() == "foo");
+        CHECK(t.take_clipboard().empty());                                      // handed over once
+        CHECK(t.feed("\033]52;;Zm9vYg==\033\\").empty() && t.take_clipboard() == "foob");
+        CHECK(t.feed("\033]52;c;Zm").empty() && t.feed("9v\007").empty() && t.take_clipboard() == "foo");   // split reads
+        for (const char* bad : {"\033]52;c;?\007", "\033]52;c;Zm9v!\007", "\033]52;c;Zg==Zg\007", "\033]52;x;Zm9v\007", "\033]52;Zm9v\007"})
+            CHECK(t.feed(bad).empty() && t.take_clipboard().empty());
+        CHECK(t.feed("\033]52;c;" + std::string(8000, 'A') + "\007").empty() && t.take_clipboard().size() == 6000);   // longer than other OSCs
+        CHECK(t.feed("\033]52;c;" + std::string(TermFilter::kMaxClipOsc + 8, 'A') + "\007").empty() && t.take_clipboard().empty());
     });
 
     test("terminal filter: hostile sequences are dropped", [] {
@@ -361,6 +596,14 @@ int main() {
         CHECK(parse_dep(base + "[network]\nmode = pasta\n[install]\nrun = a\n", "t", "x").net == NetMode::Pasta);
         CHECK(parse_dep(base + "[network]\nmode = pasta\n[install]\nrun = a\n", "t", "x").digest != parse_dep(base + "[install]\nrun = a\n", "t", "x").digest);
         CHECK(parse_dep("[dep]\nos = other\n[install]\nrun = a\n", "t", "x").digest != parse_dep(base + "[install]\nrun = a\n", "t", "x").digest);
+        // packages mode: apk names installed into a copy of the userland, diff becomes the dep
+        DepRecipe pd = parse_dep(base + "packages = a b\n[network]\nmode = pasta\n", "t", "x");
+        CHECK((pd.packages == Strings{"a", "b"}) && pd.run.empty());
+        CHECK(pd.digest != parse_dep(base + "[network]\nmode = pasta\n[install]\nrun = a\n", "t", "x").digest);   // packages is part of the digest
+        CHECK((parse_dep(base + "packages = a\npackages = b\n[network]\nmode = pasta\n", "t", "x").packages == Strings{"a", "b"}));
+        THROWS(ProfileError, parse_dep(base + "packages = a\n[network]\nmode = pasta\n[install]\nrun = b\n", "t", "x"));  // both: no
+        THROWS(ProfileError, parse_dep(base + "packages = a\n[install]\nrun = b\n", "t", "x"));                            // packages needs pasta
+        THROWS(ProfileError, parse_dep(base + "packages = ../a\n[network]\nmode = pasta\n", "t", "x"));                     // names, not paths
         THROWS(ProfileError, parse_dep("[install]\nrun = a\n", "t", "x"));                  // os is required: musl vs glibc matters
         THROWS(ProfileError, parse_dep(base + "description = nothing to run\n", "t", "x"));
         THROWS(ProfileError, parse_dep(base + "[install]\nbogus = a\n", "t", "x"));
@@ -368,7 +611,7 @@ int main() {
         THROWS(ProfileError, parse_dep(base + "[install]\nrun = a\n[other]\nk = v\n", "t", "x"));
         THROWS(ProfileError, parse_dep(base + "name = other\n[install]\nrun = a\n", "t", "x"));
         THROWS(ProfileError, parse_dep(base + "[network]\nmode = host\n[install]\nrun = a\n", "t", "x"));   // host shares abstract sockets
-        THROWS(ProfileError, parse_dep(base + "[network]\nmode = ivpn\n[install]\nrun = a\n", "t", "x"));
+        THROWS(ProfileError, parse_dep(base + "[network]\nmode = wireguard\n[install]\nrun = a\n", "t", "x"));
         THROWS(ProfileError, parse_dep("[dep]\nos = ../x\n[install]\nrun = a\n", "t", "x"));
         CHECK(is_exact_alpine_release("3.24.3") && is_exact_alpine_release("v3.24.3"));
         CHECK(!is_exact_alpine_release("latest-stable") && !is_exact_alpine_release("v3.24") && !is_exact_alpine_release("edge") && !is_exact_alpine_release(""));
@@ -387,6 +630,115 @@ int main() {
         CHECK(valid_data_name("python3") && !valid_data_name("../x") && !valid_data_name("A") && !valid_data_name(""));
     });
 
+    test("plan: package deps are stacked over the userland with a read-only overlay", [] {
+        char tmpl[] = "/tmp/hf-plan2-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.home = d + "/home"; fs::create_directories(u.home);
+        u.runtime_dir = d + "/run";
+        Policy pol(u, {});
+        Profile p = parse_profile("[profile]\nname=b\nmode=bundle\ncommand=sh\nos=alpine-x\n[deps]\nuse = pkg\n", "t");
+        DepRecipe dr = parse_dep("[dep]\nos = alpine-x\npackages = x\n[network]\nmode = pasta\n", "o", "pkg");
+        p.deps = {dr};                                                        // build_plan reads deps directly
+        PlanCtx c; c.user = u; c.paths = make_paths(u, "b", "alpine-x");
+        c.paths.data = d + "/data"; c.paths.home = d + "/data/home"; c.paths.state = d + "/data/profiles/b";
+        c.paths.rootfs = d + "/rootfs"; c.paths.bundle = d + "/rootfs";
+        c.policy = &pol; c.session = d + "/sess"; fs::create_directories(c.session);
+        const fs::path R = c.paths.rootfs;
+        fs::create_directories(R / "usr/bin"); fs::create_directories(R / "etc/ssl");
+        fs::create_symlink("usr/bin", R / "bin");
+        write_file(R / "etc/gone.conf", "x", 0644);
+        const fs::path dep_dir = c.paths.state / "deps" / "pkg", L = dep_dir / "root";
+
+        // not installed yet: the userland alone, no overlay
+        Strings a = build_plan(p, c).b.args();
+        CHECK(has_seq(a, {"--ro-bind", (R / "usr").string(), "/usr"}));
+        CHECK(!has_seq(a, {"--ro-overlay", "/usr"}));
+
+        fs::create_directories(L / "usr/include");                            // a NEW name under /usr
+        fs::create_directories(L / "etc/ssl");
+        fs::create_directories(L / "var/cache");
+        fs::create_directories(L / "var/tmp");
+        fs::create_directories(L / "opt/app");
+        write_file(L / "etc/resolv.conf", "nameserver 10.0.0.1\n", 0644);
+        fs::create_symlink("/etc/passwd", L / "etc/link");
+        CHECK(::mknod((L / "etc/gone.conf").c_str(), S_IFCHR, 0) == 0);
+        a = build_plan(p, c).b.args();
+        CHECK(has_seq(a, {"--overlay-src", (R / "usr").string(), "--overlay-src", (L / "usr").string(), "--ro-overlay", "/usr"}));
+        CHECK(!has_seq(a, {"--dir", "/usr/include"}));                         // nothing is created inside a ro mount
+        CHECK(has_seq(a, {"--symlink", "usr/bin", "/bin"}));
+        CHECK(has_seq(a, {"--overlay-src", (R / "etc/ssl").string(), "--overlay-src", (L / "etc/ssl").string(), "--ro-overlay", "/etc/ssl"}));
+        CHECK(has_seq(a, {"--ro-bind", (L / "var/cache").string(), "/var/cache"}));
+        CHECK(!has_seq(a, {"--ro-bind", (L / "var/tmp").string(), "/var/tmp"}));
+        CHECK(has_seq(a, {"--ro-bind", (L / "opt").string(), "/opt"}));
+        CHECK(has_seq(a, {"--symlink", "/etc/passwd", "/etc/link"}));          // never a bind source (host resolution)
+        CHECK(std::find(a.begin(), a.end(), "/etc/gone.conf") == a.end());     // whiteout: removed
+        CHECK(std::find(a.begin(), a.end(), (L / "etc/resolv.conf").string()) == a.end());   // synthetic /etc wins
+
+        // a layer in the pre-overlay format is refused, not half-mounted
+        write_file(dep_dir / "manifest", "F usr/bin/tool\n", 0600);
+        THROWS(Error, build_plan(p, c));
+        fs::remove_all(d);
+    });
+
+    test("data/dep: packages layer (diff over the userland)", [] {
+        char tmpl[] = "/tmp/hf-delta-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        const fs::path base = d + "/base", inst = d + "/inst", delta = d + "/delta";
+        for (const fs::path& t : {base, inst}) {
+            fs::create_directories(t / "usr/bin");
+            fs::create_directories(t / "usr/share/old");
+            fs::create_directories(t / "etc");
+            write_file(t / "etc/same", "c", 0644);
+            fs::create_symlink("busybox", t / "usr/bin/same");
+        }
+        write_file(base / "usr/bin/tool", "v1", 0755);
+        write_file(inst / "usr/bin/tool", "v2", 0755);                         // changed
+        write_file(base / "etc/f", "c", 0644);                                 // removed
+        write_file(base / "usr/share/old/x", "x", 0644);
+        fs::remove_all(inst / "usr/share/old");                                // removed directory
+        fs::create_directories(inst / "usr/include");                          // new, empty
+        fs::create_symlink("tool", base / "usr/bin/ret");
+        fs::create_symlink("/bin/busybox", inst / "usr/bin/ret");              // retargeted
+        fs::create_directories(inst / "lib/apk/db");                           // bookkeeping
+        fs::create_directories(inst / "var/lib/dpkg");
+        write_file(inst / "var/lib/dpkg/status", "db", 0644);
+        write_file(inst / "lib/apk/db/installed", "db", 0644);
+        fs::create_directories(inst / "home/u");                               // the install sandbox's own mount point
+        std::string big(20u << 20, 'a');                                      // a binary past read_file's limit
+        write_file(base / "usr/bin/big-same", big, 0755);
+        write_file(inst / "usr/bin/big-same", big, 0755);
+        write_file(base / "usr/bin/big-changed", big, 0755);
+        big.back() = 'b';
+        write_file(inst / "usr/bin/big-changed", big, 0755);
+        write_delta(base, inst, delta);
+        CHECK(read_file(delta / "usr/bin/tool") == "v2");
+        CHECK(fs::is_directory(delta / "usr/include"));
+        CHECK(fs::read_symlink(delta / "usr/bin/ret") == "/bin/busybox");
+        CHECK(fs::is_character_file(delta / "etc/f"));
+        CHECK(fs::is_character_file(delta / "usr/share/old"));
+        CHECK(!fs::exists(delta / "etc/same"));
+        CHECK(fs::symlink_status(delta / "usr/bin/same").type() == fs::file_type::not_found);
+        CHECK(!fs::exists(delta / "lib/apk"));
+        CHECK(!fs::exists(delta / "var/lib/dpkg"));
+        CHECK(!fs::exists(delta / "home"));
+        CHECK(!fs::exists(delta / "usr/bin/big-same"));
+        CHECK(fs::file_size(delta / "usr/bin/big-changed") == big.size());
+        // special files are never layered (a 0:0 device would forge a whiteout)
+        CHECK(::mknod((inst / "usr/bin/dev").c_str(), S_IFCHR, 0) == 0);
+        THROWS(Error, write_delta(base, inst, delta));
+        fs::remove(inst / "usr/bin/dev");
+        // changes outside the mounted roots would be silently lost: refused
+        fs::create_directories(inst / "mystery");
+        THROWS(Error, write_delta(base, inst, delta));
+        fs::remove_all(d);
+    });
+
+    test("bwrap: the minimum version is 0.11.0", [] {
+        THROWS(Error, require_bwrap(BwrapVersion{0, 9, 0}));
+        THROWS(Error, require_bwrap(BwrapVersion{}));                          // unparsable: fail closed
+        require_bwrap(BwrapVersion{0, 11, 0});
+    });
+
     test("data files: host detection and OS matching", [] {
         DataRoot r;
         write_file(r.d + "/os-release", "NAME=\"Fake OS\"\nID=fakeos\nVERSION_ID=\"1.2\"\n", 0644);
@@ -396,6 +748,10 @@ int main() {
         CHECK(m.has_value() && m->name == "fakeos-1");
         CHECK(!match_host_os({r.d}, HostId{"otheros", "1"}).has_value());
     });
+    test("host os release: the id is read when /etc/os-release is a symlink", [] {
+        // read_file() uses O_NOFOLLOW; many distros ship /etc/os-release as a symlink to /usr/lib/os-release.
+        if (fs::exists("/etc/os-release")) CHECK(!read_host_id().id.empty());
+    });
 
     test("data files: bundle profiles take the OS file, sharing and integrity", [] {
         DataRoot r;
@@ -403,7 +759,7 @@ int main() {
         Profile p = parse_profile(a, "t"), q = parse_profile("[profile]\nname=two\nmode=bundle\ncommand=sh\nos=alpine-x\n[deps]\nuse = hello hello\n", "t");
         Profile y = parse_profile("[profile]\nname=three\nmode=bundle\ncommand=sh\nos=alpine-y\n", "t");
         for (Profile* x : {&p, &q, &y}) resolve_profile_data(*x, {r.d});
-        CHECK(p.alpine_version == "3.24.3" && p.alpine_sha256 == std::string(64, 'a') && p.apk_packages == (Strings{"git", "curl"}) && p.bundle_id == "alpine-x");
+        CHECK(p.alpine_version == "3.24.3" && p.alpine_sha256 == std::string(64, 'a') && p.os_packages == (Strings{"git", "curl"}) && p.bundle_id == "alpine-x");
         User u = fake_user();
         Paths pa = make_paths(u, p.name, p.bundle_id), pb = make_paths(u, q.name, q.bundle_id);
         CHECK(pa.rootfs == pb.rootfs && pa.home != pb.home);                               // userland shared, $HOME never
@@ -414,18 +770,28 @@ int main() {
         Profile other_home = q;
         other_home.fake_user = "someone-else";
         CHECK(dep_stamp(q, q.deps[0]) != dep_stamp(other_home, q.deps[0]));                // installed into $HOME: the path is part of the stamp
+        {   // a `packages` dep is a diff over the userland, so its stamp also covers the os spec it was diffed against
+            DepRecipe pd = parse_dep("[dep]\nos = alpine-x\npackages = x\n[network]\nmode = pasta\n", "t", "pkg");
+            Profile other_os = p; other_os.os_packages = {"git", "curl", "extra"};
+            CHECK(dep_stamp(p, pd) != dep_stamp(other_os, pd));                            // different os packages => re-diff
+            DepRecipe pd2 = q.deps[0]; pd2.packages = {"x"}; pd2.run.clear(); pd2.net = NetMode::Pasta;
+            pd2.digest = sha256_str("pkg|pasta|x||");                                      // digest is internal: keep consistent
+            CHECK(dep_stamp(q, pd2) == dep_stamp(q, pd2));
+        }
         Profile host = parse_profile("[profile]\nname=h\ncommand=sh\n[deps]\nuse = hello\n", "t");   // mode = host
         THROWS(ProfileError, resolve_profile_data(host, {r.d}));                           // nothing writable to install into
         CHECK(q.deps[0].os == "alpine-x" && q.deps[0].net == NetMode::None);              // taken from the recipe, not assumed
         {   // a dep is the using profile with ONLY the documented overrides: identity, seccomp, terminal, os, home stay the profile's
             Profile busy = q;
-            busy.net = NetMode::Ivpn; busy.cwd = CwdMode::Yes; busy.display = parse_display("[display]\nserver = xephyr\nwm = i3\n", "o", "d"); busy.display_use = "d"; busy.allow_host_display = true; busy.audio = true;
+            busy.net = NetMode::Wireguard; busy.cwd = CwdMode::Yes; busy.display = parse_display("[display]\nserver = xephyr\nwm = i3\n", "o", "d"); busy.display_use = "d"; busy.allow_host_display = true; busy.audio = AudioMode::Pulse;
             busy.clipboard_out = true; busy.seccomp = "none"; busy.terminal = TermMode::Passthrough; busy.dep_use = {"hello"};
+            busy.camera = CameraMode::V4l2; busy.screencast = ScreencastMode::Portal;
             DepRecipe pasta = q.deps[0];
             pasta.net = NetMode::Pasta;
             Profile dp = dep_profile(busy, pasta);
             CHECK(dp.net == NetMode::Pasta && dp.cwd == CwdMode::None && !dp.display && dp.display_use.empty() && !dp.allow_host_display);
-            CHECK(!dp.audio && !dp.clipboard_out && dp.dep_use.empty() && dp.deps.empty());
+            CHECK(dp.audio == AudioMode::None && !dp.clipboard_out && dp.dep_use.empty() && dp.deps.empty());
+            CHECK(dp.camera == CameraMode::None && dp.screencast == ScreencastMode::None);       // an install sees neither
             CHECK(dp.seccomp == "none" && dp.terminal == TermMode::Passthrough);              // inherited from the profile, not forced
             CHECK(dp.name == busy.name && dp.fake_user == busy.fake_user && dp.os == busy.os && dp.bundle_id == busy.bundle_id && dp.root == RootMode::Bundle);
         }
@@ -482,6 +848,207 @@ int main() {
         THROWS(ProfileError, resolve_profile_data(detect, {r.d + "/nonexistent"}));
     });
 
+    test("data files: clipboard = image brings the clip-image lib (sh cat date sleep) by itself", [] {
+        DataRoot r;
+        write_file(r.d + "/lib/coreutils.profile", "[lib]\ncommands = cat date sleep\n", 0644);
+        write_file(r.d + "/lib/clip-image.profile", "[lib]\ncommands = sh cat date sleep\nneeds = shell coreutils\n", 0644);
+        write_file(r.d + "/os/fakeos-1.profile",
+                   "[os]\nkind = host\nid = fakeos\nversion = 1\n"
+                   "[files." + host_arch() + ".base]\nbind = /usr/lib/libc.so.6\n"
+                   "[files." + host_arch() + ".shell]\nbind = /usr/lib/libtinfo.so.6\n"
+                   "[files." + host_arch() + ".coreutils]\nbind = /usr/lib/libacl.so.1\n"
+                   "[files." + host_arch() + ".clip-image]\nbind = /usr/lib/libacl.so.1\n", 0644);
+        const std::string head = "[profile]\nname=t\ncommand=sh\nos=fakeos-1\n[bin]\nallow = sh\n";
+        Profile img = parse_profile(head + "[libs]\nuse = shell\n[clipboard]\nmode = image\n", "t");
+        resolve_profile_data(img, {r.d});
+        CHECK(std::find(img.bins.begin(), img.bins.end(), "date") != img.bins.end() && img.bins.size() == 4);   // sh kept once
+        CHECK(std::find(img.lib_binds.begin(), img.lib_binds.end(), "/usr/lib/libacl.so.1") != img.lib_binds.end());
+        Profile txt = parse_profile(head + "[libs]\nuse = shell\n[clipboard]\nmode = text\n", "t");
+        resolve_profile_data(txt, {r.d});
+        CHECK(txt.bins == Strings{"sh"} && txt.clipboard_out && !txt.clipboard_image);   // text needs nothing inside
+        Profile none = parse_profile(head + "[libs]\nuse = shell\n", "t");
+        resolve_profile_data(none, {r.d});
+        CHECK(none.bins == Strings{"sh"});
+        write_file(r.d + "/os/fakeos-1.profile", "[os]\nkind = host\nid = fakeos\nversion = 1\n[files." + host_arch() + ".base]\nbind = /usr/lib/libc.so.6\n[files." + host_arch() + ".shell]\nbind = /usr/lib/libtinfo.so.6\n[files." + host_arch() + ".coreutils]\nbind = /usr/lib/libacl.so.1\n", 0644);   // no clip-image section: fail closed
+        Profile unlocked = parse_profile(head + "[libs]\nuse = shell\n[clipboard]\nmode = image\n", "t");
+        THROWS(ProfileError, resolve_profile_data(unlocked, {r.d}));
+    });
+
+    test("net allow: profile keys and --allow", [] {
+        const std::string head = "[profile]\nname=t\ncommand=sh\n[network]\n";
+        Profile d = parse_profile(head + "mode=pasta\n", "t");
+        CHECK(d.net_allow.empty() && (d.net_ports == std::vector<int>{443}));             // default: no list, no LAN
+        CHECK(!d.net_lan && parse_profile(head + "mode=pasta\nlan = true\n", "t").net_lan);
+        Profile p = parse_profile(head + "mode=pasta\nallow = GitHub.com codeberg.org\nallow = gitlab.com\nports = 443 22\n", "t");
+        CHECK((p.net_allow == Strings{"github.com", "codeberg.org", "gitlab.com"}) && (p.net_ports == std::vector<int>{443, 22}));
+        for (const char* bad : {"allow=*.github.com", "allow=10.0.0.1", "allow=github.com:22", "allow=localhost", "allow=any", "lan=maybe", "allow=github.com\nlan=yes", "ports=22",
+                                "ports=0", "ports=65536", "ports=https", "ports="})
+            THROWS(ProfileError, parse_profile(head + "mode=pasta\n" + bad + "\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "mode=host\nallow=github.com\n", "t"));
+        CHECK((*parse_args("run", {"--allow=github.com,gitlab.com", "p"}).run.allow == Strings{"github.com", "gitlab.com"}));
+        THROWS(Error, parse_args("run", {"--allow=", "p"}));
+        THROWS(Error, parse_args("run", {"--allow=any", "p"}));
+        CHECK(parse_args("run", {"--lan", "p"}).run.lan && !parse_args("run", {"p"}).run.lan);
+        p.net_lan = true;
+        DepRecipe dep = parse_dep("[dep]\nos = alpine-x\n[network]\nmode = pasta\n[install]\nrun = a\n", "t", "x");
+        CHECK(dep_profile(p, dep).net_allow.empty() && !dep_profile(p, dep).net_lan);    // install steps: internet, no LAN
+        dep.net = NetMode::None;
+        CHECK(dep_profile(p, dep).net_allow.empty());
+        if (fs::is_directory("data/profile")) {
+            const Strings forges = {"github.com", "codeberg.org", "gitlab.com", "git.sr.ht"};
+            for (const char* n : {"lazygit", "lazygit-dev"})
+                CHECK(parse_profile(read_file(std::string("data/profile/") + n + ".profile"), n).net_allow == forges);
+        }
+    });
+
+    test("net allow: IPv6 is dropped when the host has no route", [] {
+        const std::map<std::string, Strings> m = {{"git.sr.ht", {"2a03:6000:1813:1337::155", "46.23.81.155"}}};
+        const auto v4 = without_ipv6(m);
+        CHECK(v4.at("git.sr.ht") == Strings{"46.23.81.155"});
+        CHECK(pinned_hosts(v4) == "46.23.81.155 git.sr.ht\n");
+        THROWS(Error, without_ipv6({{"v6only.example.org", {"2606:4700:90:0:f22e:fbec:5bed:a9b9"}}}));
+    });
+
+    test("net allow: addresses, cache and ruleset", [] {
+        for (const char* a : {"140.82.121.3", "172.65.251.78", "2606:4700:90:0:f22e:fbec:5bed:a9b9"}) CHECK(is_public_address(a));
+        for (const char* a : {"0.0.0.0", "10.1.2.3", "100.64.0.1", "127.0.0.1", "169.254.1.1", "172.16.0.1", "192.0.2.53", "192.168.1.1",
+                              "224.0.0.1", "255.255.255.255", "::1", "fe80::1", "fd00::1", "::ffff:10.0.0.1", "64:ff9b::a00:1",
+                              "2002:a00:1::1", "2001:db8::1", "github.com", ""})
+            CHECK(!is_public_address(a));
+
+        char tmpl[] = "/tmp/hf-allow-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        const fs::path cache = d + "/cache/pasta-iplist.toml";
+        int calls = 0;
+        const Resolver ok = [&](const std::string&) { ++calls; return Strings{"140.82.121.3", "192.168.1.1", "140.82.121.3"}; };
+        const Resolver down = [](const std::string&) { return Strings{}; };
+        auto r = resolve_allow({"github.com"}, cache, 1000, false, ok);
+        CHECK((r["github.com"] == Strings{"140.82.121.3"}) && calls == 1);                 // LAN answer dropped, duplicates merged
+        CHECK(resolve_allow({"github.com"}, cache, 1000 + kIpListTtl - 1, false, down) == r);   // fresh: no lookup
+        THROWS(Error, resolve_allow({"github.com"}, cache, 1000 + kIpListTtl, false, down));    // stale is never reused
+        resolve_allow({"github.com"}, cache, 1001, true, ok);
+        CHECK(calls == 2);                                                                 // forced
+        resolve_allow({"github.com"}, cache, 500, false, ok);
+        CHECK(calls == 3);                                                                 // clock moved back
+        THROWS(Error, resolve_allow({"lan.example.com"}, cache, 1000, false, [](const std::string&) { return Strings{"10.0.0.1"}; }));
+
+        IpList l = parse_ip_list("[\"github.com\"]\nresolved = 1\nexpires = 2\naddresses = [\"10.0.0.1\", \"140.82.121.3\"]\njunk\n");
+        CHECK((l["github.com"].addresses == Strings{"140.82.121.3"}) && l["github.com"].expires == 2);   // edited cache cannot open the LAN
+        CHECK(parse_ip_list(render_ip_list(l))["github.com"].addresses == l["github.com"].addresses);
+
+        CHECK(network_prefix("192.168.1.7", "255.255.255.0") == "192.168.1.0/24");
+        CHECK(network_prefix("2a02:1234:5:6::9", "ffff:ffff:ffff:ffff::") == "2a02:1234:5:6::/64");
+        CHECK(network_prefix("10.0.0.1", "0.0.0.0").empty() && network_prefix("x", "y").empty());
+        const std::string open = nft_lan_block({"2a02:1234:5:6::/64"});
+        CHECK(open.find("policy accept") != std::string::npos);
+        for (const char* rule : {"ip daddr 192.168.0.0/16 reject", "ip daddr 10.0.0.0/8 reject", "ip6 daddr fe80::/10 reject", "ip6 daddr 2a02:1234:5:6::/64 reject"})
+            CHECK(open.find(rule) != std::string::npos);
+        CHECK(open.find("udp dport 53 accept") < open.find("reject"));                    // DNS first: its address is in a reserved range
+        const std::string none = nft_ruleset({}, {443});
+        CHECK(none.find("policy drop") != std::string::npos && none.find("daddr") == std::string::npos);
+        const std::string rules = nft_ruleset({{"a.example.com", {"140.82.121.3", "2606:4700::1"}}}, {443, 22});
+        CHECK(rules.find("ip daddr { 140.82.121.3 } tcp dport { 443, 22 } accept") != std::string::npos);
+        CHECK(rules.find("ip6 daddr { 2606:4700::1 } tcp dport { 443, 22 } accept") != std::string::npos);
+        CHECK(pinned_hosts(r) == "140.82.121.3 github.com\n");
+
+        ArgBuilder b;
+        b.command({"true"});
+        const Strings v = launcher_argv("/usr/bin/bwrap", d, b, "", "/usr/bin/nft", d + "/net.nft");
+        CHECK(has_seq(v, {"/usr/bin/bwrap", "/usr/bin/nft", d + "/net.nft", "true"}));
+        CHECK(v[2].find("-f \"$r\" ||") < v[2].find("exec \"$b\""));                       // filter first, or no sandbox
+        fs::remove_all(d);
+    });
+
+    test("ssh key: one named key from HOLDFAST_SSH_KEYS, never mounted", [] {
+        char tmpl[] = "/tmp/hf-ssh-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.home = d; u.runtime_dir = d + "/run";
+        fs::create_directories(d + "/proj/keys");
+        write_file(d + "/proj/keys/work", "k", 0600);
+        fs::create_symlink(d + "/proj/keys/work", d + "/proj/keys/link");
+        unsetenv("HOLDFAST_SSH_KEYS");
+        THROWS(Error, ssh::find_key("work", d));                                          // asked for, but no directory
+        setenv("HOLDFAST_SSH_KEYS", "~/proj/keys", 1);
+        CHECK(ssh::find_key("work", d) == fs::path(d + "/proj/keys/work"));
+        for (const char* bad : {"missing", "link", "../keys/work", "keys/work", "/nonexistent/key", ".hidden", "work.pub", "-D", ""})
+            THROWS(Error, ssh::find_key(bad, d));
+        Policy pol(u, {});
+        THROWS(PolicyError, pol.check_bind(d + "/proj/keys/work", false));
+        THROWS(PolicyError, pol.check_cwd(d + "/proj"));                                  // a tree that contains the keys
+        setenv("HOLDFAST_SSH_KEYS", "relative/dir", 1);
+        THROWS(Error, ssh::find_key("work", d));
+        unsetenv("HOLDFAST_SSH_KEYS");
+#ifndef HOLDFAST_PARANOID_SSH
+        // an absolute or ~/ path needs no HOLDFAST_SSH_KEYS
+        CHECK(ssh::find_key(d + "/proj/keys/work", d) == fs::path(d + "/proj/keys/work"));
+        CHECK(ssh::find_key("~/proj/keys/work", d) == fs::path(d + "/proj/keys/work"));
+        THROWS(Error, ssh::find_key("work", d));
+#endif
+#ifdef HOLDFAST_PARANOID_SSH
+        setenv("HOLDFAST_SSH_KEYS", "~/proj/keys", 1);
+        CHECK(ssh::find_key("work", d) == fs::path(d + "/proj/keys/work"));
+        for (const char* bad : {d.c_str(), "~/proj/keys/work", "../keys/work", "keys/work"})
+            THROWS(Error, ssh::find_key(bad, d));
+        THROWS(Error, ssh::find_key((d + "/proj/keys/work"), d));              // absolute: refused even inside the dir
+        unsetenv("HOLDFAST_SSH_KEYS");
+#endif
+        const auto rules = parse_ssh_rules("# c\n~/code/ = personal\n\n" + d + "/code/work = work\n~/code/work/acme/ = ~/proj/keys/work\n", d, "r");
+        CHECK(rules.size() == 3);
+        CHECK(match_ssh_rule(rules, d + "/code/x")->key == "personal");
+        CHECK(match_ssh_rule(rules, d + "/code/work/repo")->key == "work");               // deepest folder wins
+        CHECK(match_ssh_rule(rules, d + "/code/work/acme")->key == "~/proj/keys/work");
+        CHECK(match_ssh_rule(rules, d + "/code/workshop")->key == "personal");            // folders, not string prefixes
+        CHECK(!match_ssh_rule(rules, d + "/other"));
+        for (const char* bad : {"~/code", "code = work", "~/code =", "~/a = x\n~/a/ = y"}) THROWS(Error, parse_ssh_rules(bad, d, "r"));
+        CHECK(load_ssh_rules(d).empty());                                                 // no file, no rules
+        fs::create_directories(d + "/.config/holdfast");
+        write_file(ssh_rules_file(d), "~/code/ = ~/proj/keys/work\n", 0600);
+        THROWS(PolicyError, Policy(u, {}).check_cwd(d + "/proj"));                        // a key named by a rule is never mounted
+        CHECK(parse_args("run", {"--no-ssh-key", "p"}).run.no_ssh_key);
+        // trusted hosts: required, only the listed ones, saved only on a yes
+        const fs::path trust = d + "/cfg/known_hosts", mine = d + "/my_known_hosts";
+        int scans = 0, asked = 0;
+        bool answer = false;
+        ssh::HostSources src;
+        src.lookup = [](const std::string& h, const fs::path& f) {
+            std::istringstream in(read_file(f));
+            std::string line, out = "# found\n";
+            while (std::getline(in, line)) if (line.rfind(h + " ", 0) == 0) out += line + "\n";
+            return out;
+        };
+        src.scan = [&](const std::string& h) { ++scans; return h == "down.example.com" ? std::string() : h + " ssh-ed25519 NET\n"; };
+        src.fingerprint = [](const std::string&) { return std::string("SHA256:x\n"); };
+        write_file(mine, "github.com ssh-ed25519 MINE\n", 0600);
+        THROWS(Error, ssh::trusted_hosts({"github.com"}, trust, mine, src));              // no terminal: nothing is added
+        src.ask = [&](const std::string&) { ++asked; return answer; };
+        THROWS(Error, ssh::trusted_hosts({"github.com"}, trust, mine, src));              // declined
+        CHECK(!fs::exists(trust) && asked == 1 && scans == 0);                            // your own entry: no network fetch
+        answer = true;
+        const ssh::Trusted t = ssh::trusted_hosts({"github.com", "down.example.com", "gitlab.com"}, trust, mine, src);
+        CHECK((t.hosts == Strings{"github.com", "gitlab.com"}) && scans == 2 && asked == 3);
+        CHECK(t.lines == "github.com ssh-ed25519 MINE\ngitlab.com ssh-ed25519 NET\n" && read_file(trust) == t.lines);
+        src.ask = nullptr;
+        CHECK((ssh::trusted_hosts({"gitlab.com"}, trust, mine, src).lines == "gitlab.com ssh-ed25519 NET\n"));
+        THROWS(Error, ssh::trusted_hosts({}, trust, mine, src));                          // never an unrestricted key
+        CHECK(has_seq(ssh::add_argv("/s", "/k", "/h", {"a.example.com", "b.example.com"}),
+                      {"-H", "/h", "-h", "a.example.com", "-h", "b.example.com", "--", "/k"}));
+        CHECK((parse_profile("[ssh]\nhosts = GitHub.com\n", "t").ssh_hosts == Strings{"github.com"}));
+        THROWS(ProfileError, parse_profile("[ssh]\nhosts = -x\n", "t"));
+        CHECK(has_seq(ssh::agent_argv("/s"), {"-P", "/nonexistent/*"}));                  // the host agent loads no libraries
+        CHECK(parse_args("run", {"--ssh-key=work", "p"}).run.ssh_key == std::string("work"));
+        THROWS(Error, parse_args("run", {"--ssh-key=", "p"}));
+#ifndef HOLDFAST_PARANOID_SSH
+        CHECK(parse_args("run", {"--ssh-key=../keys/k", "p"}).run.ssh_key ==
+              (fs::current_path().parent_path() / "keys/k").string());                      // relative path: resolved against cwd
+        CHECK(parse_args("run", {"--ssh-key=~/k", "p"}).run.ssh_key == std::string("~/k"));
+#endif
+        CHECK(!parse_profile("[profile]\nname=t\n", "t").ssh_allow_key);                  // opt-in per profile
+        CHECK(parse_profile("[ssh]\nallow_key = yes\n", "t").ssh_allow_key);
+        THROWS(ProfileError, parse_profile("[ssh]\nkey = work\n", "t"));
+        if (fs::is_directory("data/profile")) CHECK(parse_profile(read_file("data/profile/lazygit.profile"), "lazygit").ssh_allow_key);
+        fs::remove_all(d);
+    });
+
     test("cli: option parsing", [] {
         Cli c = parse_args("run", {"-y", "--net=pasta", "--cwd=/proj", "prof", "--", "sh", "-c", "echo --net=host -y"});
         CHECK(c.cmd == "run" && c.yes && c.run.yes);
@@ -493,13 +1060,165 @@ int main() {
         CHECK(parse_args("libs", {"--check", "debian-12"}).check);
         Cli n = parse_args("print", {"-n", "--no-cwd", "--wg=/x.conf", "p"});
         CHECK(n.run.dry && n.run.no_cwd && n.run.wg_conf == std::string("/x.conf"));
-        for (const char* net : {"none", "pasta", "host", "ivpn"}) CHECK(parse_args("run", {std::string("--net=") + net, "p"}).run.net.has_value());
+        for (const char* net : {"none", "pasta", "host", "wireguard"}) CHECK(parse_args("run", {std::string("--net=") + net, "p"}).run.net.has_value());
         THROWS(Error, parse_args("run", {"--bogus", "p"}));
         THROWS(Error, parse_args("run", {"--net=bogus", "p"}));
         CHECK(!handle_meta({"run"}).has_value());                                    // real commands are not meta commands
     });
 
-    test("ivpn: handshake diagnosis", [] {
+    test("profile: instances are chosen per run", [] {
+        Profile d = parse_profile("[profile]\nname=claude\ncommand=claude\n", "t");
+        CHECK(d.instance == "default");                                          // `run claude` => the default instance
+        // A profile file describes the app once; the instance is a run choice, not a file property.
+        THROWS(ProfileError, parse_profile("[profile]\ninstance=work\n", "t"));
+        THROWS(ProfileError, parse_profile("[profile]\nharness=claude\n", "t"));
+        validate_profile(parse_profile("[profile]\nname=x\ncommand=sh\n", "t"), true);
+    });
+
+    test("profile: load a file, name from the stem", [] {
+        char tmpl[] = "/tmp/hf-load-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        write_file(d + "/app.profile", "[profile]\ncommand = app\n", 0644);
+        Profile p = load_profile_file(d + "/app.profile");
+        CHECK(p.name == "app" && p.instance == "default" && state_label(p) == "app");
+        THROWS(Error, load_profile_file(d + "/missing.profile"));
+        fs::remove_all(d);
+    });
+
+    test("profile: apply_instance and state label", [] {
+        Profile p = parse_profile("[profile]\nname=claude\ncommand=claude\n", "t");
+        RunOptions o;
+        apply_instance(p, o);
+        CHECK(p.instance == "default" && state_label(p) == "claude");
+        o.instance = "work";
+        apply_instance(p, o);
+        CHECK(p.instance == "work" && state_label(p) == "claude@work");
+        // The name becomes a directory below the profile's state dir and part of the network namespace name.
+        for (std::string bad : {std::string("Work"), std::string("a/b"), std::string(), std::string("../x"),
+                                std::string("-x"), std::string(33, 'a')}) {
+            o.instance = bad;
+            THROWS(Error, apply_instance(p, o));
+        }
+    });
+
+    test("paths: instances", [] {
+        User u = fake_user();
+        Paths def = make_paths(u, "claude", "alpine-x", "default");
+        CHECK(def.state == def.data / "profiles" / "claude" / "instances" / "default");
+        CHECK(def.home == def.state / "home" && def.rootfs == def.data / "bundles" / "alpine-x" / "rootfs");
+        CHECK(make_paths(u, "claude").state == def.state);                     // instance unset == "default"
+        CHECK(make_paths(u, "claude", "", "").state == def.state);
+        CHECK(def.state != def.data / "profiles" / "claude");                  // shared profile files never mix with state
+        Paths work = make_paths(u, "claude", "alpine-x", "work");
+        CHECK(work.home == work.data / "profiles" / "claude" / "instances" / "work" / "home");
+        CHECK(work.home != def.home && work.bundle == def.bundle);             // state forked, userland still shared
+        THROWS(Error, make_paths(u, "../x"));
+        THROWS(Error, make_paths(u, "x", "", "../x"));                         // an instance is never a path
+        THROWS(Error, make_paths(u, "x", "", "Work"));
+        CHECK(derive_ns_name("claude") == "hf-claude");
+        CHECK(derive_ns_name("claude", "default") == "hf-claude");
+        CHECK(derive_ns_name("claude", "work") == "hf-claude-work");           // instances never share a netns
+        const std::string long_name(60, 'a');
+        const std::string ns = derive_ns_name(long_name, long_name);
+        CHECK(ns.size() <= 40 && valid_ns_name(ns));
+    });
+
+    test("paths: existing instances", [] {
+        char tmpl[] = "/tmp/hf-inst-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        CHECK(!fs::exists(d + "/profiles/app"));
+        CHECK(list_instances(d, "app").empty());
+        fs::create_directories(d + "/profiles/app/instances/default/home");   // the default instance has run
+        fs::create_directories(d + "/profiles/app/instances/work/home");
+        fs::create_directories(d + "/profiles/app/instances/fun");
+        fs::create_directories(d + "/profiles/app/instances/Bad");            // never a name holdfast makes
+        write_file(d + "/profiles/app/instances/file", "x");                 // not a state dir
+        CHECK((list_instances(d, "app") == Strings{"default", "fun", "work"}));
+        fs::remove_all(d + "/profiles/app/instances/default");               // named instances alone: no default
+        CHECK((list_instances(d, "app") == Strings{"fun", "work"}));
+        fs::remove_all(d);
+    });
+
+    test("cli: PROFILE@INSTANCE", [] {
+        Cli a = parse_args("run", {"claude@work"});
+        CHECK((a.pos == Strings{"claude"}) && a.run.instance == std::string("work"));
+        Cli b = parse_args("run", {"--instance=personal", "claude"});
+        CHECK((b.pos == Strings{"claude"}) && b.run.instance == std::string("personal"));
+        Cli c = parse_args("run", {"/tmp/my dir/claude@x.profile"});        // a path may contain '@'
+        CHECK(!c.run.instance && c.pos.size() == 1);
+        THROWS(Error, parse_args("run", {"claude@work", "--instance=personal"}));   // say it once
+        THROWS(Error, parse_args("run", {"--instance=personal", "claude@work"}));
+        THROWS(Error, parse_args("run", {"--instance="}));
+        THROWS(Error, parse_args("run", {"claude@"}));
+        THROWS(Error, parse_args("run", {"@work"}));
+        CHECK((parse_args("libs", {"debian@12"}).pos == Strings{"debian@12"}));   // only a PROFILE is split
+        Cli p = parse_args("path", {"waterfox@fun"});
+        CHECK((p.pos == Strings{"waterfox"}) && p.run.instance == std::string("fun"));
+        CHECK((parse_args("list", {"bundle"}).pos == Strings{"bundle"}));
+    });
+
+    test("toolimg: the shared squashfs tool layer", [] {
+        auto ok = [](const auto& f) { try { f(); return true; } catch (...) { return false; } };
+#ifdef HOLDFAST_SQUASHFS
+        CHECK(toolimg_enabled());
+#else
+        CHECK(!toolimg_enabled());
+#endif
+        // a run-recipe declaring tool dirs is shareable; a `packages` dep or a run-recipe without tool dirs is not
+        Profile r = parse_profile("[profile]\nname=t\nmode=bundle\nos=alpine-x\ncommand=sh\n[deps]\nuse = r p\n", "t");
+        DepRecipe run = parse_dep("[dep]\nos = alpine-x\n[install]\nrun = echo hi\ntool = .local/bin\n[network]\nmode = pasta\n", "o", "r");
+        DepRecipe run2 = parse_dep("[dep]\nos = alpine-x\n[install]\nrun = echo hi\n[network]\nmode = pasta\n", "o", "r2");
+        DepRecipe pkg = parse_dep("[dep]\nos = alpine-x\npackages = x\n[network]\nmode = pasta\n", "o", "p");
+        CHECK(is_tool_dep(run) && !is_tool_dep(run2) && !is_tool_dep(pkg));
+        r.deps = {run, run2, pkg};
+        CHECK(has_tool_deps(r));
+        r.deps = {run2, pkg};
+        CHECK(!has_tool_deps(r));                                             // nothing declares tool dirs
+        r.deps = {run, pkg};
+        CHECK((tool_dirs(r) == Strings{".local/bin"}));
+        THROWS(ProfileError, parse_dep("[dep]\nos = alpine-x\n[install]\ntool = /abs\nrun = x\n", "o", "b"));
+        THROWS(ProfileError, parse_dep("[dep]\nos = alpine-x\n[install]\ntool = ../x\nrun = x\n", "o", "b"));
+        User u = fake_user();
+        Paths paths = make_paths(u, "t", "alpine-x");
+        CHECK(tool_image_path(paths, "t") == paths.data / "profiles" / "t" / "tool.squashfs");
+#ifdef HOLDFAST_SQUASHFS
+        // a named instance without the shared image is refused (fail closed); default and no-tool profiles are not
+        char tmpl[] = "/tmp/hf-tool-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        paths.data = d;
+        THROWS(Error, require_tool_image(paths, "t", "work", true));
+        CHECK(ok([&] { require_tool_image(paths, "t", "default", true); }));
+        CHECK(ok([&] { require_tool_image(paths, "t", "work", false); }));
+        make_private_dir(tool_image_path(paths, "t").parent_path());
+        write_file(tool_image_path(paths, "t"), "", 0600);
+        CHECK(ok([&] { require_tool_image(paths, "t", "work", true); }));
+        fs::remove_all(d);
+#else
+        CHECK(ok([&] { require_tool_image(make_paths(u, "t", "alpine-x"), "t", "work", true); }));   // no-op build
+#endif
+    });
+
+    test("plan: a named instance ro-binds the declared tool dirs from the shared image", [] {
+        char tmpl[] = "/tmp/hf-plan3-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.home = d + "/home"; fs::create_directories(u.home);
+        u.runtime_dir = d + "/run";
+        Policy pol(u, {});
+        Profile p = parse_profile("[profile]\nname=b\nmode=bundle\ncommand=sh\nos=alpine-x\n", "t");
+        PlanCtx c; c.user = u; c.paths = make_paths(u, "b", "alpine-x");
+        c.paths.data = d + "/data"; c.paths.home = d + "/data/home"; c.paths.state = d + "/data/profiles/b";
+        c.paths.rootfs = d + "/rootfs"; c.paths.bundle = d + "/rootfs";
+        c.policy = &pol; c.session = d + "/sess"; fs::create_directories(c.session);
+        fs::create_directories(c.paths.rootfs / "usr/bin"); fs::create_directories(c.paths.rootfs / "etc/ssl");
+        fs::create_symlink("usr/bin", c.paths.rootfs / "bin");
+        c.tool_mnt = c.session / "tool"; c.tool_dirs = {".local/bin", "go"}; fs::create_directories(c.tool_mnt);
+        Strings a = build_plan(p, c).b.args();
+        CHECK(has_seq(a, {"--ro-bind", (c.session / "tool" / ".local/bin").string(), "/home/sandbox/.local/bin"}));
+        CHECK(has_seq(a, {"--ro-bind", (c.session / "tool" / "go").string(), "/home/sandbox/go"}));
+        fs::remove_all(d);
+    });
+
+    test("wireguard: handshake diagnosis", [] {
         const std::string fwd =
             "Chain FORWARD (policy DROP 0 packets, 0 bytes)\n"
             "num      pkts      bytes target     prot opt in     out     source               destination\n"
@@ -567,7 +1286,14 @@ int main() {
             Profile q = parse_profile(read_file(e.path()), e.path().string());
             if (!q.display_use.empty()) CHECK(fs::exists("data/display/" + q.display_use + ".profile"));
         }
-        Profile lw = parse_profile(read_file("data/profile/librewolf-ivpn.profile"), "librewolf-ivpn");
+        for (const auto& e : fs::directory_iterator("data/profile")) {                    // bundle profiles: os and deps agree
+            if (e.path().extension() != ".profile") continue;
+            Profile q = parse_profile(read_file(e.path()), e.path().string());
+            if (q.root != RootMode::Bundle) continue;
+            try { resolve_profile_data(q, {"data"}); validate_profile(q, false); }
+            catch (const Error& ex) { CHECK(!"shipped profile must resolve"); std::printf("  %s: %s\n", e.path().c_str(), ex.what()); }
+        }
+        Profile lw = parse_profile(read_file("data/profile/librewolf-vpn.profile"), "librewolf-vpn");
         CHECK(lw.disable_userns);                                                         // the browser never gets nested user namespaces
     });
 
@@ -576,15 +1302,15 @@ int main() {
             for (const auto& f : v) if (f.name == name) return f;
             return FeatureStatus{};
         };
-        const std::set<std::string> some = {"pasta", "curl", "tar", "gzip", "sha256sum", "wl-copy"};
+        const std::set<std::string> some = {"pasta", "nft", "curl", "tar", "gzip", "sha256sum", "wl-copy"};
         auto fs_ = evaluate_features([&](const std::string& t) { return some.count(t) != 0; });
         CHECK(find(fs_, "net = pasta").ready());
         CHECK(find(fs_, "bundle profiles").ready());
         CHECK(find(fs_, "clipboard = out").ready());                                       // "xclip|wl-copy": either one is enough
-        FeatureStatus ivpn = find(fs_, "net = ivpn");
-        CHECK(!ivpn.ready() && std::find(ivpn.missing.begin(), ivpn.missing.end(), "wg-quick") != ivpn.missing.end());
-        CHECK(std::find(ivpn.missing.begin(), ivpn.missing.end(), "ip6tables") == ivpn.missing.end());   // optional tools never block
-        CHECK(std::find(ivpn.missing_optional.begin(), ivpn.missing_optional.end(), "ip6tables") != ivpn.missing_optional.end());
+        FeatureStatus vpn = find(fs_, "net = wireguard");
+        CHECK(!vpn.ready() && std::find(vpn.missing.begin(), vpn.missing.end(), "wg-quick") != vpn.missing.end());
+        CHECK(std::find(vpn.missing.begin(), vpn.missing.end(), "ip6tables") == vpn.missing.end());   // optional tools never block
+        CHECK(std::find(vpn.missing_optional.begin(), vpn.missing_optional.end(), "ip6tables") != vpn.missing_optional.end());
         CHECK(!find(fs_, "display = x11 nested").ready());
         auto none = evaluate_features([](const std::string&) { return false; });
         CHECK(none.size() == fs_.size());
@@ -635,6 +1361,9 @@ int main() {
         CHECK(x.mode == DisplayMode::Nested && x.protocol == DisplayProtocol::X11 && x.size == "800x600" && x.wm == "i3" && x.xauth);
         DisplayDef h = parse_display("[display]\nserver = host\n", "o", "d");
         CHECK(h.mode == DisplayMode::Host);
+        DisplayDef a = parse_display("[display]\nserver = auto\nsize = 800x600\nwm = i3\n", "o", "d");
+        CHECK(a.mode == DisplayMode::Auto && a.size == "800x600" && a.wm == "i3");         // X11 fields configure its fallback
+        THROWS(ProfileError, parse_display("[display]\nserver = auto\nsize = huge\n", "o", "d"));
         THROWS(ProfileError, parse_display("[display]\n", "o", "d"));                           // server is required
         THROWS(ProfileError, parse_display("[display]\nserver = gopher\n", "o", "d"));
         THROWS(ProfileError, parse_display("[display]\nprotocol = x11\nserver = xephyr\n", "o", "d"));   // no separate protocol/mode any more
@@ -658,8 +1387,18 @@ int main() {
         setenv("WAYLAND_DISPLAY", "wayland-test", 1);
         CHECK(display::effective_protocol(parse_display("[display]\nserver = host\n", "o", "d")) == DisplayProtocol::Wayland);
         CHECK(display::effective_protocol(parse_display("[display]\nserver = xephyr\n", "o", "d")) == DisplayProtocol::X11);   // always
+        CHECK(display::effective_protocol(parse_display("[display]\nserver = auto\n", "o", "d")) == DisplayProtocol::Wayland);
+        CHECK(display::effective_mode(parse_display("[display]\nserver = auto\n", "o", "d")) == DisplayMode::Host);           // real compositor
+        CHECK(display::effective_mode(parse_display("[display]\nserver = host\n", "o", "d")) == DisplayMode::Host);
+        CHECK(display::effective_mode(parse_display("[display]\nserver = xephyr\n", "o", "d")) == DisplayMode::Nested);
+        THROWS(ProfileError, display::validate(with_display("server = auto\nwm = i3")));        // Wayland host needs consent
+        display::validate(with_display("server = auto\nwm = i3", "allow_host = yes\n"));
         unsetenv("WAYLAND_DISPLAY");
         CHECK(display::effective_protocol(parse_display("[display]\nserver = host\n", "o", "d")) == DisplayProtocol::X11);
+        CHECK(display::effective_protocol(parse_display("[display]\nserver = auto\n", "o", "d")) == DisplayProtocol::X11);
+        CHECK(display::effective_mode(parse_display("[display]\nserver = auto\n", "o", "d")) == DisplayMode::Nested);         // private Xephyr
+        display::validate(with_display("server = auto\nwm = i3", "allow_host = yes\n"));      // consent is for the Wayland branch
+        THROWS(ProfileError, display::validate(with_display("server = auto\nwm = i3", "", "ls")));   // the X11 branch runs `sh -c`
     });
 
     test("display: backends describe themselves as plain data", [&] {
@@ -687,15 +1426,37 @@ int main() {
         const display::Setup& ws = wb->setup();
         CHECK(ws.backend == "wayland-host" && ws.background.empty());                      // no window manager to start
         CHECK(find_env(ws, "WAYLAND_DISPLAY") == "wayland-test" && find_env(ws, "DISPLAY") == "<unset>" && find_env(ws, "XAUTHORITY") == "<unset>");
-        CHECK(ws.binds.size() == 1 && ws.binds[0].host == "/run/user/1000/wayland-test" && ws.binds[0].sandbox == "/run/user/1000/wayland-test" && ws.binds[0].rw);
+        CHECK(find_env(ws, "XDG_SESSION_TYPE") == "wayland");                             // Electron picks Wayland from this
+        CHECK(find_env(ws, "MOZ_ENABLE_WAYLAND") == "1");                                 // Firefox-family: native Wayland, not XWayland
+        const auto sock = std::find_if(ws.binds.begin(), ws.binds.end(), [](const display::Bind& b) { return b.rw; });
+        CHECK(sock != ws.binds.end() && sock->host == "/run/user/1000/wayland-test" && sock->sandbox == "/run/user/1000/wayland-test");
+        for (const auto& d : display::xkb_data_dirs(RootMode::Host))
+            CHECK(std::any_of(ws.binds.begin(), ws.binds.end(), [&](const display::Bind& b) { return !b.rw && b.host == d && b.sandbox == d; }));
+        Profile autod = with_display("server = auto\nwm = i3", "allow_host = yes\n");
+        CHECK(display::open(autod, u, "/tmp/sess", true)->setup().backend == "wayland-host");   // auto picks Wayland when present
         setenv("WAYLAND_DISPLAY", "../evil", 1);                                          // a name with a path component is taken as a path
         CHECK(display::open(wl, u, "/tmp/sess", true)->setup().env[0].second == "evil");
         setenv("WAYLAND_DISPLAY", "bad name", 1);
         THROWS(Error, display::open(wl, u, "/tmp/sess", true));                           // spaces: refuse instead of passing it on
         unsetenv("WAYLAND_DISPLAY");
         unsetenv("XDG_RUNTIME_DIR");
+        CHECK(display::open(autod, u, "/tmp/sess", true)->setup().backend == "x11-nested");   // and stays private on X11
         Profile nohost = with_display("server = host");
         THROWS(ProfileError, display::open(nohost, u, "/tmp/sess", true));                // open() never skips the consent check
+    });
+
+    test("display: Wayland binds the XKB data a client compiles its keymap from", [] {
+        char tmpl[] = "/tmp/hf-xkb-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        CHECK(display::xkb_data_dirs(RootMode::Host, d).empty());
+        fs::create_directories(d + "/usr/share/X11/xkb");
+        CHECK((display::xkb_data_dirs(RootMode::Host, d) == Strings{"/usr/share/X11/xkb"}));
+        fs::create_directories(d + "/usr/share/xkeyboard-config-2");
+        CHECK(display::xkb_data_dirs(RootMode::Host, d).size() == 2);                    // old and new xkeyboard-config locations
+        fs::create_directories(d + "/etc/xkb");
+        CHECK(display::xkb_data_dirs(RootMode::Host, d).size() == 3);                    // plus local overrides
+        CHECK(display::xkb_data_dirs(RootMode::Bundle, d).empty());     // bundles ship their own; their /usr is read-only
+        fs::remove_all(d);
     });
 
     test("plan: the display layer is protocol-neutral (Wayland gets no DISPLAY, a background command only if given)", [] {
@@ -757,9 +1518,16 @@ int main() {
             if (fs::exists(trust)) CHECK(has_seq(a, {"--ro-bind-try", trust, trust}));
         CHECK(has_seq(a, {"--setenv", "HOME", "/home/box"}));
         CHECK((pl.b.cmd() == Strings{"sh"}));
+        // command words are profile data and get $VAR/~/ expansion; a dep's `run` lines are shell, so theirs is literal
+        c.command_override = {"/bin/sh", "-c", "ver=x; echo $ver"};
+        THROWS(ProfileError, build_plan(p, c));                    // default: an unknown $var is an error (fail closed)
+        c.expand_command = false;
+        CHECK((build_plan(p, c).b.cmd() == Strings{"/bin/sh", "-c", "ver=x; echo $ver"}));
+        c.command_override.clear();
+        c.expand_command = true;
         for (size_t i = 0; i + 2 < a.size(); ++i)                   // host /etc/passwd must never be bound
             if (a[i] == "--ro-bind" || a[i] == "--bind") CHECK(a[i + 1] != "/etc/passwd");
-        // network on => share-net + resolv.conf; ivpn goes through the same path
+        // network on => share-net + resolv.conf; wireguard goes through the same path
         c.network = true;
         Plan pl2 = build_plan(p, c);
         CHECK(has_seq(pl2.b.args(), {"--share-net"}));
@@ -790,6 +1558,30 @@ int main() {
         CHECK(has_seq(pl3.b.args(), {"--ro-bind", c.session.string() + "/resolv.conf", "/etc/resolv.conf"}));
         CHECK(has_seq(pl3.b.args(), {"--uid", "1000", "--gid", "1000"}));
         CHECK(read_file(c.session / "resolv.conf") == pasta_resolv_conf());
+        c.ssh_agent = c.session / "ssh-agent.sock";
+        const Strings with_agent = build_plan(p, c).b.args();
+        CHECK(has_seq(with_agent, {"--bind", c.ssh_agent.string(), "/run/user/1000/ssh-agent.sock"}));
+        CHECK(has_seq(with_agent, {"--setenv", "SSH_AUTH_SOCK", "/run/user/1000/ssh-agent.sock"}));
+        c.ssh_known_hosts = c.session / "known_hosts";
+        CHECK(has_seq(build_plan(p, c).b.args(), {"--ro-bind", c.ssh_known_hosts.string(), "/etc/ssh/ssh_known_hosts"}));
+        c.ssh_known_hosts.clear();
+        c.ssh_agent.clear();
+        {
+            // clipboard = image: stand-ins first in PATH, the answer dir read-only, the request file the only rw bind
+            Profile ci = parse_profile("[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n[fs]\nlibs=full\n[clipboard]\nmode=image\n", "t");
+            const Strings ca = build_plan(ci, c).b.args();
+            CHECK(has_seq(ca, {"--ro-bind", c.session.string() + "/clipbin", "/run/user/1000/holdfast-clip/bin"}));
+            CHECK(has_seq(ca, {"--ro-bind", c.session.string() + "/clipimg", "/run/user/1000/holdfast-clip/img"}));
+            CHECK(has_seq(ca, {"--bind", c.session.string() + "/clipreq", "/run/user/1000/holdfast-clip/req"}));
+            CHECK(has_seq(ca, {"--bind", c.session.string() + "/clip", "/tmp/clip_pipe"}));
+            bool first = false;
+            for (size_t i = 0; i + 2 < ca.size(); ++i)
+                if (ca[i] == "--setenv" && ca[i + 1] == "PATH") first = ca[i + 2].rfind("/run/user/1000/holdfast-clip/bin:", 0) == 0;
+            CHECK(first);
+            CHECK(fs::exists(c.session / "clipbin" / "wl-paste"));
+            Profile co = parse_profile("[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n[fs]\nlibs=full\n[clipboard]\nmode=out\n", "t");
+            CHECK(!has_seq(build_plan(co, c).b.args(), {"--ro-bind", c.session.string() + "/clipimg", "/run/user/1000/holdfast-clip/img"}));
+        }
         Strings pa = pasta_argv("/usr/bin/pasta", {"sh", "-c", "x"});
         CHECK(has_seq(pa, {"-T", "none", "-U", "none"}) && has_seq(pa, {"--no-map-gw"}) && has_seq(pa, {"--", "sh", "-c", "x"}));
         fs::remove_all(d);
@@ -821,6 +1613,140 @@ int main() {
         fs::remove_all(d);
     });
 
+    test("profile: camera and screencast are off unless asked for", [] {
+        const std::string head = "[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n";
+        Profile off = parse_profile(head, "t");
+        CHECK(off.camera == CameraMode::None && off.screencast == ScreencastMode::None);
+        Profile on = parse_profile(head + "[camera]\nmode = v4l2\n[screencast]\nmode = portal\n", "t");
+        CHECK(on.camera == CameraMode::V4l2 && on.screencast == ScreencastMode::Portal);
+        THROWS(ProfileError, parse_profile(head + "[camera]\nmode = all\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[camera]\ndevice = /dev/video0\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[screencast]\nmode = yes\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[screencast]\ntalk = org.freedesktop.systemd1\n", "t"));
+        // the portal shares your real screen: it cannot accompany a private display, or none
+        THROWS(ProfileError, validate_profile(on, false));
+        on.display = parse_display("[display]\nserver = xephyr\n", "o", "d"); on.display_use = "d";
+        THROWS(ProfileError, validate_profile(on, false));
+        on.display = parse_display("[display]\nserver = host\n", "o", "d"); on.allow_host_display = true;
+        validate_profile(on, false);
+    });
+
+    test("profile: camera and screencast can be limited to named instances", [] {
+        const std::string text = "[profile]\nname=t\ncommand=sh\n[camera]\nmode = v4l2\ninstances = work\n"
+                                 "[screencast]\nmode = portal\ninstances = work calls\n";
+        auto run_as = [&](const std::string& instance) {
+            Profile p = parse_profile(text, "t");
+            RunOptions o;
+            if (!instance.empty()) o.instance = instance;
+            apply_instance(p, o);
+            return p;
+        };
+        const Profile work = run_as("work"), calls = run_as("calls"), fun = run_as("fun"), def = run_as("");
+        CHECK(work.camera == CameraMode::V4l2 && work.screencast == ScreencastMode::Portal);
+        CHECK(calls.camera == CameraMode::None && calls.screencast == ScreencastMode::Portal);
+        CHECK(fun.camera == CameraMode::None && fun.screencast == ScreencastMode::None);
+        CHECK(def.camera == CameraMode::None && def.screencast == ScreencastMode::None);
+        THROWS(ProfileError, parse_profile("[camera]\ninstances =\n", "t"));
+        THROWS(ProfileError, parse_profile("[camera]\ninstances = ../work\n", "t"));
+        THROWS(ProfileError, parse_profile("[screencast]\ninstances = Work\n", "t"));
+    });
+
+    test("plan: camera nodes and the filtered session bus enter only when the profile asks", [] {
+        char tmpl[] = "/tmp/hf-plan-av-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.home = d + "/home"; fs::create_directories(u.home);
+        u.runtime_dir = d + "/run";
+        fs::create_directories(d + "/dev");
+        const fs::path cam0 = d + "/dev/video0", cam1 = d + "/dev/video1";
+        write_file(cam0, "", 0600); write_file(cam1, "", 0600);
+        const std::string head = "[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n[fs]\nlibs=full\n";
+        const std::string uid = std::to_string(u.uid), bus = "/run/user/" + uid + "/bus";
+        Policy pol(u, {});
+        PlanCtx c; c.user = u; c.paths = make_paths(u, "t"); c.paths.data = d + "/data"; c.paths.home = d + "/data/home";
+        c.policy = &pol; c.session = d + "/sess"; fs::create_directories(c.session);
+        c.cameras = {cam0, cam1};
+        c.portal_bus = d + "/sess/bus";
+
+        const Strings off = build_plan(parse_profile(head, "t"), c).b.args();           // offered, but the profile did not ask
+        CHECK(std::count(off.begin(), off.end(), "--dev-bind") == 0);
+        CHECK(!has_seq(off, {"--setenv", "DBUS_SESSION_BUS_ADDRESS", "unix:path=" + bus}));
+        CHECK(!has_seq(off, {"--bind", d + "/sess/bus", bus}));
+
+        const Profile on = parse_profile(head + "[camera]\nmode = v4l2\n[screencast]\nmode = portal\n", "t");
+        const Plan plan = build_plan(on, c);
+        const Strings& a = plan.b.args();
+        CHECK(has_seq(a, {"--dev-bind", cam0.string(), cam0.string()}) && has_seq(a, {"--dev-bind", cam1.string(), cam1.string()}));
+        CHECK(has_seq(a, {"--bind", d + "/sess/bus", bus}));
+        CHECK(has_seq(a, {"--setenv", "DBUS_SESSION_BUS_ADDRESS", "unix:path=" + bus}));
+        const auto at = [&](const std::string& w) { return std::find(a.begin(), a.end(), w) - a.begin(); };
+        CHECK(at("--dev") < at("--dev-bind") && at("--clearenv") < at("DBUS_SESSION_BUS_ADDRESS"));   // not wiped or hidden
+        CHECK(plan.b.pretty().find("--dev-bind " + cam0.string()) != std::string::npos);
+
+        Policy held(u, {cam1.string()});                                                // [fs] deny holds one camera back
+        c.policy = &held;
+        const Strings h = build_plan(on, c).b.args();
+        CHECK(has_seq(h, {"--dev-bind", cam0.string(), cam0.string()}) && !has_seq(h, {"--dev-bind", cam1.string(), cam1.string()}));
+        fs::remove_all(d);
+    });
+
+    test("camera: a name alone never makes a device node", [] {
+        char tmpl[] = "/tmp/hf-cam-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        write_file(d + "/video0", "", 0600);                                            // a regular file
+        fs::create_symlink("/dev/null", d + "/video1");                                 // a symlink, even to a device
+        fs::create_directories(d + "/video2");
+        CHECK(find_cameras(d).empty());
+        CHECK(find_cameras(d + "/missing").empty());
+        fs::remove_all(d);
+    });
+
+    test("screencast: the proxy passes the portal's ScreenCast calls and nothing else", [] {
+        const Strings a = portal::proxy_argv("unix:path=/run/user/1000/bus", "/tmp/s/bus", 7);
+        CHECK(a.size() == 12 && a[0] == "xdg-dbus-proxy" && a[1] == "--fd=7");
+        CHECK(a[2] == "unix:path=/run/user/1000/bus" && a[3] == "/tmp/s/bus" && a[4] == "--filter");
+        const std::string to = "org.freedesktop.portal.Desktop=";
+        for (size_t i = 5; i < a.size(); ++i) {
+            CHECK(a[i].rfind("--call=" + to, 0) == 0 || a[i].rfind("--broadcast=" + to, 0) == 0);   // never --talk/--own/--see
+            CHECK(a[i].find("@/org/freedesktop/portal/desktop") != std::string::npos);
+            CHECK(a[i].find(to + "*") == std::string::npos && a[i].find(to + "@") == std::string::npos);   // no catch-all
+        }
+        CHECK(std::count(a.begin(), a.end(), "--call=" + to + "org.freedesktop.portal.ScreenCast.*@/org/freedesktop/portal/desktop") == 1);
+
+        char tmpl[] = "/tmp/hf-bus-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.runtime_dir = d;
+        const char* old = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+        const std::string saved = old ? old : "";
+        setenv("DBUS_SESSION_BUS_ADDRESS", "unix:abstract=/tmp/dbus-x", 1);
+        CHECK(portal::session_bus_address(u) == "unix:abstract=/tmp/dbus-x");
+        setenv("DBUS_SESSION_BUS_ADDRESS", "--talk=org.freedesktop.systemd1", 1);       // would rewrite the filter
+        THROWS(Error, portal::session_bus_address(u));
+        unsetenv("DBUS_SESSION_BUS_ADDRESS");
+        THROWS(Error, portal::session_bus_address(u));                                  // no bus at all
+        write_file(d + "/bus", "", 0600);
+        CHECK(portal::session_bus_address(u) == "unix:path=" + d + "/bus");
+
+        // lifecycle, with a stand-in for xdg-dbus-proxy
+        const std::string path = std::getenv("PATH");
+        setenv("PATH", (d + ":" + path).c_str(), 1);
+        // it records its arguments and pid BEFORE saying ready, so both are complete once the constructor returns
+        write_file(d + "/xdg-dbus-proxy", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + d + "/argv\necho $$ > " + d + "/pid\n"
+                                          "printf x > /proc/self/fd/${1#--fd=}\nexec sleep 30\n", 0700);
+        pid_t pid = 0;
+        {
+            portal::ScreenCastProxy proxy(u, d + "/sock");                              // returns once the stand-in says ready
+            pid = static_cast<pid_t>(std::stoi(read_file(d + "/pid")));
+            CHECK(pid > 1 && kill(pid, 0) == 0);
+            CHECK(read_file(d + "/argv").find("--filter\n") != std::string::npos);
+        }
+        CHECK(kill(pid, 0) != 0);                                                       // stopped and reaped
+        write_file(d + "/xdg-dbus-proxy", "#!/bin/sh\nexit 1\n", 0700);
+        THROWS(Error, portal::ScreenCastProxy(u, d + "/sock"));                         // fail closed, no half-started proxy
+        setenv("PATH", path.c_str(), 1);
+        if (!saved.empty()) setenv("DBUS_SESSION_BUS_ADDRESS", saved.c_str(), 1);
+        fs::remove_all(d);
+    });
+
     test("plan: policy blocks dangerous user mounts", [] {
         char tmpl[] = "/tmp/hf-plan2-XXXXXX";
         std::string d = mkdtemp(tmpl);
@@ -835,6 +1761,21 @@ int main() {
         THROWS(PolicyError, build_plan(q, c));
         Profile r = parse_profile("[profile]\ncommand=sh\n[fs]\nrw = /usr/lib\n", "t");
         THROWS(PolicyError, build_plan(r, c));
+        fs::remove_all(d);
+    });
+
+    test("plan: home bind_try skips a missing source", [] {
+        char tmpl[] = "/tmp/hf-plan2b-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.home = d + "/home"; fs::create_directories(u.home / ".config/goose");
+        u.runtime_dir = d + "/run";
+        Policy pol(u, {});
+        PlanCtx c; c.user = u; c.paths = make_paths(u, "t"); c.paths.home = d + "/h"; c.policy = &pol;
+        c.session = d + "/s"; fs::create_directories(c.session);
+        Profile p = parse_profile("[profile]\ncommand=sh\n[home]\nbind_try = .config/goose\nbind_try = .missing\n", "t");
+        const Strings a = build_plan(p, c).b.args();       // .missing must not fail the plan
+        CHECK(has_seq(a, {"--bind", fs::canonical(u.home / ".config/goose").string(), "/home/sandbox/.config/goose"}));
+        CHECK(!has_seq(a, {"--bind", (u.home / ".missing").string(), "/home/sandbox/.missing"}));
         fs::remove_all(d);
     });
 
@@ -870,6 +1811,7 @@ int main() {
         write_file(d + "/noto/NotoSans.ttf", "x", 0644);
         auto m = match_font_files(d, {"liberation", "dejavu"});
         CHECK(m.size() == 2);
+        CHECK(match_font_files(d, {}).size() == 3);                                      // fallback = any: every installed font
         fs::remove_all(d);
     });
 
