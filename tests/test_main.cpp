@@ -884,23 +884,33 @@ int main() {
         CHECK(!d.net_lan && parse_profile(head + "mode=pasta\nlan = true\n", "t").net_lan);
         Profile p = parse_profile(head + "mode=pasta\nallow = GitHub.com codeberg.org\nallow = gitlab.com\nports = 443 22\n", "t");
         CHECK((p.net_allow == Strings{"github.com", "codeberg.org", "gitlab.com"}) && (p.net_ports == std::vector<int>{443, 22}));
-        CHECK(parse_profile(head + "mode=pasta\n", "t").net_connect_host_ports.empty());
-        Profile hp = parse_profile(head + "mode=pasta\nconnect_host_ports = 55432 5432\nconnect_host_ports = 6379\n", "t");
-        CHECK((hp.net_connect_host_ports == std::vector<int>{55432, 5432, 6379}) && hp.net_allow.empty() && !hp.net_lan);
+        CHECK(parse_profile(head + "mode=pasta\n", "t").net_connect_ports.empty());
+        Profile hp = parse_profile(head + "mode=pasta\nconnect_ports = 55432 5432:R\nconnect_ports = 6379:r\n", "t");
+        CHECK((hp.net_connect_ports == std::vector<int>{55432, 5432, 6379}) && hp.net_allow.empty() && !hp.net_lan);
+        CHECK(parse_profile(head + "mode=pasta\n", "t").net_internet);
+        Profile off = parse_profile(head + "mode=pasta\ninternet = no\nconnect_ports = 55432\n", "t");
+        CHECK(!off.net_internet && off.net_connect_ports == std::vector<int>{55432});
         for (const char* bad : {"allow=*.github.com", "allow=10.0.0.1", "allow=github.com:22", "allow=localhost", "allow=any", "lan=maybe", "allow=github.com\nlan=yes", "ports=22",
-                                "ports=0", "ports=65536", "ports=https", "ports=", "connect_host_ports=", "connect_host_ports=0", "connect_host_ports=65536", "connect_host_ports=postgres"})
+                                "ports=0", "ports=65536", "ports=https", "ports=", "connect_ports=", "connect_ports=0", "connect_ports=65536",
+                                "connect_ports=postgres", "connect_ports=:R", "connect_ports=55432:", "connect_ports=55432:W",
+                                "connect_ports=55432:RW", "connect_ports=55432:x", "connect_ports=55432:R:R",
+                                "internet=maybe", "internet=no\nlan=yes", "internet=no\nallow=github.com"})
             THROWS(ProfileError, parse_profile(head + "mode=pasta\n" + bad + "\n", "t"));
         THROWS(ProfileError, parse_profile(head + "mode=host\nallow=github.com\n", "t"));
-        THROWS(ProfileError, parse_profile(head + "mode=host\nconnect_host_ports=55432\n", "t"));
-        THROWS(ProfileError, parse_profile(head + "mode=wireguard\nconnect_host_ports=55432\nwg_conf=/x\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "mode=host\nconnect_ports=55432\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "mode=host\ninternet=no\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "mode=wireguard\nconnect_ports=55432\nwg_conf=/x\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "mode=wireguard\ninternet=no\nwg_conf=/x\n", "t"));
         CHECK((*parse_args("run", {"--allow=github.com,gitlab.com", "p"}).run.allow == Strings{"github.com", "gitlab.com"}));
         THROWS(Error, parse_args("run", {"--allow=", "p"}));
         THROWS(Error, parse_args("run", {"--allow=any", "p"}));
         CHECK(parse_args("run", {"--lan", "p"}).run.lan && !parse_args("run", {"p"}).run.lan);
         p.net_lan = true;
-        p.net_connect_host_ports = {55432};
+        p.net_internet = false;
+        p.net_connect_ports = {55432};
         DepRecipe dep = parse_dep("[dep]\nos = alpine-x\n[network]\nmode = pasta\n[install]\nrun = a\n", "t", "x");
-        CHECK(dep_profile(p, dep).net_allow.empty() && !dep_profile(p, dep).net_lan && dep_profile(p, dep).net_connect_host_ports.empty());   // install steps: internet, no LAN/host loopback
+        CHECK(dep_profile(p, dep).net_allow.empty() && !dep_profile(p, dep).net_lan && dep_profile(p, dep).net_internet &&
+              dep_profile(p, dep).net_connect_ports.empty());   // install steps: internet, no LAN/host loopback
         dep.net = NetMode::None;
         CHECK(dep_profile(p, dep).net_allow.empty());
         if (fs::is_directory("data/profile")) {

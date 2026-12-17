@@ -162,6 +162,7 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                 }
             }
             else if (k == "lan") p.net_lan = as_bool(l, o);
+            else if (k == "internet") p.net_internet = as_bool(l, o);
             else if (k == "ports") {
                 p.net_ports.clear();
                 for (const auto& w : split_ws(v)) {
@@ -171,13 +172,22 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                 }
                 if (p.net_ports.empty()) bad(l, o, "expected at least one port");
             }
-            else if (k == "connect_host_ports") {
+            else if (k == "connect_ports") {
                 const Strings words = split_ws(v);
-                if (words.empty()) bad(l, o, "expected at least one TCP port 1..65535");
+                if (words.empty()) bad(l, o, "expected at least one PORT[:R] (TCP port 1..65535)");
                 for (const auto& w : words) {
-                    if (w.size() > 5 || w.find_first_not_of("0123456789") != std::string::npos || std::stoi(w) < 1 || std::stoi(w) > 65535)
-                        bad(l, o, "expected TCP ports 1..65535");
-                    p.net_connect_host_ports.push_back(std::stoi(w));
+                    const auto colon = w.find(':');
+                    const std::string port_text = w.substr(0, colon);
+                    const std::string access = colon == std::string::npos ? "r" : lower(w.substr(colon + 1));
+                    if (port_text.empty() || port_text.size() > 5 ||
+                        port_text.find_first_not_of("0123456789") != std::string::npos ||
+                        std::stoi(port_text) < 1 || std::stoi(port_text) > 65535)
+                        bad(l, o, "expected TCP port 1..65535 in " + w);
+                    // R = sandbox initiates to host 127.0.0.1 (never inbound publishing). W/RW are reserved for a future
+                    // publish mode; fail closed until the host->sandbox forwarding and its policy exist.
+                    if (access != "r")
+                        bad(l, o, "only :R (outbound connect to host 127.0.0.1) is implemented; :W/:RW publishing is not: " + w);
+                    p.net_connect_ports.push_back(std::stoi(port_text));
                 }
             }
             else if (k == "wg_conf") p.wg_conf = v;
@@ -305,10 +315,14 @@ Profile parse_profile(const std::string& text, const std::string& o) {
     if (p.net_allow.empty() && p.net_ports != std::vector<int>{443}) throw ProfileError(o + ": [network] ports only limits an allow list");
     if (p.net_lan && !p.net_allow.empty()) throw ProfileError(o + ": [network] lan = yes does not combine with allow");
     if (p.net_lan && (p.net == NetMode::Host || p.net == NetMode::Wireguard)) throw ProfileError(o + ": [network] lan only applies to mode = pasta");
+    if (!p.net_internet && p.net_lan) throw ProfileError(o + ": [network] internet = no does not combine with lan");
+    if (!p.net_internet && !p.net_allow.empty()) throw ProfileError(o + ": [network] internet = no does not combine with allow");
+    if (!p.net_internet && (p.net == NetMode::Host || p.net == NetMode::Wireguard))
+        throw ProfileError(o + ": [network] internet only applies to mode = pasta");
     if (!p.net_allow.empty() && (p.net == NetMode::Host || p.net == NetMode::Wireguard))
         throw ProfileError(o + ": [network] allow only works with mode = pasta (or none, for --net=pasta)");
-    if (!p.net_connect_host_ports.empty() && (p.net == NetMode::Host || p.net == NetMode::Wireguard))
-        throw ProfileError(o + ": [network] connect_host_ports only works with mode = pasta (or none, for --net=pasta)");
+    if (!p.net_connect_ports.empty() && (p.net == NetMode::Host || p.net == NetMode::Wireguard))
+        throw ProfileError(o + ": [network] connect_ports only works with mode = pasta (or none, for --net=pasta)");
     return p;
 }
 

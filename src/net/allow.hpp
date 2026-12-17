@@ -36,7 +36,8 @@ Strings system_resolve(const std::string& host);
 std::map<std::string, Strings> resolve_allow(const Strings& hosts, const fs::path& cache, std::time_t now, bool force,
                                              const Resolver& resolve);
 
-// Default-drop output ruleset: loopback, plus tcp to these addresses on these ports. No addresses = nothing leaves.
+// Default-drop output ruleset: loopback, plus tcp to these addresses on these ports. No addresses = only loopback
+// (what `[network] internet = no` uses so connect_ports via pasta -T still work).
 std::string nft_ruleset(const std::map<std::string, Strings>& addrs, const std::vector<int>& ports);
 // Default pasta filter: everything except private ranges and `local` (the host's own subnets, "addr/bits").
 std::string nft_lan_block(const Strings& local);

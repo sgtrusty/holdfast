@@ -55,10 +55,10 @@ The fake home is persistent at `<data>/profiles/<name>/instances/<instance>/home
 The environment is otherwise cleared.
 
 ## [network]
-`mode = none|pasta|host|wireguard` · `lan`, `allow`, `ports` and `connect_host_ports` (pasta) · `wg_conf` (wireguard) · `ns_name` (default `hf-<name>`) · `subnet` (1-254, default derived) · `verify = yes|no`.
+`mode = none|pasta|host|wireguard` · `lan`, `allow`, `ports`, `internet` and `connect_ports` (pasta) · `wg_conf` (wireguard) · `ns_name` (default `hf-<name>`) · `subnet` (1-254, default derived) · `verify = yes|no`.
 
 `pasta`: private network namespace with outbound internet via `pasta` (package `passt`). Host loopback services
-(unless listed in `connect_host_ports`) and inbound ports are unreachable, and host *abstract* unix sockets
+(unless listed in `connect_ports`) and inbound ports are unreachable, and host *abstract* unix sockets
 (X11, D-Bus) are not shared. `host` shares the host network namespace and therefore those sockets: prefer `pasta`.
 
 ### What pasta can reach
@@ -68,6 +68,7 @@ The environment is otherwise cleared.
 | default | the internet, **not your LAN** |
 | `lan = yes` (or `--lan`) | the internet and your LAN |
 | `allow = github.com codeberg.org` | only TCP to those names' addresses, on `ports` (default `443`) |
+| `internet = no` | no internet or LAN; only `connect_ports` on host `127.0.0.1` |
 
 "LAN" means private, link-local, CGNAT and multicast ranges, plus the subnets of your host's interfaces when the run
 starts (which covers LAN machines with public IPv6 addresses).
@@ -75,12 +76,18 @@ starts (which covers LAN machines with public IPv6 addresses).
 `allow` takes exact host names: no wildcards, IP addresses or ports. `ports = 443 22` replaces the default. `allow` and
 `lan = yes` do not combine. `--allow=HOST,...` replaces the list for one run.
 
-`connect_host_ports = 55432` (pasta) lets the sandbox connect **outbound** to those TCP ports on the host's
-`127.0.0.1` only, using pasta's `-T` (namespace-to-host) forwarding; default is none. It is **not** inbound publishing:
-nothing is bound on the host or on `0.0.0.0`, and no other host loopback port, host address or LAN machine becomes
-reachable. `-t none` keeps host → sandbox forwarding off, and `--no-map-gw` keeps the gateway address from reaching the
-host. The host service sees the connection as coming from `127.0.0.1`, so a service that trusts localhost treats the
-sandbox as local; list only ports whose service you mean to expose to the sandbox.
+`internet = no` (pasta; default `yes`) drops all non-loopback egress: no internet and no LAN, while
+`connect_ports` to the host's `127.0.0.1` still work. It does not combine with `allow` or `lan = yes`.
+
+`connect_ports = 55432:R` (pasta) lets the sandbox connect **outbound** to those TCP ports on the host's
+`127.0.0.1` only, using pasta's `-T` (namespace-to-host) forwarding; default is none. Syntax is `PORT[:ACCESS]`;
+`ACCESS` defaults to `R`. `R` means connect-only: the sandbox initiates to the host, and it is **not** inbound
+publishing—nothing is bound on the host or on `0.0.0.0`, and no other host loopback port, host address or LAN machine
+becomes reachable. `R` does not restrict the protocol payload to reads (a DB client can still send queries/writes over
+its connection). `:W` and `:RW` are reserved for a future publish mode and are rejected now. `-t none` keeps host →
+sandbox forwarding off, and `--no-map-gw` keeps the gateway address from reaching the host. The host service sees the
+connection as coming from `127.0.0.1`, so a service that trusts localhost treats the sandbox as local; list only ports
+whose service you mean to expose to the sandbox.
 
 How it works: holdfast loads an `nftables` output filter inside pasta's namespace before the sandbox starts (it needs
 `nft`; if loading fails, nothing starts). Only `lan = yes` runs without a filter. With `allow`, holdfast also looks the

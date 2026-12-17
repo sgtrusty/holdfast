@@ -98,8 +98,9 @@ struct Profile {
     NetMode net = NetMode::None;
     Strings net_allow;             // [network] allow (pasta): only these hosts; empty = any internet host
     bool net_lan = false;          // [network] lan (pasta): also reach the local network
+    bool net_internet = true;      // [network] internet (pasta): no = only connect_ports on host 127.0.0.1, no internet/LAN
     std::vector<int> net_ports = {443};   // [network] ports: TCP ports open to the allowed hosts
-    std::vector<int> net_connect_host_ports;   // [network] connect_host_ports (pasta): outbound TCP ports on host 127.0.0.1
+    std::vector<int> net_connect_ports;   // [network] connect_ports (pasta): outbound TCP ports on host 127.0.0.1 (PORT[:R])
     std::string wg_conf, ns_name;
     bool net_verify = true;
     int subnet_octet = 0;          // 0 => derived from ns name

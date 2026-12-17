@@ -25,12 +25,12 @@ fs::path find_nft();                         // throws if missing
 // pasta (from the passt package) gives the sandbox a *private* network namespace with outbound
 // connectivity. Unlike net=host this does not share the host's abstract unix sockets (X11, D-Bus), and
 // with the options below the sandbox cannot reach host loopback services or forward ports in either direction.
-// `connect_host_ports` opts into outbound connections to specific TCP ports on the host's 127.0.0.1 (pasta -T),
+// `connect_ports` opts into outbound connections to specific TCP ports on the host's 127.0.0.1 (pasta -T),
 // never inbound publishing.
 fs::path find_pasta();                       // throws if missing
 inline constexpr const char* kPastaDns = "192.0.2.53";   // RFC 5737 TEST-NET-1: intercepted by pasta --dns-forward
 std::string pasta_resolv_conf();             // /etc/resolv.conf for the sandbox
-Strings pasta_argv(const fs::path& pasta, const Strings& inner, const std::vector<int>& connect_host_ports = {});
+Strings pasta_argv(const fs::path& pasta, const Strings& inner, const std::vector<int>& connect_ports = {});
 
 // Runs argv in the foreground, forwarding SIGTERM/SIGHUP, returns the exit code.
 int run_with_signals(const Strings& argv);

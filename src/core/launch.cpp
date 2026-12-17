@@ -36,16 +36,16 @@ fs::path find_nft() {
 
 std::string pasta_resolv_conf() { return cat("nameserver ", kPastaDns, "\n"); }
 
-Strings pasta_argv(const fs::path& pasta, const Strings& inner, const std::vector<int>& connect_host_ports) {
+Strings pasta_argv(const fs::path& pasta, const Strings& inner, const std::vector<int>& connect_ports) {
     // -t/-u: no inbound (host -> sandbox) forwarding; -T/-U: sandbox -> host loopback (127.0.0.1) only
     // for the listed ports. It connects out; it never publishes a port on the host or on 0.0.0.0.
     // --no-map-gw: the gateway address does not reach the host either.
     Strings v = {pasta.string(), "--config-net", "--no-map-gw", "-t", "none", "-u", "none"};
-    if (connect_host_ports.empty()) {
+    if (connect_ports.empty()) {
         v.insert(v.end(), {"-T", "none", "-U", "none"});
     } else {
         Strings specs;
-        for (int port : connect_host_ports) specs.push_back(std::to_string(port));
+        for (int port : connect_ports) specs.push_back(std::to_string(port));
         v.insert(v.end(), {"-T", join(specs, ","), "-U", "none"});
     }
     v.insert(v.end(), {"--dns-forward", kPastaDns, "--"});

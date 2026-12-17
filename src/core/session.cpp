@@ -319,13 +319,17 @@ int run_profile(Profile p, RunOptions o) {
             throw Error("lan access and an allow list do not combine: drop [network] allow (or --allow), or lan / --lan");
         log::warn("lan: programs in the sandbox can reach every machine on your local network");
     } else if (c.pasta) {
+        if (!p.net_internet)
+            log::info(cat("net: no internet or LAN", p.net_connect_ports.empty() ? "" : "; only connect_ports to host 127.0.0.1"));
         if (c.net_filtered) log::info(cat("net: only ", join(p.net_allow, " "), " (tcp ", join_ports(p.net_ports), ")"));
-        if (!p.net_connect_host_ports.empty())
-            log::info(cat("net: outbound to host loopback tcp ", join_ports(p.net_connect_host_ports)));
+        if (!p.net_connect_ports.empty())
+            log::info(cat("net: outbound to host loopback tcp ", join_ports(p.net_connect_ports)));
         if (!o.dry) {                                  // print / check look nothing up and write nothing
             nft = find_nft();
             std::string ruleset;
-            if (c.net_filtered) {
+            if (!p.net_internet) {
+                ruleset = nft_ruleset({}, {});        // policy drop, lo accept: only connect_ports (pasta -T) leave
+            } else if (c.net_filtered) {
                 auto addrs = resolve_allow(p.net_allow, pr.paths.cache / "pasta-iplist.toml", std::time(nullptr), o.refresh, system_resolve);
                 if (!host_has_ipv6_route()) addrs = without_ipv6(addrs);   // narrows the allow list; never widens it
                 c.pinned_hosts = pinned_hosts(addrs);
@@ -412,7 +416,7 @@ int run_profile(Profile p, RunOptions o) {
             p.clipboard_image ? std::optional<ImageServe>(ImageServe{sd.path / "clipreq", sd.path / "clipimg"}) : std::nullopt);
 
     Strings launch = launcher_argv(pr.bwrap, sd.path, plan.b, plan.seccomp, nft, rules);
-    if (c.pasta) launch = pasta_argv(pasta, launch, p.net_connect_host_ports);
+    if (c.pasta) launch = pasta_argv(pasta, launch, p.net_connect_ports);
     Strings full = ns ? ns->wrap(launch, c.pty_proxy) : as_user(pr.user, launch);
     log::info(cat("starting '", state_label(p), "' (", p.root == RootMode::Host ? "host-whitelist" : "bundle", " userland, net=",
                   p.net == NetMode::None ? "none" : p.net == NetMode::Host ? "host" : p.net == NetMode::Pasta ? "pasta" : "wireguard", ")"));

@@ -405,7 +405,8 @@ Profile dep_profile(const Profile& p, const DepRecipe& d) {
     r.net = d.net;
     r.net_allow.clear();      // install steps fetch from many places (mirrors, module proxies), but never from the LAN
     r.net_lan = false;
-    r.net_connect_host_ports.clear(); // nor from the host's loopback services
+    r.net_internet = true;    // the recipe [network] mode controls internet; profiles may not make installs offline
+    r.net_connect_ports.clear(); // nor from the host's loopback services
     r.cwd = CwdMode::None;
     r.display.reset();
     r.display_use.clear();
