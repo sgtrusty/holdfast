@@ -490,6 +490,8 @@ int main() {
         CHECK(std::string(package_manager(d)) == "apt");
         CHECK(s.find("install -y --no-install-recommends -- a 'b; rm -rf /'\n") != std::string::npos);   // quoted, after --
         CHECK(s.find("APT::Sandbox::User=root") != std::string::npos && s.find("APT::Update::Error-Mode=any") != std::string::npos);
+        CHECK(s.find("rm -rf /var/lib/apt/lists/*\n") != std::string::npos); // stale copy would otherwise 304 and stay expired
+        CHECK(s.find("rm -rf /var/lib/apt/lists/*") < s.find("apt-get -o APT::Sandbox::User=root"));
     });
 
     test("terminal filter: allowlist passes what TUIs need", [] {
@@ -882,17 +884,23 @@ int main() {
         CHECK(!d.net_lan && parse_profile(head + "mode=pasta\nlan = true\n", "t").net_lan);
         Profile p = parse_profile(head + "mode=pasta\nallow = GitHub.com codeberg.org\nallow = gitlab.com\nports = 443 22\n", "t");
         CHECK((p.net_allow == Strings{"github.com", "codeberg.org", "gitlab.com"}) && (p.net_ports == std::vector<int>{443, 22}));
+        CHECK(parse_profile(head + "mode=pasta\n", "t").net_connect_host_ports.empty());
+        Profile hp = parse_profile(head + "mode=pasta\nconnect_host_ports = 55432 5432\nconnect_host_ports = 6379\n", "t");
+        CHECK((hp.net_connect_host_ports == std::vector<int>{55432, 5432, 6379}) && hp.net_allow.empty() && !hp.net_lan);
         for (const char* bad : {"allow=*.github.com", "allow=10.0.0.1", "allow=github.com:22", "allow=localhost", "allow=any", "lan=maybe", "allow=github.com\nlan=yes", "ports=22",
-                                "ports=0", "ports=65536", "ports=https", "ports="})
+                                "ports=0", "ports=65536", "ports=https", "ports=", "connect_host_ports=", "connect_host_ports=0", "connect_host_ports=65536", "connect_host_ports=postgres"})
             THROWS(ProfileError, parse_profile(head + "mode=pasta\n" + bad + "\n", "t"));
         THROWS(ProfileError, parse_profile(head + "mode=host\nallow=github.com\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "mode=host\nconnect_host_ports=55432\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "mode=wireguard\nconnect_host_ports=55432\nwg_conf=/x\n", "t"));
         CHECK((*parse_args("run", {"--allow=github.com,gitlab.com", "p"}).run.allow == Strings{"github.com", "gitlab.com"}));
         THROWS(Error, parse_args("run", {"--allow=", "p"}));
         THROWS(Error, parse_args("run", {"--allow=any", "p"}));
         CHECK(parse_args("run", {"--lan", "p"}).run.lan && !parse_args("run", {"p"}).run.lan);
         p.net_lan = true;
+        p.net_connect_host_ports = {55432};
         DepRecipe dep = parse_dep("[dep]\nos = alpine-x\n[network]\nmode = pasta\n[install]\nrun = a\n", "t", "x");
-        CHECK(dep_profile(p, dep).net_allow.empty() && !dep_profile(p, dep).net_lan);    // install steps: internet, no LAN
+        CHECK(dep_profile(p, dep).net_allow.empty() && !dep_profile(p, dep).net_lan && dep_profile(p, dep).net_connect_host_ports.empty());   // install steps: internet, no LAN/host loopback
         dep.net = NetMode::None;
         CHECK(dep_profile(p, dep).net_allow.empty());
         if (fs::is_directory("data/profile")) {
@@ -1588,6 +1596,9 @@ int main() {
         }
         Strings pa = pasta_argv("/usr/bin/pasta", {"sh", "-c", "x"});
         CHECK(has_seq(pa, {"-T", "none", "-U", "none"}) && has_seq(pa, {"--no-map-gw"}) && has_seq(pa, {"--", "sh", "-c", "x"}));
+        Strings ph = pasta_argv("/usr/bin/pasta", {"sh", "-c", "x"}, {55432, 5432});
+        CHECK(has_seq(ph, {"-t", "none", "-u", "none"}) && has_seq(ph, {"-T", "55432,5432", "-U", "none"}));
+        CHECK(!has_seq(ph, {"-T", "none"}) && has_seq(ph, {"--no-map-gw"}));
         fs::remove_all(d);
     });
 

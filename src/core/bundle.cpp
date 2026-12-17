@@ -75,7 +75,10 @@ std::string package_install_script(const Profile& p, const Strings& packages) {
     if (p.distro != Distro::Debian) return "apk update\napk add --no-cache" + list + "\n";
     // Sandbox::User: apt would drop to _apt to download, and with one mapped uid there is nobody to become.
     // Error-Mode: `apt-get update` otherwise exits 0 when it could not fetch the indexes.
+    // Drop cached indexes first: a package-layer copy gets fresh mtimes, so apt's If-Modified-Since would get
+    // 304 and keep an index whose Valid-Until has since expired instead of downloading the current one.
     return "export DEBIAN_FRONTEND=noninteractive\n"
+           "rm -rf /var/lib/apt/lists/*\n"
            "apt-get -o APT::Sandbox::User=root -o APT::Update::Error-Mode=any update\n"
            "apt-get -o APT::Sandbox::User=root install -y --no-install-recommends --" + list + "\n"
            "apt-get clean\n";
@@ -402,6 +405,7 @@ Profile dep_profile(const Profile& p, const DepRecipe& d) {
     r.net = d.net;
     r.net_allow.clear();      // install steps fetch from many places (mirrors, module proxies), but never from the LAN
     r.net_lan = false;
+    r.net_connect_host_ports.clear(); // nor from the host's loopback services
     r.cwd = CwdMode::None;
     r.display.reset();
     r.display_use.clear();

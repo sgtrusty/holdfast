@@ -71,6 +71,7 @@ Everything is **off until a profile turns it on**: network, display, sound, came
 | AI coding agents (private Alpine userland, online by default) | `claude`, `goose`, `opencode`, `crush`, `forgecode`, `kilocode`, `qwencode`, `antigravity` |
 | Editors and git | `lazyvim`, `lapce`, `lazygit`, `lazygit-dev` |
 | Office | `libreoffice` (host install, offline) |
+| Databases | `dbeaver` (GUI client, with psql, mariadb/mysql, redis-cli and sqlite3) |
 | Browsers | `librewolf-vpn` (amnesic, VPN-only), `waterfox` (per-identity instances), `palemoon` |
 | Media | `freetube`, `pipeline`, `transmission-vpn` (VPN-only torrent client) |
 

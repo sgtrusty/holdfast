@@ -55,11 +55,11 @@ The fake home is persistent at `<data>/profiles/<name>/instances/<instance>/home
 The environment is otherwise cleared.
 
 ## [network]
-`mode = none|pasta|host|wireguard` · `lan`, `allow` and `ports` (pasta) · `wg_conf` (wireguard) · `ns_name` (default `hf-<name>`) · `subnet` (1-254, default derived) · `verify = yes|no`.
+`mode = none|pasta|host|wireguard` · `lan`, `allow`, `ports` and `connect_host_ports` (pasta) · `wg_conf` (wireguard) · `ns_name` (default `hf-<name>`) · `subnet` (1-254, default derived) · `verify = yes|no`.
 
-`pasta`: private network namespace with outbound internet via `pasta` (package `passt`). Host loopback services and
-inbound ports are unreachable, and host *abstract* unix sockets (X11, D-Bus) are not shared. `host` shares the host
-network namespace and therefore those sockets: prefer `pasta`.
+`pasta`: private network namespace with outbound internet via `pasta` (package `passt`). Host loopback services
+(unless listed in `connect_host_ports`) and inbound ports are unreachable, and host *abstract* unix sockets
+(X11, D-Bus) are not shared. `host` shares the host network namespace and therefore those sockets: prefer `pasta`.
 
 ### What pasta can reach
 
@@ -74,6 +74,13 @@ starts (which covers LAN machines with public IPv6 addresses).
 
 `allow` takes exact host names: no wildcards, IP addresses or ports. `ports = 443 22` replaces the default. `allow` and
 `lan = yes` do not combine. `--allow=HOST,...` replaces the list for one run.
+
+`connect_host_ports = 55432` (pasta) lets the sandbox connect **outbound** to those TCP ports on the host's
+`127.0.0.1` only, using pasta's `-T` (namespace-to-host) forwarding; default is none. It is **not** inbound publishing:
+nothing is bound on the host or on `0.0.0.0`, and no other host loopback port, host address or LAN machine becomes
+reachable. `-t none` keeps host → sandbox forwarding off, and `--no-map-gw` keeps the gateway address from reaching the
+host. The host service sees the connection as coming from `127.0.0.1`, so a service that trusts localhost treats the
+sandbox as local; list only ports whose service you mean to expose to the sandbox.
 
 How it works: holdfast loads an `nftables` output filter inside pasta's namespace before the sandbox starts (it needs
 `nft`; if loading fails, nothing starts). Only `lan = yes` runs without a filter. With `allow`, holdfast also looks the

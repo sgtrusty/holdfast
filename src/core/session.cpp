@@ -320,6 +320,8 @@ int run_profile(Profile p, RunOptions o) {
         log::warn("lan: programs in the sandbox can reach every machine on your local network");
     } else if (c.pasta) {
         if (c.net_filtered) log::info(cat("net: only ", join(p.net_allow, " "), " (tcp ", join_ports(p.net_ports), ")"));
+        if (!p.net_connect_host_ports.empty())
+            log::info(cat("net: outbound to host loopback tcp ", join_ports(p.net_connect_host_ports)));
         if (!o.dry) {                                  // print / check look nothing up and write nothing
             nft = find_nft();
             std::string ruleset;
@@ -410,7 +412,7 @@ int run_profile(Profile p, RunOptions o) {
             p.clipboard_image ? std::optional<ImageServe>(ImageServe{sd.path / "clipreq", sd.path / "clipimg"}) : std::nullopt);
 
     Strings launch = launcher_argv(pr.bwrap, sd.path, plan.b, plan.seccomp, nft, rules);
-    if (c.pasta) launch = pasta_argv(pasta, launch);
+    if (c.pasta) launch = pasta_argv(pasta, launch, p.net_connect_host_ports);
     Strings full = ns ? ns->wrap(launch, c.pty_proxy) : as_user(pr.user, launch);
     log::info(cat("starting '", state_label(p), "' (", p.root == RootMode::Host ? "host-whitelist" : "bundle", " userland, net=",
                   p.net == NetMode::None ? "none" : p.net == NetMode::Host ? "host" : p.net == NetMode::Pasta ? "pasta" : "wireguard", ")"));

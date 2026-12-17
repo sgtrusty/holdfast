@@ -171,6 +171,15 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                 }
                 if (p.net_ports.empty()) bad(l, o, "expected at least one port");
             }
+            else if (k == "connect_host_ports") {
+                const Strings words = split_ws(v);
+                if (words.empty()) bad(l, o, "expected at least one TCP port 1..65535");
+                for (const auto& w : words) {
+                    if (w.size() > 5 || w.find_first_not_of("0123456789") != std::string::npos || std::stoi(w) < 1 || std::stoi(w) > 65535)
+                        bad(l, o, "expected TCP ports 1..65535");
+                    p.net_connect_host_ports.push_back(std::stoi(w));
+                }
+            }
             else if (k == "wg_conf") p.wg_conf = v;
             else if (k == "ns_name") p.ns_name = v;
             else if (k == "verify") p.net_verify = as_bool(l, o);
@@ -298,6 +307,8 @@ Profile parse_profile(const std::string& text, const std::string& o) {
     if (p.net_lan && (p.net == NetMode::Host || p.net == NetMode::Wireguard)) throw ProfileError(o + ": [network] lan only applies to mode = pasta");
     if (!p.net_allow.empty() && (p.net == NetMode::Host || p.net == NetMode::Wireguard))
         throw ProfileError(o + ": [network] allow only works with mode = pasta (or none, for --net=pasta)");
+    if (!p.net_connect_host_ports.empty() && (p.net == NetMode::Host || p.net == NetMode::Wireguard))
+        throw ProfileError(o + ": [network] connect_host_ports only works with mode = pasta (or none, for --net=pasta)");
     return p;
 }
 

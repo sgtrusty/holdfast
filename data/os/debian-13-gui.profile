@@ -1,6 +1,6 @@
 # One Debian (glibc) userland for GUI apps that only ship glibc builds, shared by every profile with
 # `os = debian-13-gui` (<data>/bundles/debian-13-gui/rootfs). The apps themselves are not here: each is a data/dep
-# recipe that installs the official build into the profile's $HOME (waterfox, palemoon, freetube).
+# recipe that installs the official build into the profile's $HOME (waterfox, palemoon, freetube, dbeaver).
 # Use an alpine-* os for anything Alpine packages; this one exists for what it cannot run (musl).
 #
 # Updates: `holdfast run --refresh PROFILE` rebuilds only when this file changed. To pick up Debian security updates
