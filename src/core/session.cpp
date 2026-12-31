@@ -20,6 +20,7 @@
 #include "core/datadefs.hpp"
 #include "core/gpu.hpp"
 #include "core/launch.hpp"
+#include "core/limits.hpp"
 #include "core/seccomp.hpp"
 #include "core/toolimg.hpp"
 #include "net/allow.hpp"
@@ -179,6 +180,12 @@ void validate_profile(const Profile& p, bool has_cmd) {
     }
     if (p.gpu != GpuMode::Amdgpu && !p.gpu_select.empty())
         throw ProfileError("[gpu] select needs mode = amdgpu (selection never turns GPU access on by itself)");
+    if (p.gpu != GpuMode::Amdgpu && p.gpu_allow_host_network)
+        throw ProfileError("[gpu] allow_host_network needs mode = amdgpu");
+    if (p.gpu == GpuMode::Amdgpu && p.net == NetMode::Host && !p.gpu_allow_host_network)
+        throw ProfileError("[gpu] mode = amdgpu does not combine with network = host (host networking exposes host "
+                           "abstract sockets such as X11/D-Bus beside the GPU); use mode = pasta (with publish = PORT), "
+                           "or set [gpu] allow_host_network = yes for a trusted-code profile");
     if (p.net == NetMode::Wireguard && p.wg_conf.empty()) throw ProfileError("[network] mode=wireguard needs wg_conf = /path/to/wireguard.conf");
     display::validate(p);                              // consent for host displays, X11-only keys, unimplemented combinations
     // The portal shares your REAL screen: beside a nested (private) display, or none, that would defeat the isolation.
@@ -467,6 +474,13 @@ int run_profile(Profile p, RunOptions o) {
         if (!sel.gpus.empty()) {
             if ((kfd_ok || o.dry) && !kfd.empty()) c.gpu_devices.push_back(kfd);
             for (const auto& g : sel.gpus) c.gpu_devices.push_back(g.node);
+            if (p.limits.empty())
+                log::warn("gpu=amdgpu: no [limits] are set; a GPU workload can consume host RAM, CPU and processes without bound "
+                          "(add [limits] memory = ..., cpus = ..., pids = ...)");
+            else
+                log::info(cat("limits: ", describe_limits(p.limits)));
+            log::warn("gpu=amdgpu: GPU VRAM and device reset cannot be bounded by cgroups on this kernel; a malicious "
+                      "workload can exhaust VRAM or hang the selected GPU. Treat GPU workloads as trusted code only.");
         }   // otherwise leave empty: plan warns; print never falls back to "all GPUs"
     }
     std::unique_ptr<portal::ScreenCastProxy> cast;
@@ -515,6 +529,8 @@ int run_profile(Profile p, RunOptions o) {
     Plan plan = build_plan(p, c);
 
     if (o.dry) {
+        // Validate [limits] support without creating a cgroup (print/check still fail closed).
+        if (!p.limits.empty()) (void)apply_resource_limits(p.limits, pr.user, {}, true);
         std::printf("%s\n", plan.b.pretty().c_str());
         return 0;
     }
@@ -525,11 +541,14 @@ int run_profile(Profile p, RunOptions o) {
     Strings launch = launcher_argv(pr.bwrap, sd.path, plan.b, plan.seccomp, nft, rules);
     if (c.pasta) launch = pasta_argv(pasta, launch, p.net_connect_ports, p.net_publish_ports);
     Strings full = ns ? ns->wrap(launch, c.pty_proxy) : as_user(pr.user, launch);
+    LimitLaunch limited = apply_resource_limits(p.limits, pr.user, full, false);
+    full = std::move(limited.argv);
     log::info(cat("starting '", state_label(p), "' (", p.root == RootMode::Host ? "host-whitelist" : "bundle", " userland, net=",
                   p.net == NetMode::None ? "none" : p.net == NetMode::Host ? "host" : p.net == NetMode::Pasta ? "pasta" : "wireguard", ")"));
     std::function<void(const std::string&)> on_copy;
     if (cb) on_copy = [&](const std::string& raw) { cb->offer(raw); };
-    int rc = run_sandbox(full, p.terminal == TermMode::Filter, ns && c.pty_proxy, on_copy);
+    int rc = run_sandbox(full, p.terminal == TermMode::Filter, ns && c.pty_proxy, on_copy,
+                         limited.scope ? limited.scope->procs() : fs::path());
     if (rc != 0) log::info(cat("sandbox exited with code ", rc));
     return rc;    // destructors: screencast proxy -> clipboard -> display backend (e.g. Xephyr) -> netns -> session dir
 }

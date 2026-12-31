@@ -3,6 +3,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/limits.hpp"
 #include "util/common.hpp"
 
 namespace hf {
@@ -134,8 +135,10 @@ struct Profile {
     CameraMode camera = CameraMode::None;
     GpuMode gpu = GpuMode::None;
     Strings gpu_select;            // [gpu] select = default | all | INDEX... (ranked, 0 = highest)
+    bool gpu_allow_host_network = false;   // [gpu] allow_host_network: explicit override for network = host + GPU
     ScreencastMode screencast = ScreencastMode::None;
     Strings camera_instances, gpu_instances, screencast_instances;   // `instances =`: only these get it; empty = every instance
+    ResourceLimits limits;         // [limits] cgroup v2 caps for the sandbox process tree (memory/cpus/pids)
     bool clipboard_out = false;
     bool clipboard_image = false;     // mode = image: the sandbox may also read an IMAGE (never text) from the host clipboard
     bool clipboard_sanitize = true;   // strip control chars before the text reaches the host clipboard

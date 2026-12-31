@@ -35,7 +35,8 @@ Strings pasta_argv(const fs::path& pasta, const Strings& inner, const std::vecto
                    const std::vector<int>& publish_ports = {});
 
 // Runs argv in the foreground, forwarding SIGTERM/SIGHUP, returns the exit code.
-int run_with_signals(const Strings& argv);
+// `cgroup_procs`: when set, the child enters that cgroup before exec (a failure exits 126, never runs unlimited).
+int run_with_signals(const Strings& argv, const fs::path& cgroup_procs = {});
 
 // Like run_with_signals, but when `filter` is set and stdin+stdout are terminals the program runs on a
 // fresh pty that is its controlling terminal, and everything it prints passes through TermFilter before it
@@ -48,6 +49,6 @@ int run_with_signals(const Strings& argv);
 bool terminal_proxy_possible();
 // `on_copy`: when set, the program's OSC 52 clipboard writes are handed to it (only with the filter active).
 int run_sandbox(const Strings& argv, bool filter, bool wrapper_makes_ctty = false,
-                const std::function<void(const std::string&)>& on_copy = {});
+                const std::function<void(const std::string&)>& on_copy = {}, const fs::path& cgroup_procs = {});
 
 }  // namespace hf

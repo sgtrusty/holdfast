@@ -806,7 +806,8 @@ int main() {
             Profile busy = q;
             busy.net = NetMode::Wireguard; busy.cwd = CwdMode::Yes; busy.display = parse_display("[display]\nserver = xephyr\nwm = i3\n", "o", "d"); busy.display_use = "d"; busy.allow_host_display = true; busy.audio = AudioMode::Pulse;
             busy.clipboard_out = true; busy.seccomp = "none"; busy.terminal = TermMode::Passthrough; busy.dep_use = {"hello"};
-            busy.camera = CameraMode::V4l2; busy.gpu = GpuMode::Amdgpu; busy.artifact_use = {"toy"};
+            busy.camera = CameraMode::V4l2; busy.gpu = GpuMode::Amdgpu; busy.gpu_allow_host_network = true; busy.artifact_use = {"toy"};
+            busy.limits.memory_bytes = 1ull << 30; busy.limits.cpus = 1; busy.limits.pids = 64;
             busy.screencast = ScreencastMode::Portal;
             DepRecipe pasta = q.deps[0];
             pasta.net = NetMode::Pasta;
@@ -814,6 +815,7 @@ int main() {
             CHECK(dp.net == NetMode::Pasta && dp.cwd == CwdMode::None && !dp.display && dp.display_use.empty() && !dp.allow_host_display);
             CHECK(dp.audio == AudioMode::None && !dp.clipboard_out && dp.dep_use.empty() && dp.deps.empty());
             CHECK(dp.camera == CameraMode::None && dp.gpu == GpuMode::None && dp.screencast == ScreencastMode::None && dp.artifact_use.empty());       // an install sees neither
+            CHECK(!dp.gpu_allow_host_network && dp.limits.empty());                             // an install is not limited by the workload's GPU caps
             CHECK(dp.seccomp == "none" && dp.terminal == TermMode::Passthrough);              // inherited from the profile, not forced
             CHECK(dp.name == busy.name && dp.fake_user == busy.fake_user && dp.os == busy.os && dp.bundle_id == busy.bundle_id && dp.root == RootMode::Bundle);
         }
@@ -1840,6 +1842,11 @@ int main() {
         THROWS(ProfileError, parse_profile(head + "[gpu]\nselect = 0\n", "t"));              // selection never enables GPU access
         THROWS(ProfileError, parse_profile(head + "[gpu]\nmode = amdgpu\nselect =\n", "t"));
         THROWS(ProfileError, parse_profile(head + "[gpu]\ninstances =\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[gpu]\nmode = amdgpu\n[network]\nmode = host\n", "t"));   // host net needs explicit consent
+        const Profile hostnet = parse_profile(head + "[gpu]\nmode = amdgpu\nallow_host_network = yes\n[network]\nmode = host\n", "t");
+        CHECK(hostnet.gpu_allow_host_network && hostnet.net == NetMode::Host);
+        THROWS(ProfileError, parse_profile(head + "[gpu]\nallow_host_network = yes\n", "t"));                  // needs mode = amdgpu
+        THROWS(ProfileError, parse_profile(head + "[gpu]\nmode = amdgpu\nallow_host_network = maybe\n", "t"));
         const std::string limited = head + "[gpu]\nmode = amdgpu\ninstances = work\n";
         Profile work = parse_profile(limited, "t"), home = parse_profile(limited, "t");
         RunOptions ow; ow.instance = "work";
@@ -1919,6 +1926,7 @@ int main() {
         CHECK(has_seq(a, {"--dev-bind", kfd.string(), kfd.string()}));
         CHECK(has_seq(a, {"--dev-bind", render.string(), render.string()}));
         CHECK(!has_seq(a, {"--dev-bind", card.string(), card.string()}));             // never a DRM card node
+        CHECK(!has_seq(a, {"--ro-bind", "/sys", "/sys"}) && !has_seq(a, {"--bind", "/sys", "/sys"}));   // never host sysfs
         CHECK(has_seq(a, {"--dir", (d + "/dev/dri")}));
         const auto at = [&](const std::string& w) { return std::find(a.begin(), a.end(), w) - a.begin(); };
         CHECK(at("--dev") < at("--dev-bind") && at("--dir") < at("--dev-bind"));
@@ -1927,6 +1935,60 @@ int main() {
         c.policy = &held;
         const Strings h = build_plan(parse_profile(head + "[gpu]\nmode = amdgpu\n", "t"), c).b.args();
         CHECK(has_seq(h, {"--dev-bind", kfd.string(), kfd.string()}) && !has_seq(h, {"--dev-bind", render.string(), render.string()}));
+        fs::remove_all(d);
+    });
+
+    test("limits: parsing, cgroup v2 discovery and backend argv", [] {
+        const std::string head = "[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n";
+        CHECK(parse_profile(head, "t").limits.empty());
+        Profile on = parse_profile(head + "[limits]\nmemory = 8G\ncpus = 4\npids = 512\n", "t");
+        CHECK(on.limits.memory_bytes == 8ull * 1024 * 1024 * 1024 && on.limits.cpus == 4 && on.limits.pids == 512);
+        CHECK(!on.limits.empty());
+        for (const char* bad : {"[limits]\nmemory = 0\n", "[limits]\nmemory = 8.5G\n", "[limits]\nmemory = 8X\n",
+                                "[limits]\nmemory = 8G\nmemory = 4G\n", "[limits]\ncpus = 0\n", "[limits]\ncpus = 2048\n",
+                                "[limits]\npids = -1\n", "[limits]\npids = nope\n", "[limits]\nvram = 8G\n"})
+            THROWS(ProfileError, parse_profile(head + bad, "t"));
+        unsigned long long b = 0; std::string err;
+        CHECK(parse_memory_size("512M", b, err) && b == 512ull * 1024 * 1024);
+        CHECK(parse_memory_size("8GiB", b, err) && b == 8ull * 1024 * 1024 * 1024);
+        CHECK(parse_memory_size("1048576", b, err) && b == 1048576);
+        CHECK(!parse_memory_size("", b, err) && !parse_memory_size("0", b, err) && !parse_memory_size("1Z", b, err));
+        ResourceLimits rl; rl.memory_bytes = 1024; rl.cpus = 2; rl.pids = 3;
+        CHECK((required_controllers(rl) == Strings{"memory", "cpu", "pids"}));
+        CHECK(describe_limits(rl).find("cpus=2") != std::string::npos);
+        const Strings sa = systemd_run_argv("/usr/bin/systemd-run", rl, {"bwrap", "--", "sh"});
+        CHECK(has_seq(sa, {"--user", "--scope", "--quiet"}));
+        CHECK(std::find(sa.begin(), sa.end(), "--property=MemoryMax=1024") != sa.end());
+        CHECK(std::find(sa.begin(), sa.end(), "--property=CPUQuota=200%") != sa.end());
+        CHECK(std::find(sa.begin(), sa.end(), "--property=TasksMax=3") != sa.end());
+        CHECK(has_seq(sa, {"--", "bwrap", "--", "sh"}));
+
+        char tmpl[] = "/tmp/hf-lim-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        const fs::path root = fs::path(d) / "cg", proc = fs::path(d) / "cgroup", parent = root / "user.slice/s.scope";
+        fs::create_directories(parent);
+        write_file(root / "cgroup.controllers", "cpu memory pids\n", 0644);
+        write_file(parent / "cgroup.controllers", "cpu memory pids\n", 0644);
+        write_file(parent / "cgroup.subtree_control", "", 0644);
+        write_file(proc, "5:memory:/\n0::/user.slice/s.scope\n", 0644);
+        fs::create_directories(fs::path(d) / "run/systemd");
+        write_file(fs::path(d) / "run/systemd/private", "", 0600);
+        LimitHostInfo h = detect_limit_host(root, proc, "/usr/bin/systemd-run", fs::path(d) / "run");
+        CHECK(h.cgroup_v2 && h.cgroup_parent == parent && h.systemd_run && h.user_systemd);
+        CHECK((h.controllers == Strings{"cpu", "memory", "pids"}));
+        write_file(proc, "0::/../../etc\n", 0644);                                   // never escape the cgroup mount
+        CHECK(detect_limit_host(root, proc, {}, {}).cgroup_parent.empty());
+        write_file(proc, "5:memory:/\n", 0644);                                      // v1/hybrid: no unified path
+        CHECK(!detect_limit_host(root, proc, {}, {}).cgroup_v2 || detect_limit_host(root, proc, {}, {}).cgroup_parent.empty());
+        {
+            CgroupScope sc;
+            CHECK(sc.create(parent, rl, err));
+            CHECK(read_file(sc.dir() / "memory.max") == "1024\n");
+            CHECK(read_file(sc.dir() / "cpu.max") == "200000 100000\n");
+            CHECK(read_file(sc.dir() / "pids.max") == "3\n");
+            CHECK(sc.procs() == sc.dir() / "cgroup.procs");
+            fs::remove_all(sc.dir());                                                // destructor sees ENOENT and stays quiet
+        }
         fs::remove_all(d);
     });
 

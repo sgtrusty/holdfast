@@ -64,7 +64,10 @@ Everything is **off until a profile turns it on**: network, display, sound, came
 - **Share prepared data between sandboxes.** `data/artifact` recipes build read-only artifacts (for example an LLM
   converted from official weights) once in a clean sandbox and mount them at `/artifacts/NAME`; no build tooling is
   needed on the host. `[gpu] mode = amdgpu` opts into `/dev/kfd` + selected `/dev/dri/renderD*` nodes (with
-  render-group, memlock and sysctl checks) for GPU workloads such as Strata on RDNA3. By default only the highest-GPU
+  render-group, memlock and sysctl checks) for GPU workloads such as Strata on RDNA3. GPU profiles are trusted-code
+  only: VRAM/reset cannot be bounded, and host networking is rejected unless the profile opts in. `[limits] memory = ...`
+  / `cpus = ...` / `pids = ...` caps host resources through a delegated cgroup v2 tree or `systemd-run --user --scope`
+  (fail closed when neither is available). By default only the highest-GPU
   is shared, with a warning when others exist; select more with `[gpu] select = ...`, `--gpu=...`, or save a host
   preference with `holdfast config gpu`.
 - **Keep identities apart.** `claude@work` and `claude@personal` get separate homes and network namespaces.

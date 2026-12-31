@@ -62,6 +62,11 @@ checks (resize, Ctrl-C, mouse, exit) with `lazyvim` and `lazygit-dev`. Specific 
   playback has not been seen working.
 - **`net=host`** shares the host network namespace, including abstract unix sockets (X11, some D-Bus), whatever
   `display = none` says. Prefer `net=pasta`. pasta (and host) still reach the LAN.
+- **GPU VRAM and reset cannot be bounded by cgroups.** `[gpu] mode = amdgpu` only shares the selected device nodes, but
+  every process in the sandbox can use GPU memory/queues, exhaust VRAM, or hang the selected GPU (and the host
+  amdgpu/amdkfd kernel driver remains in the trust boundary). `[limits]` caps host memory/CPU/pids only; there is no
+  portable cgroup VRAM controller, so holdfast does not offer a fake `vram` key. Use a dedicated card or the planned
+  microVM/VFIO path (`plans/enhanced-security.md`) if GPU access must be contained.
 - **Whitelisted binaries are a PATH allowlist, not an exec allowlist.** With `libs = full`, anything executable under
   `/usr/lib` can still be run by absolute path. `libs = minimal` narrows this; it does not prevent running a bound
   library directory's executables.
@@ -148,5 +153,5 @@ including that pasta's child may load nftables rules on the host kernel (it fail
 
 ## Roadmap items still open
 
-nftables backend, Wayland socket passthrough with security-context, per-profile cgroup limits, TOML profiles,
+nftables backend, Wayland socket passthrough with security-context, TOML profiles,
 overlayfs bundles (bwrap >= 0.11), a CI pipeline that runs `predep check` / `predep e2e` (those stages are commented out in `predep.toml` for now).

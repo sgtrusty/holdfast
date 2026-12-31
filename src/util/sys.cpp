@@ -119,12 +119,25 @@ RunResult capture(const Strings& argv) {
     return run(o);
 }
 
-pid_t spawn(const Strings& argv, bool quiet) {
+pid_t spawn(const Strings& argv, bool quiet, const fs::path& cgroup_procs) {
     std::vector<char*> av;
     fill_argv(argv, av);
     pid_t pid = fork();
     if (pid < 0) throw Error("fork failed");
     if (pid == 0) {
+        if (!cgroup_procs.empty()) {
+            int fd = ::open(cgroup_procs.c_str(), O_WRONLY | O_CLOEXEC);
+            const std::string me = std::to_string(static_cast<long long>(::getpid())) + "\n";
+            bool ok = fd >= 0;
+            size_t off = 0;
+            while (ok && off < me.size()) {
+                ssize_t n = ::write(fd, me.data() + off, me.size() - off);
+                if (n < 0) { if (errno == EINTR) continue; ok = false; }
+                else off += static_cast<size_t>(n);
+            }
+            if (fd >= 0) ::close(fd);
+            if (!ok) _exit(126);
+        }
         if (quiet) {
             int dn = open("/dev/null", O_RDWR);
             dup2(dn, 0); dup2(dn, 1); dup2(dn, 2);

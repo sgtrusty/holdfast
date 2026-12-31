@@ -148,10 +148,14 @@ every process in the sandbox can record from your microphone.
 that name). One plugged in later is not seen. `[fs] deny = /dev/video2` holds a particular one back. There is no host
 prompt: the browser's own permission dialog is the only one, and it does not bind a compromised process.
 
-## [gpu]  `mode = none|amdgpu` · `select = default|all|INDEX …` · `instances = NAME …`
+## [gpu]  `mode = none|amdgpu` · `select = default|all|INDEX …` · `instances = NAME …` · `allow_host_network = yes|no`
 `amdgpu` opts in to AMD GPU compute devices: `/dev/kfd` (the KFD compute device; its kernel-assigned major is checked)
-and the selected `/dev/dri/renderD*` render nodes (DRM char major 226). `/dev/dri/card*` is never bound.
+and the selected `/dev/dri/renderD*` render nodes (DRM char major 226). `/dev/dri/card*` and `/sys` are never bound.
 `[fs] deny = /dev/kfd` (or a render node) holds it back. A node plugged in later is not seen.
+
+`[gpu] mode = amdgpu` does **not** combine with `[network] mode = host` by default: host networking also exposes host
+abstract sockets (X11, D-Bus) beside the GPU. Use `mode = pasta` (with `publish = PORT` if a local page must be reachable
+from the host browser), or set `[gpu] allow_host_network = yes` for a trusted-code profile that explicitly accepts it.
 
 **Only the highest-ranked GPU is shared by default** when several exist: holdfast ranks by sysfs VRAM descending
 (discrete cards normally win over integrated ones), with the render-node name as a deterministic tie-break; it does
@@ -171,14 +175,35 @@ is an error, not a silent fallback to another card. Use `[fs] deny` to hold a no
 `/dev/kfd` itself is one shared AMD device for all GPUs, so device-node hiding is not a per-GPU security boundary.
 
 This is hardware access, not a capability drop: every process in the sandbox can use the GPU's memory, compute queues
-and device-wide state, so only opt in for trusted code. On a real run holdfast additionally checks that:
+and device-wide state, and the host `amdgpu`/`amdkfd` kernel driver is reachable from the workload. Treat every GPU
+profile as trusted-code-only; a kernel/driver exploit there is not contained by holdfast's namespaces or seccomp. GPU
+VRAM and device reset cannot be bounded by cgroups on standard kernels, so a malicious workload can still exhaust VRAM
+or hang the selected GPU. On a real run holdfast additionally:
 
-- the invoking user can open the nodes read-write with the user's primary and supplementary groups (normally the
-  `render` group: `sudo usermod -aG render USER`, then log in again); inaccessible GPUs are skipped in the default
-  selection with a warning, and fail when explicitly named;
-- `RLIMIT_MEMLOCK` is unlimited (`ulimit -l unlimited`, or `LimitMEMLOCK=infinity`/`limits.conf`); and
-- `vm.compact_unevictable_allowed = 0` and `vm.compaction_proactiveness = 0` (`sudo sysctl -w
+- warns that the profile is trusted-code-only, that VRAM cannot be bounded, and (if `[limits]` is empty) that host
+  RAM/CPU/pids are uncapped; add `[limits]` below to cap them;
+- checks that the invoking user can open the nodes read-write with the user's primary and supplementary groups
+  (normally the `render` group: `sudo usermod -aG render USER`, then log in again); inaccessible GPUs are skipped in
+  the default selection with a warning, and fail when explicitly named;
+- checks `RLIMIT_MEMLOCK` is unlimited (`ulimit -l unlimited`, or `LimitMEMLOCK=infinity`/`limits.conf`); and
+- checks `vm.compact_unevictable_allowed = 0` and `vm.compaction_proactiveness = 0` (`sudo sysctl -w
   vm.compact_unevictable_allowed=0 vm.compaction_proactiveness=0`, persisted in `/etc/sysctl.d/`).
+
+`holdfast doctor` reports the amdgpu/amdkfd driver and `/dev/kfd`, render-node access and group, memlock/compaction
+prerequisites, IOMMU status (informational for future VM/VFIO profiles), and whether cgroup limits are available.
+
+## [limits]  `memory = SIZE` · `cpus = N` · `pids = N` – cgroup v2 caps for the sandbox process tree.
+All keys are optional and zero/unset means no cap. `memory` is a size with a binary `K`/`M`/`G`/`T` suffix (or plain
+bytes); `cpus` is the total CPU budget in whole CPUs (1..1024); `pids` caps the number of processes/threads (1..4194304).
+holdfast applies them in a host-side cgroup v2 scope around the whole launch (bwrap, pasta, network wrapper), using a
+directly delegated child cgroup when the current cgroup exposes the needed controllers, otherwise
+`systemd-run --user --scope` with `MemoryMax=`/`CPUQuota=`/`TasksMax=`. When neither backend is available the run and
+`print`/`check` fail closed with an explanation rather than silently running unlimited. Dep and artifact builds do not
+inherit the consumer's limits.
+
+There is deliberately no `vram`/GPU-memory limit key: Linux has no standard enforced cgroup controller for DRM VRAM,
+and an unenforced profile option would be misleading. Use a microVM/VFIO profile (see `plans/enhanced-security.md`) if
+the workload's GPU access itself must be contained.
 
 ## [artifacts]  `use = NAME …` – shared read-only data directories built by `data/artifact/NAME.profile`.
 Each named artifact is mounted read-only at `/artifacts/NAME`; the first real run of any profile that uses it builds

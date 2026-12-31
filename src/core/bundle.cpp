@@ -422,6 +422,8 @@ Profile dep_profile(const Profile& p, const DepRecipe& d) {
     r.camera = CameraMode::None;
     r.gpu = GpuMode::None;
     r.gpu_select.clear();
+    r.gpu_allow_host_network = false;
+    r.limits = {};
     r.screencast = ScreencastMode::None;
     r.clipboard_out = false;
     r.clipboard_image = false;

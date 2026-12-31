@@ -17,6 +17,12 @@ gaps in `docs/DEFERRED.md`. The things most worth knowing before you rely on it:
 - There is deliberately **no `/etc/machine-id`** in the sandbox: it is a stable identifier for your install that sites and logs could use to recognise you. The cost is that GLib/DBus cannot start the session or accessibility bus (browsers log `Failed to create DBus proxy for org.a11y.Bus ... without a machine-id`), so **accessibility / screen-reader support is off** inside sandboxed GUI apps. If an app really needs one, bind a random fake: `[fs] ro = /path/to/random-id-file => /etc/machine-id`.
 - A `server = host` display under Wayland makes the sandbox a client of your real compositor: other clients' windows and keystrokes stay out of reach by protocol design, but the compositor may offer privileged extensions (screen capture, virtual input) to it. the same under X11 is worse (every X client can see every other one). Prefer a nested display (`server = xephyr`) where it exists (X11 today), or `server = auto`, which uses the Wayland compositor when there is one and stays private on X11.
 - `net = host` shares the host network namespace, including abstract unix sockets (e.g. X11). Prefer `net = pasta`.
+  `[gpu] mode = amdgpu` rejects `mode = host` unless the profile explicitly sets `[gpu] allow_host_network = yes`.
+- `[gpu] mode = amdgpu` passes real GPU compute devices to the sandbox: every process can use GPU memory/queues and
+  reach the host `amdgpu`/`amdkfd` kernel driver. Treat such profiles as trusted code only; VRAM/reset cannot be bounded
+  by cgroups, and a malicious workload can exhaust VRAM or hang the selected GPU. `[limits] memory/cpus/pids` caps the
+  host CPU/RAM/process count through cgroup v2; `print`/`check`/`run` fail closed if neither a delegated cgroup v2 tree
+  nor `systemd-run --user` is available. Full GPU isolation needs a microVM/VFIO profile (planned).
 - Profiles and `data/dep` recipes are trusted code: `wm` lines and recipe `run` lines are shell run for you. Never use one you did not read.
 
 ## Exit codes

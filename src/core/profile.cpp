@@ -42,6 +42,18 @@ MountSpec parse_mount(const Line& l, bool rw, bool optional) {
 
 void append_words(Strings& dst, const std::string& v) { for (auto& w : split_ws(v)) dst.push_back(w); }
 
+unsigned parse_positive_uint(const Line& l, const std::string& origin, const char* key, unsigned max) {
+    if (l.value.empty() || l.value.find_first_not_of("0123456789") != std::string::npos)
+        bad(l, origin, std::string("expected a positive integer for ") + key);
+    unsigned long long v = 0;
+    for (char c : l.value) {
+        v = v * 10 + static_cast<unsigned>(c - '0');
+        if (v > max) bad(l, origin, cat(key, " must be at most ", max));
+    }
+    if (v == 0) bad(l, origin, cat(key, " must be at least 1"));
+    return static_cast<unsigned>(v);
+}
+
 // An empty list means "every instance", so a key that names nothing must not silently widen the grant.
 void append_instances(Strings& dst, const Line& l, const std::string& origin) {
     const Strings names = split_ws(l.value);
@@ -252,6 +264,7 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                 else if (x == "amdgpu") p.gpu = GpuMode::Amdgpu;
                 else bad(l, o, "expected none|amdgpu");
             } else if (k == "instances") append_instances(p.gpu_instances, l, o);
+            else if (k == "allow_host_network") p.gpu_allow_host_network = as_bool(l, o);
             else if (k == "select") {
                 if (!p.gpu_select.empty()) bad(l, o, "give select once");
                 const Strings words = split_ws(v);
@@ -265,6 +278,18 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                     }
                 }
                 p.gpu_select = words;
+            } else bad(l, o, "unknown key");
+        } else if (s == "limits") {
+            if (k == "memory") {
+                if (p.limits.memory_bytes != 0) bad(l, o, "give memory once");
+                std::string err;
+                if (!parse_memory_size(v, p.limits.memory_bytes, err)) bad(l, o, err);
+            } else if (k == "cpus") {
+                if (p.limits.cpus != 0) bad(l, o, "give cpus once");
+                p.limits.cpus = parse_positive_uint(l, o, "cpus", 1024);
+            } else if (k == "pids") {
+                if (p.limits.pids != 0) bad(l, o, "give pids once");
+                p.limits.pids = parse_positive_uint(l, o, "pids", 4194304);
             } else bad(l, o, "unknown key");
         } else if (s == "screencast") {
             if (k == "mode") {
@@ -359,6 +384,12 @@ Profile parse_profile(const std::string& text, const std::string& o) {
     if (!p.net_internet && !p.net_allow.empty()) throw ProfileError(o + ": [network] internet = no does not combine with allow");
     if (p.gpu != GpuMode::Amdgpu && !p.gpu_select.empty())
         throw ProfileError(o + ": [gpu] select needs [gpu] mode = amdgpu (selection never turns GPU access on by itself)");
+    if (p.gpu != GpuMode::Amdgpu && p.gpu_allow_host_network)
+        throw ProfileError(o + ": [gpu] allow_host_network needs [gpu] mode = amdgpu");
+    if (p.gpu == GpuMode::Amdgpu && p.net == NetMode::Host && !p.gpu_allow_host_network)
+        throw ProfileError(o + ": [gpu] mode = amdgpu does not combine with [network] mode = host (host networking exposes "
+                           "host abstract sockets such as X11/D-Bus beside the GPU); use mode = pasta (with publish = PORT "
+                           "for a local page), or set [gpu] allow_host_network = yes if this is a trusted-code profile");
     if (!p.net_internet && (p.net == NetMode::Host || p.net == NetMode::Wireguard))
         throw ProfileError(o + ": [network] internet only applies to mode = pasta");
     if (!p.net_allow.empty() && (p.net == NetMode::Host || p.net == NetMode::Wireguard))

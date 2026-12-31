@@ -510,6 +510,8 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
                           " (the browser's permission prompt does not protect you from a compromised process)."));
     }
     if (p.gpu == GpuMode::Amdgpu) {
+        if (c.display && display::effective_mode(*p.display) == DisplayMode::Host)
+            log::warn("gpu=amdgpu with a host display: the trusted-code GPU workload can also see and drive your desktop session");
         std::vector<fs::path> allowed;
         std::set<fs::path> dirs;
         for (const auto& dev : c.gpu_devices) {

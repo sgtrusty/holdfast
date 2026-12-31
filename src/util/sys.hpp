@@ -36,7 +36,9 @@ RunResult run(const Strings& argv, bool quiet = false);
 RunResult capture_all(const Strings& argv);     // stdout AND stderr, for diagnostics
 RunResult capture(const Strings& argv);  // stdout captured, stderr silenced
 
-pid_t spawn(const Strings& argv, bool quiet);  // background; caller must wait_child()
+// Background child. With `cgroup_procs` non-empty the child moves itself into that cgroup (cgroup.procs) before
+// exec and exits 126 if that fails: a requested resource limit must never be silently bypassed.
+pid_t spawn(const Strings& argv, bool quiet, const fs::path& cgroup_procs = {});  // background; caller must wait_child()
 int wait_child(pid_t pid);                      // exit code, or 128+signal
 bool child_alive(pid_t pid);                    // non-blocking probe (does not reap)
 

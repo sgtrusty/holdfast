@@ -1,7 +1,11 @@
 # Plan: enhanced security for network-published and GPU workloads
 
-Status: **Phase 1 (network leak) implemented in this change.** Phases 2–4 are a design plan, nothing started for the
-microVM yet.
+Status: **Phase 1 (network leak) and Phase 2 (same-host GPU hardening) implemented. Phase 4 (microVM/VFIO) is still
+a design plan, nothing started.**
+
+Phase 2 added `[limits] memory/cpus/pids` (cgroup v2 direct-delegation or `systemd-run --user --scope`, fail closed),
+the `[gpu] allow_host_network` requirement, expanded `doctor` GPU checks, and trusted-code/VRAM warnings. This does not
+create a kernel boundary; Phase 4 remains the only design that does.
 
 The goal is to stop treating a sandbox that receives `/dev/kfd` (and a browser-reachable server) as if it were still
 as isolated as a normal holdfast profile, and to give high-risk workloads a real kernel boundary instead of only
@@ -49,28 +53,34 @@ Residual risk: the page itself has no authentication; every local process on the
 `127.0.0.1:PORT` can use it (same as any loopback service). If needed, a later option can bind a Unix socket or a
 random loopback port, but it must not weaken to `0.0.0.0` by default.
 
-## Phase 2 — Same-host GPU hardening (`[gpu]` mode, best effort)
+## Phase 2 — Same-host GPU hardening (`[gpu]` mode, best effort) — implemented
 
 These reduce accidental exposure and DoS; they are not a kernel boundary.
 
-1. **Resource caps** around the sandbox process:
-   - host-side cgroup v2 scope (CPU, memory, pids) when delegated by systemd or a user cgroup is available;
-   - VRAM accounting/limit if the kernel exposes usable DRM cgroup/BPF hooks (check first; do not fake it with a
-     non-enforced profile option);
-   - refuse or warn when VRAM use cannot be bounded; document that a malicious process can still allocate/hang the
-     selected GPU.
+1. **Resource caps** around the sandbox process (implemented as `[limits]`):
+   - `memory = SIZE`, `cpus = N`, `pids = N` are applied to the whole launch in a host-side cgroup v2 scope: a
+     directly delegated child cgroup when the current cgroup exposes the needed controllers, otherwise
+     `systemd-run --user --scope` with `MemoryMax=`/`CPUQuota=`/`TasksMax=`. If neither backend is available,
+     `run`/`print`/`check` fail closed. Dep/artifact builds do not inherit the consumer's limits.
+   - **VRAM check result:** standard kernels expose no usable DRM/VRAM cgroup controller; no fake `vram` profile key
+     was added. Every GPU run warns that VRAM/device reset cannot be bounded and that a malicious workload can
+     exhaust VRAM or hang the selected GPU; `doctor` reports this too.
+   - GPU profiles warn when `[limits]` is empty, and document that host RAM/CPU/pids are then uncapped.
 2. **GPU-only minimisation**:
-   - do not bind `/sys`, `/dev/dri/card*`, or display devices;
-   - optionally allow `[gpu] select` only to narrow and verify `/dev/kfd` access matches the user's group;
-   - avoid host network by default (Phase 1; `network = host` stays explicit opt-in).
+   - `/sys`, `/dev/dri/card*`, display devices are not bound (covered by tests);
+   - `[gpu] select` stays a narrowing choice and explicit selections fail closed; `/dev/kfd` access is verified with
+     the user's primary/supplementary groups;
+   - network defaults remain `none`; `pasta` + `publish = PORT` is the loopback path;
+   - `[gpu] mode = amdgpu` + `[network] mode = host` is now a profile/validation error unless
+     `[gpu] allow_host_network = yes` is explicitly set.
 3. **Same-host profile defaults**:
-   - keep `seccomp = default`, `disable_userns = yes`, `--cap-drop ALL`;
-   - warn on every GPU run that the profile is trusted-code-only;
-   - close the remaining host-facing paths in GPU profiles (no display socket unless asked, no clipboard, no SSH
-     key, no extra mounts);
-   - consider making `network = host` mutually exclusive with `[gpu]` unless an explicit override is set.
-4. **Host prerequisites**: doctor checks for amdgpu/amdkfd, `/dev/kfd`, render group, IOMMU status (informational),
-   memlock, and the two compaction sysctls; document kernel/firmware/IOMMU update guidance.
+   - `seccomp = default`, `disable_userns = yes`, `--cap-drop ALL` unchanged;
+   - every GPU run warns trusted-code-only + unbounded VRAM; a host display alongside GPU also gets a warning;
+   - shipped GPU profiles keep display/clipboard/SSH off and use pasta loopback publishing.
+4. **Host prerequisites**: `doctor` now reports amdgpu driver / `/dev/kfd` / amdkfd visibility, per-device render-group
+   access, memlock + compaction sysctls, IOMMU status (informational for future VFIO), cgroup-limit backend availability
+   and the VRAM-limit limitation. Kernel/firmware/IOMMU update guidance is in `docs/PROFILE_REFERENCE.md` and
+   `docs/SAFETY.md`.
 
 Leave this mode available for trusted local use; it is the default fast path for Pyroclast/Strata because it avoids
 a VM.
@@ -194,8 +204,8 @@ Implementation pieces:
 
 ## Suggested order
 
-1. Phase 1 network leak fix (done in this change) + docs/tests.
-2. Phase 2 same-host hardening and clear warnings; keep trusted direct-GPU profiles.
+1. Phase 1 network leak fix (done) + docs/tests.
+2. Phase 2 same-host hardening and clear warnings; keep trusted direct-GPU profiles (done).
 3. Build `cloud-hypervisor` pinned artifact and guest kernel/rootfs artifact; prove boot + VFIO passthrough on a
    dedicated 7900 XTX with iGPU desktop.
 4. Add `mode = vm` profile path, loopback/vsock bridge, doctor checks, e2e; then document migration.

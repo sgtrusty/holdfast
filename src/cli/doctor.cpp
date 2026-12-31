@@ -1,12 +1,16 @@
 #include "cli/doctor.hpp"
 
+#include <algorithm>
 #include <cstdio>
+#include <grp.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 
 #include "cli/args.hpp"
 #include "core/datadefs.hpp"
 #include "core/gpu.hpp"
 #include "core/launch.hpp"
+#include "core/limits.hpp"
 #include "core/seccomp.hpp"
 #include "core/toolimg.hpp"
 #include "util/style.hpp"
@@ -149,6 +153,16 @@ int doctor() {
 
     head("GPU (opt-in, [gpu] mode = amdgpu)");
     {
+        auto exists = [](const char* p) { std::error_code ec; return fs::exists(p, ec); };
+        const auto driver = exists("/sys/bus/pci/drivers/amdgpu") || exists("/sys/module/amdgpu");
+        const auto kfd_mod = exists("/sys/module/amdkfd") || exists("/sys/bus/platform/drivers/amdkfd");
+        if (driver) row(" ok ", st.g, "amdgpu driver", "present in /sys");
+        else row(" -- ", st.y, "amdgpu driver", "not detected (install/enable the amdgpu kernel driver)");
+        const fs::path kfd = find_amd_kfd();
+        if (!kfd.empty()) row(" ok ", st.g, "/dev/kfd", kfd.string());
+        else row(" -- ", st.y, "/dev/kfd", "missing (amdkfd not loaded or no AMD GPU)");
+        if (!kfd.empty() && !kfd_mod) row(" -- ", st.y, "amdkfd module", "not listed in /sys/module (may be built in)");
+
         const auto devs = find_amd_gpu_devices();
         if (devs.empty()) {
             row(" -- ", st.y, "AMD compute devices", "no /dev/kfd or /dev/dri/renderD* on this host");
@@ -167,11 +181,47 @@ int doctor() {
             else row(" -- ", st.y, "kernel prerequisites", problem);
             try {
                 const User u = resolve_user();
-                bool any_bad = false;
-                for (const auto& d : devs) if (!device_accessible_by(u, d)) any_bad = true;
-                if (any_bad) row(" -- ", st.y, "device access", "user '" + u.name + "' cannot open every device read-write (usually the render group)");
+                for (const auto& d : devs) {
+                    const bool ok = device_accessible_by(u, d);
+                    struct stat stt{};
+                    std::string grp = "?";
+                    if (::stat(d.c_str(), &stt) == 0) {
+                        if (const group* g = ::getgrgid(stt.st_gid)) grp = g->gr_name ? g->gr_name : std::to_string(stt.st_gid);
+                        else grp = std::to_string(stt.st_gid);
+                    }
+                    if (ok) row(" ok ", st.g, "device access", d.string() + " accessible to " + u.name + " (group " + grp + ")");
+                    else row(" -- ", st.y, "device access",
+                             d.string() + " not readable/writable by " + u.name + " (group " + grp + "; usually `usermod -aG render " + u.name + "`)");
+                }
             } catch (const Error&) {}
         }
+
+        // Informational host state for the next isolation levels.
+        size_t iommu = 0;
+        {
+            std::error_code ec;
+            for (fs::directory_iterator it("/sys/kernel/iommu_groups", ec), end; !ec && it != end; it.increment(ec))
+                if (it->is_directory(ec)) ++iommu;
+        }
+        if (iommu) row(" ok ", st.g, "IOMMU", "enabled (" + std::to_string(iommu) + " groups; informational for future VM/VFIO profiles)");
+        else row(" -- ", st.y, "IOMMU", "not detected (only needed for future VM/VFIO profiles)");
+
+        User u;
+        try { u = resolve_user(); } catch (const Error&) {}
+        const auto sr = which("systemd-run");
+        const LimitHostInfo lh = detect_limit_host("/sys/fs/cgroup", "/proc/self/cgroup", sr ? *sr : fs::path(), u.runtime_dir);
+        bool direct = lh.cgroup_v2 && !lh.cgroup_parent.empty();
+        if (direct) {
+            // A delegated tree is usable when its controllers include all three; the leaf may still need enabling.
+            for (const char* c : {"memory", "cpu", "pids"})
+                if (std::find(lh.controllers.begin(), lh.controllers.end(), c) == lh.controllers.end()) direct = false;
+        }
+        const bool via_systemd = lh.systemd_run && lh.user_systemd;
+        if (direct || via_systemd)
+            row(" ok ", st.g, "cgroup limits", direct ? "delegated cgroup v2 tree available for [limits]" : "systemd-run --user available for [limits]");
+        else
+            row(" -- ", st.y, "cgroup limits", "[limits] needs a delegated cgroup v2 tree or systemd-run --user (no bound host RAM/CPU/pids)");
+        row(" -- ", st.y, "VRAM limits", "no kernel cgroup/DRM bound: a GPU workload can exhaust VRAM or hang the selected GPU");
     }
 
     if (bad) std::printf("\n%s%d required item%s missing: holdfast cannot run sandboxes on this host until fixed.%s\n", st.x, bad, bad == 1 ? "" : "s", st.r);
