@@ -11,6 +11,7 @@ mode        = bundle
 os          = alpine-3.24-dev
 command     = claude
 cwd         = ask
+concurrent  = yes
 
 [deps]
 use = claude

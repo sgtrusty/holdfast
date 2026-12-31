@@ -85,7 +85,8 @@ packages = ca-certificates curl libgtk-3-0t64
 `debian_*` and `alpine_*` keys cannot be mixed. x86_64 only. Packages are installed with `apt-get install
 --no-install-recommends`. That one install sandbox also gets a seccomp filter (the default denylist plus ownership and
 identity calls that do nothing and report success), because it maps a single uid and Debian maintainer scripts `chown`
-to system users. No profile run ever uses that filter. Shipped: `debian-13-gui`.
+to system users. No profile run ever uses that filter. Shipped: `debian-13-cli` (minimal glibc base) and
+`debian-13-gui` (GTK3/audio/fonts/i3).
 
 Every profile with `[profile] os = NAME` shares `<data>/bundles/NAME/rootfs`; the fake `$HOME` and the deps installed into
 it stay per profile. The first `holdfast run` of any of them creates the userland (inside sandboxes), and

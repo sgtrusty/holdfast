@@ -43,9 +43,10 @@ holdfast path waterfox@fun                    # its persistent home, for a backu
 holdfast doctor                               # what this host can do (optional tools), and where state is kept
 ```
 
-Coding agents run in a private Alpine userland with their own persistent `$HOME`, and see only the current
-repository (`.git` read-only): `holdfast run goose`, `claude`, `opencode`, `crush`, `forgecode`, `kilocode`,
-`qwencode`, `antigravity`. They are online by default (`pasta`: internet, no LAN); pass `--net=none` to cut them off, and
+Coding agents run in a private userland (Alpine; Debian for `antigravity`, which needs glibc) with their own persistent
+`$HOME`, and see only the current repository (`.git` read-only): `holdfast run goose`, `claude`, `opencode`, `crush`,
+`forgecode`, `kilocode`, `qwencode`, `antigravity`. They are online by default (`pasta`: internet, no LAN); pass
+`--net=none` to cut them off, and
 `pass = <KEY>` in the profile's `[env]` to give one provider key. The first run installs the agent into the
 profile's `$HOME`, so it survives across runs without touching your real config.
 
@@ -68,7 +69,7 @@ Everything is **off until a profile turns it on**: network, display, sound, came
 
 | Kind | Profiles |
 |---|---|
-| AI coding agents (private Alpine userland, online by default) | `claude`, `goose`, `opencode`, `crush`, `forgecode`, `kilocode`, `qwencode`, `antigravity` |
+| AI coding agents (private userland, online by default; `antigravity` is Debian/glibc, the rest Alpine/musl) | `claude`, `goose`, `opencode`, `crush`, `forgecode`, `kilocode`, `qwencode`, `antigravity` |
 | Editors and git | `lazyvim`, `lapce`, `lazygit`, `lazygit-dev` |
 | Office | `libreoffice` (host install, offline) |
 | Databases | `dbeaver` (GUI client, with psql, mariadb/mysql, redis-cli and sqlite3) |

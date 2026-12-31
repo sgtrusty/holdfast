@@ -1,9 +1,11 @@
-# Google's installer picks the linux_<arch>_musl manifest, verifies the SHA-512
-# from it, and drops the native `agy` binary in ~/.local/bin. It also runs
-# `agy install`, which only writes the profile's private config.
+# Antigravity CLI requires glibc (the binary exits on musl/Alpine), so this
+# uses the minimal Debian CLI userland (no GUI packages). Google's installer
+# detects glibc, verifies the SHA-512 from the linux_<arch> manifest, and drops
+# the native `agy` binary in ~/.local/bin. It also runs `agy install`, which
+# only writes the profile's private config.
 [dep]
 description = Antigravity CLI AI coding agent (Google)
-os = alpine-3.24-dev
+os = debian-13-cli
 needs = curl bash tar
 
 [network]

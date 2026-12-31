@@ -1,14 +1,14 @@
-# Antigravity CLI (Google), sandboxed in a private Alpine userland.
-# Replaces: running agy on the host.
+# Antigravity CLI (Google), sandboxed in a private Debian (glibc) userland.
+# Replaces: running agy on the host. The CLI refuses to run on Alpine's musl.
 #
 #   cd ~/repo && holdfast run antigravity         # LLM API calls (pasta)
 #   holdfast run --net=none antigravity           # strictly offline
 
 [profile]
 name        = antigravity
-description = Antigravity CLI (Google) in a private Alpine userland
+description = Antigravity CLI (Google) in a private Debian CLI userland
 mode        = bundle
-os          = alpine-3.24-dev
+os          = debian-13-cli
 command     = agy
 cwd         = ask
 
