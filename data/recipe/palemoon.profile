@@ -2,7 +2,9 @@
 # built-in updater is off. To update: edit `ver` and `sum` below (upstream publishes a PGP signature, <tarball url>.sig:
 # verify your download with it), then run `holdfast run --refresh palemoon[@NAME]` for each instance you use.
 # The pin below is the hash of the 35.1.0 download over HTTPS; its PGP signature was NOT checked.
-[dep]
+[recipe]
+shared = no
+tool = .local/opt .local/bin
 description = Pale Moon 35.1.0 (official GTK3 build, pinned)
 os = debian-13-gui
 needs = curl sha256sum tar xz
@@ -10,7 +12,7 @@ needs = curl sha256sum tar xz
 [network]
 mode = pasta
 
-[install]
+[build]
 run = [ "$(uname -m)" = x86_64 ] || { echo "this recipe is x86_64 only" >&2; exit 1; }
 run = ver=35.1.0
 run = sum=f535ba10712eeb301f6f81c662ffeca21d21c854c54fe4308a53e3e5708ed290
@@ -24,4 +26,3 @@ run = mkdir -p "$HOME/.local/opt/palemoon/defaults/pref"
 run = printf '%s\n' 'pref("app.update.enabled", false);' > "$HOME/.local/opt/palemoon/defaults/pref/holdfast.js"
 run = ln -sf ../opt/palemoon/palemoon "$HOME/.local/bin/palemoon"
 run = rm -rf "$tmp"
-tool = .local/opt .local/bin

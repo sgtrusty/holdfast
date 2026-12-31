@@ -9,7 +9,8 @@
 # mariadb-client:    mariadb/mysql client and mysqldump (the MySQL protocol client)
 # redis-tools:       redis-cli (NoSQL key/value)
 # sqlite3:           the sqlite3 shell (embedded SQL)
-[dep]
+[recipe]
+shared = no
 description = Database CLI clients (psql, mariadb/mysql, redis-cli, sqlite3) for DBeaver
 os = debian-13-gui
 packages = postgresql-client mariadb-client redis-tools sqlite3

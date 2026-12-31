@@ -1,23 +1,22 @@
-# Data files: `data/profile`, `data/lib`, `data/os`, `data/dep`, `data/display`, `data/artifact`
+# Data files: `data/profile`, `data/lib`, `data/os`, `data/recipe`, `data/display`
 
-Profiles say **what** a sandbox needs. Other kinds of file say **where** it lives, **what an OS setup is**, **how an
-extra tool gets installed** or **what shared data can be built once**, so that nothing host-specific is copied into
-profiles and nothing is declared twice.
+Profiles say **what** a sandbox needs. Other kinds of file say **where** it lives, **what an OS setup is**, **how
+extra data or tools get built/installed**, so that nothing host-specific is copied into profiles and nothing is
+declared twice.
 
 ```
 data/
-  profile/NAME.profile   intent: mounts, network, display, [bin] allow, [libs] use, [deps] use, [profile] os
+  profile/NAME.profile   intent: mounts, network, display, [bin] allow, [libs] use, [recipes] use, [profile] os
   lib/NAME.profile       what one tool/library family needs (hand-written, distro-neutral)
   os/NAME.profile        one OS setup: a bundle's pinned Alpine or Debian + packages, or a host distro's resolved library files
-  dep/NAME.profile       one install step for a bundle profile (build or fetch a tool into its $HOME)
+  recipe/NAME.profile    one recipe: a per-profile install/package layer or a shared read-only /artifacts/NAME output
   display/NAME.profile   one kind of display: a private Xephyr (+ window manager) or your real session
-  artifact/NAME.profile  one reusable read-only data directory (e.g. a converted LLM model), built once in a sandbox
   icon/NAME.png          an application-menu icon a profile names with `[desktop] icon = NAME` (.svg also works)
 ```
 
 Every file is a `.profile` in the same INI-style syntax (TOML is a roadmap item; the files will be converted, not
-redesigned). The **directory** says what a file describes: a sandbox (`profile/`), a tool (`lib/`), an OS setup (`os/`) or
-an install step (`dep/`).
+redesigned). The **directory** says what a file describes: a sandbox (`profile/`), a tool (`lib/`), an OS setup (`os/`),
+a recipe (`recipe/`) or a display (`display/`).
 Names are `[a-z0-9][a-z0-9._-]{0,63}` and become file names.
 
 ## The per-OS file list (plain words)
@@ -90,7 +89,7 @@ identity calls that do nothing and report success), because it maps a single uid
 to system users. No profile run ever uses that filter. Shipped: `debian-13-cli` (minimal glibc base) and
 `debian-13-gui` (GTK3/audio/fonts/i3).
 
-Every profile with `[profile] os = NAME` shares `<data>/bundles/NAME/rootfs`; the fake `$HOME` and the deps installed into
+Every profile with `[profile] os = NAME` shares `<data>/bundles/NAME/rootfs`; the fake `$HOME` and the local recipes installed into
 it stay per profile. The first `holdfast run` of any of them creates the userland (inside sandboxes), and
 each later run verifies it was built from this file's current release or URL, sha256 and packages, refusing otherwise. After
 editing the file, `holdfast run --refresh PROFILE` rebuilds it for every profile sharing it (changes made inside are discarded).
@@ -118,29 +117,41 @@ holdfast libs                                          # print instead of saving
 `holdfast libs` reads ELF headers of every lib's commands and sonames on THIS host (nothing is executed) and keeps the
 `[files.*]` sections of other architectures already in the file.
 
-## `data/dep/NAME.profile`
+## `data/recipe/NAME.profile`
 
-An install step for a **bundle** profile: a tool you want in its userland that the package list does not give you (a
-branch built from source, a single script, a plugin). It replaces the old inline `provision` lines.
+One recipe format for everything a profile needs beyond its OS packages. `shared = yes|no` is the explicit scope flag:
+**no** installs into each profile instance (`$HOME` or a userland package layer); **yes** builds a read-only directory
+once in a clean sandbox and mounts it at `/artifacts/NAME`.
 
 ```ini
-[dep]
+[recipe]
 description = lazygit (sh-integration branch), built with Go
-os = alpine-3.24-dev                # the userland it is built for; the profile using it must name the same os
-needs = go                          # commands that must already exist in the userland; add their package to the data/os file
+os = alpine-3.24-dev                # bundle userland the recipe runs in; required
+shared = no                         # yes: /artifacts/NAME; no: profile-local install
+needs = go                          # commands checked in the userland first
+# cache = yes                       # shared only: persistent <data>/cache/artifacts/NAME mounted at /cache
+# packages = foo bar                # local userland layer instead of a $HOME install (needs [network] mode = pasta)
+# tool = .local/bin go              # local $HOME installs: dirs packed into the shared squashfs tool image
 [network]
 mode = pasta                        # none (the default) | pasta
-[install]
-run = go install github.com/jesseduffield/lazygit@sh-integration      # one shell line per `run`, in order
+[build]
+run = go install github.com/jesseduffield/lazygit@sh-integration
 ```
 
-The `run` lines are a **shell script** (the userland's `/bin/sh -c`), so `$HOME`, `$ver`, `${x#v}`, `$(uname -m)` belong to
-that shell and are **not** expanded by holdfast. In particular `$HOME` is the profile's fake home, not your host home.
-The `$VAR` expansion in `docs/PROFILE_REFERENCE.md` applies to profile values (`[fs]`, `[home]`, `[env]`, `command`, ...),
-not to a dep's install lines.
+`run` lines are a **shell script** (`/bin/sh -c`), so `$HOME`, `$ARTIFACT_DIR`, `$ver`, `${x#v}`, `$(uname -m)` belong
+to that shell and are not expanded by holdfast. `$HOME` is the profile's fake home (or the build sandbox's scratch home
+for shared recipes), never your host home. A profile opts in with `[recipes] use = lazygit model ...` (repeatable, in
+order); shared and local recipes can appear in the same list and must have unique names. `holdfast list recipes` shows
+what is available, with `shared` or `local` in the kind column.
 
-A profile opts in with `[deps] use = lazygit delta ...`. A dep is **an ordinary run of that profile**, produced by the same
-code that runs it day to day, so nothing about the sandbox is special-cased for installs:
+Recipes are trusted shell like any profile's `wm` line: read one before you use it. Every recipe requires an `os` that is
+a bundle definition (see `data/os/`); shared recipes may build in an OS different from the consuming profile's, while
+local recipes must match the consuming profile's `os` and need `mode = bundle`.
+
+### `shared = no`: profile-local install
+
+A local recipe is **an ordinary run of the profile**, produced by the same code that runs it day to day, so nothing
+about the sandbox is special-cased for installs:
 
 | | where it comes from |
 |---|---|
@@ -149,100 +160,71 @@ code that runs it day to day, so nothing about the sandbox is special-cased for 
 | seccomp, terminal filter, `[home]`, `[env]`, `hostname` | the profile's |
 | network | **the recipe**: `[network] mode`, `none` if it says nothing (the profile's own network is not inherited) |
 | command | **the recipe**: its `run` lines, after the `needs` check |
-| working tree, display, audio, clipboard, `wm`, nested deps | switched off: an install step needs none of them |
+| working tree, display, audio, clipboard, `wm`, nested recipes | switched off: an install step needs none of them |
 
-The last two rows are the complete list of differences (`dep_profile()` in `src/core/bundle.cpp`, covered by a test).
-`[dep] os` is required and must equal the profile's: a tool built on Alpine (musl) will not run on another userland.
+The last rows are the complete list of differences (`local_recipe_profile()` in `src/core/bundle.cpp`, covered by a test).
 
-What happens, per dep:
+- Install into `$HOME` (`go install` already does; `cargo install --root "$HOME/go"`). The userland is read-only, so
+  anything written elsewhere fails instead of silently landing in the shared rootfs.
+- Each local recipe has its own stamp (`<data>/profiles/<name>/instances/<instance>/deps/<recipe>.stamp`; a hash of the
+  recipe, including its os and network, plus the home path). Add a recipe later and it installs on the next run; edit one
+  and later runs refuse until `holdfast run --refresh PROFILE`, which runs changed recipes again. Delete a stamp or the
+  folder to force one.
+- With the default squashfs build, a local `run` recipe that declares `tool = DIR …` is installed on the first run of
+  any instance and packed once into `<data>/profiles/<name>/tool.squashfs`; every instance binds exactly those dirs
+  read-only. The image is re-packed by `holdfast run --refresh PROFILE`. `HOLDFAST_SQUASHFS=OFF` (or
+  `premake5 gmake --no-squashfs`) restores per-instance installs. A recipe without `tool` always installs per instance.
+- **`packages = foo bar`** installs those apk/apt packages into a **throwaway copy** of the userland (writable,
+  userns-root, pasta; never host root or the shared rootfs), then keeps only what changed as an overlayfs upper layer
+  under `<data>/profiles/<name>/instances/<instance>/deps/<recipe>/root/` (new/changed entries plus whiteouts for
+  removals). It is stacked read-only over the shared userland with `bwrap --ro-overlay`; several layers stack in
+  `[recipes] use` order, later ones winning. This needs bubblewrap 0.11.0+ and Linux 5.11+. The stamp also covers the OS
+  spec and layer format. `packages = ...` and `[build] run = ...` are mutually exclusive, and `packages` requires
+  `[network] mode = pasta`. Special files and changes outside `bin sbin lib lib64 usr etc var opt srv` are refused;
+  put those packages in `data/os` instead.
 
-- Install into `$HOME` (`go install` already does; `cargo install --root "$HOME/go"`). The userland is read-only for a dep,
-  so anything written elsewhere simply fails instead of silently landing in the shared rootfs.
+### `shared = yes`: read-only `/artifacts/NAME`
 
-### `packages = ...`: a package layer instead of a $HOME install
+A shared recipe builds a reusable read-only output once in its own clean sandbox (for example a converted LLM model or
+ROCm runtime), then mounts it at `/artifacts/NAME` in every profile that lists it. Host and bundle profiles may both use
+shared recipes. On its first real run holdfast:
 
-`[dep] packages = foo bar` installs those packages (apk or apt, by the userland) into a **throwaway copy** of the profile's os userland (the same
-writable, userns-root, pasta sandbox that installs the os packages — still no host root, no `sudo`), then keeps **only the
-files that changed** as the dep's artifact:
+- builds in a clean sandbox of the recipe's `os`: read-only userland, normal bundle identity/seccomp/terminal settings,
+  and a temporary writable `$HOME` plus `$ARTIFACT_DIR` (`$HOME/artifact`). The consumer's `[env]`, mounts, home binds,
+  display, clipboard, GPU and network are never inherited; only the recipe's `[network] mode` applies;
+- checks `needs` first, then runs `[build] run` lines in order;
+- publishes only `$ARTIFACT_DIR` atomically under `<data>/artifacts/<name>/` with a stamp covering the recipe and its
+  build OS definition (release/URL/sha256/packages); consumers mount it read-only at `/artifacts/<name>`;
+- refuses an edited recipe or build OS on later runs until `holdfast run --refresh PROFILE`. `--refresh` reconciles
+  changed/missing shared outputs and leaves unchanged ones alone. `holdfast artifact rebuild NAME` force-runs one recipe
+  (also overrides an adopted stamp). `holdfast artifact adopt NAME` rewrites the stamp of an existing directory for the
+  current recipe/OS without rebuilding (manual/restore escape hatch; it refuses an empty directory or live build and does
+  not verify hashes, so check the contents yourself). A later recipe change makes an adopted output stale again;
+- with `cache = yes`, mounts `<data>/cache/artifacts/<name>/` read-write at `/cache` in the build sandbox and exports
+  `$HOLDFAST_CACHE`, `PIP_CACHE_DIR`, `XDG_CACHE_HOME`, `CARGO_HOME`, `RUSTUP_HOME`, `HF_HOME`/`HF_HUB_CACHE` (recipes
+  can cache direct `curl` downloads there too). It survives `--refresh` and recipe edits; unused caches are pruned after
+  30 days. Without `cache = yes`, no `/cache` mount or cache env vars are added;
+- on failure keeps its build scratch at `<data>/artifacts/.build/<name>/` for the next attempt; `--refresh` or a changed
+  recipe/OS discards it, and a completed build removes it;
+- `print`/`check`/dry-run never build and fail closed when a shared output is missing or stale; builds are serialized per
+  output with a lock, so two profiles cannot build the same one at once.
 
-- the shared userland is never modified and stays `bundle_verify`-verified;
-- the diff is stored under `<data>/profiles/<name>/instances/<instance>/deps/<dep>/root/` as an overlayfs upper directory (new and changed
-  entries, and a 0:0 character device, a "whiteout", for each entry the install removed). On every run it is stacked
-  **read-only over** the shared userland with `bwrap --ro-overlay`, so the app sees "shared base + this layer" and
-  nothing else. Several `packages` deps stack in `[deps]` order, later ones winning;
-- this needs bubblewrap 0.11.0 or newer (not setuid) and Linux 5.11 or newer;
-- the dep's stamp covers the recipe *and* the os spec it was diffed against, so a change to the os packages or the
-  recipe forces `holdfast run --refresh` to re-take the diff;
-- holdfast's synthetic `/etc` files (identity, network) are never taken from a layer;
-- an install that changes something a layer cannot express (a special file, a top-level entry, anything outside
-  `bin sbin lib lib64 usr etc var opt srv`) fails the dep: add that package to the os file instead.
-
-`packages = ...` and `[install] run = ...` are mutually exclusive, and `packages` requires `[network] mode = pasta`.
-- `needs` is checked first, inside the userland, so a missing `go` is one clear sentence instead of a half-run build.
-- Each dep has its own stamp (`<data>/profiles/<name>/instances/<instance>/deps/<dep>.stamp`; a hash of the recipe,
-  including its os and network, plus the home path). A dep you
-  add later installs on the next run; an edited recipe is refused until `holdfast run --refresh PROFILE`, which runs the
-  recipes again. Delete a stamp, or the folder, to force one.
-- With the default squashfs build, a `run` dep that declares `[install] tool = DIR …` is installed on the first run
-  of any instance and packed once into `<data>/profiles/<name>/tool.squashfs`; every instance binds exactly those
-  dirs read-only. The image is re-packed by `holdfast run --refresh PROFILE`. `HOLDFAST_SQUASHFS=OFF` (or
-  `premake5 gmake --no-squashfs`) restores per-instance installs. A recipe that declares no `tool` always installs
-  per instance; the shipped recipes all install into clean `tool` dirs (e.g. `qwencode` installs the Node runtime and
-  npm prefix under `$HOME/.local/node` and symlinks into `$HOME/.local/bin`).
-- Recipes are trusted shell like any profile's `wm` line: read one before you use it. Deps are only for bundle mode.
-
-`holdfast list deps` shows what is available.
-
-**The one special step is not a dep:** installing the `data/os` file's `packages` with `apk add` or `apt-get`. A package manager must own
+**The one special step is not a recipe:** installing the `data/os` file's `packages` with `apk add` or `apt-get`. A package manager must own
 the whole userland, so that sandbox is deliberately different: the rootfs is writable, `--uid 0` makes it userns-root (your
 uid mapped to 0, no real privilege), and the network is pasta's. holdfast says so when it runs; it lives in
 `install_os_packages()` in `src/core/bundle.cpp`.
 
-## `data/artifact/NAME.profile`
 
-A reusable **read-only data directory** shared between profiles: for example a converted LLM model that one sandbox
-prepares once and several sandboxed applications mount. The recipe is trusted shell, like a dep, but runs in its own
-clean sandbox and its output is mounted, never copied into any profile home.
-
-```ini
-[artifact]
-description = Qwen4-35B-A3B model for Strata
-os = debian-13-python              # the bundle userland the build runs in (kind = bundle; required)
-needs = python3 curl tar           # commands that must exist in that userland
-[network]
-mode = pasta                       # none (the default) | pasta
-[build]
-run = python3 -m venv "$HOME/venv"
-run = ...                          # shell lines in order; write outputs under $ARTIFACT_DIR
-```
-
-A profile opts in with `[artifacts] use = qwen4-35b-a3b` (repeatable; host and bundle profiles may both use artifacts).
-On its first real run, holdfast builds the artifact in a clean sandbox of the recipe's OS:
-
-- the userland is the recipe's `os`, read-only; identity, seccomp and terminal filter are the normal bundle settings;
-- the sandbox gets a temporary writable `$HOME` (scratch; kept across failed attempts and removed after success) and
-  `$ARTIFACT_DIR` (`$HOME/artifact`). The consumer's `[env]`, mounts, home binds, display, clipboard, GPU and network
-  settings are never inherited: only the recipe's `[network] mode` applies;
-- `needs` is checked inside the userland first; the recipe's `run` lines then execute in order. They are shell, so
-  `$ARTIFACT_DIR`, `$HOME` and `$ver` belong to that shell, not holdfast's `$VAR` expansion;
-- when the recipe finishes, $ARTIFACT_DIR (and only that directory) is published atomically under
-  `<data>/artifacts/<name>/` together with a stamp covering the recipe and its build OS definition (release, URL,
-  sha256, packages). Consumers mount it **read-only at `/artifacts/<name>`**;
-- an edited recipe or build OS is refused on later runs until `holdfast run --refresh PROFILE`; `--refresh` rebuilds
-  the artifact (and any changed build userland) and reuses the same shared directory for every profile;
-- a failed build keeps its scratch directory at `<data>/artifacts/.build/<name>/` (partial Hugging Face downloads,
-  venvs, pip/cargo/ROCm build caches); the next attempt with the same recipe reuses it, so transient network errors do
-  not restart from zero. `--refresh` or a changed recipe/OS discards the scratch; a completed build removes it;
-- `print`/`check`/dry-run never build and fail closed when the artifact is missing or its stamp is stale;
-- builds are serialized per artifact with a lock, so two profiles cannot build the same one at once.
-
-`holdfast list artifacts` shows the available recipes. Shipped examples:
+Shipped examples:
 
 - `qwen4-35b-a3b`: official `Qwen/Qwen4-35B-A3B` BF16 -> Q8_0 GGUF, PLE-free trunk, Strata pack/tokenizer, 40x256 expert
   profile and config (uses `data/os/debian-13-python.profile`; needs roughly 250 GiB of scratch space during the build).
 - `pyroclast`: Pyroclast 0.7.4 (Rust + HIP browser GUI/server, gfx1100) built inside the sandbox, plus the ROCm 7.10
   userspace runtime libraries and Pillow. No Rust or ROCm userland is needed on the host; only the `amdgpu`/`amdkfd`
-  kernel driver and the opt-in `[gpu]` device nodes.
+  kernel driver and the opt-in `[gpu]` device nodes. The artifact also builds `libhf_rocm_gpu_filter.so`, a tiny
+  `LD_PRELOAD` shim (used by the shipped profiles) that removes GPUs without an exposed `/dev/dri/renderD*` from the
+  kernel's KFD process-aperture list; without it libhsakmt's SVM setup fails when a multi-GPU host exposes only the
+  selected render node.
 - `pyroclast-qwen4`: Unsloth `Qwen4-35B-A3B-GGUF` `UD-Q4_K_XL` + `mmproj-BF16.gguf` in Pyroclast's folder layout.
 - `mistral5-nano-gguf`: Mistral 5 Nano / NemoChonk Nano 95B A7B `MXFP4` GGUF + MTP draft + Q8_0 picture reader from
   the original `ggml-org` files in Pyroclast's folder layout.

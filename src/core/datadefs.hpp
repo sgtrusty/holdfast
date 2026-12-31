@@ -51,21 +51,15 @@ Strings data_roots(const std::string& home);
 LibDef parse_lib(const std::string& text, const std::string& origin, const std::string& name);
 OsDef parse_os(const std::string& text, const std::string& origin, const std::string& name);
 
-// data/dep/NAME.profile: one install step for bundle profiles. It runs as an ordinary run of the profile that uses it
-// (same userland read-only, same persistent $HOME, same identity, seccomp and terminal filter). Only what it declares differs:
-//   [dep]     os (required: must equal the using profile's os) · description · needs (commands that must exist in the userland)
-//   [network] mode = none (default) | pasta
-//   [install] run = <shell line>, repeatable, executed in order with HOME = the profile's persistent home.
-// The recipe is trusted code (like any profile's shell lines): read it before you use it.
-DepRecipe parse_dep(const std::string& text, const std::string& origin, const std::string& name);
-
-// data/artifact/NAME.profile: a reusable read-only data directory (e.g. a converted LLM model) built once in a
-// sandbox and shared by every profile that lists it under [artifacts] use. The recipe is trusted shell and writes
-// its outputs under $ARTIFACT_DIR (mounted read-only at /artifacts/NAME in consumers):
-//   [artifact] description · os (required bundle userland) · needs (commands that must exist in it)
-//   [network]  mode = none (default) | pasta
-//   [build]    run = <shell line>, repeatable, in order
-ArtifactRecipe parse_artifact(const std::string& text, const std::string& origin, const std::string& name);
+// data/recipe/NAME.profile: one recipe for data a profile needs. The recipe is trusted shell (like any profile's
+// shell lines): read it before you use it. `shared = yes|no` is the clear scope flag:
+//   shared = no   runs as an ordinary run of the profile that uses it ($HOME install); `[recipe] packages = ...` instead
+//                 layers apk/apt packages over the userland, and `[recipe] tool = ...` marks $HOME dirs for the shared
+//                 squashfs tool image.
+//   shared = yes  runs in a clean sandbox of its own bundle userland and publishes $ARTIFACT_DIR read-only at
+//                 /artifacts/NAME for every consuming profile; `cache = yes` mounts the persistent /cache build cache.
+// Sections: [recipe] name/description/os/needs/shared/cache/packages/tool · [network] mode = none|pasta · [build] run = ...
+Recipe parse_recipe(const std::string& text, const std::string& origin, const std::string& name);
 
 // data/display/NAME.profile: what a display is, so a sandbox profile can just say `[display] use = NAME`.
 //   [display] description · server = xephyr|host|auto  (xephyr = private X11 server; host = your session, Wayland if WAYLAND_DISPLAY is set, else X11;
@@ -74,12 +68,11 @@ ArtifactRecipe parse_artifact(const std::string& text, const std::string& origin
 // Keys that do not apply are errors. Consent for a host session stays in the SANDBOX profile (`allow_host = yes`).
 DisplayDef parse_display(const std::string& text, const std::string& origin, const std::string& name);
 
-std::optional<fs::path> find_data(const Strings& roots, const std::string& kind, const std::string& name);   // kind: "lib"|"os"|"dep"|"display"|"artifact"|"profile"
+std::optional<fs::path> find_data(const Strings& roots, const std::string& kind, const std::string& name);   // kind: "lib"|"os"|"recipe"|"display"|"profile"
 LibDef load_lib(const std::string& name, const Strings& roots);
 OsDef load_os(const std::string& name, const Strings& roots);
-DepRecipe load_dep(const std::string& name, const Strings& roots);
+Recipe load_recipe(const std::string& name, const Strings& roots);
 DisplayDef load_display(const std::string& name, const Strings& roots);
-ArtifactRecipe load_artifact(const std::string& name, const Strings& roots);
 Strings list_data(const Strings& roots, const std::string& kind);   // names, first root wins, sorted
 
 HostId read_host_id(const fs::path& os_release = "/etc/os-release");
@@ -88,9 +81,9 @@ std::optional<OsDef> match_host_os(const Strings& roots, const HostId& h);   // 
 std::string render_os(const OsDef& o);                               // canonical text of a kind=host file
 
 // Fills what profiles reference by name: every profile gets its `display` from data/display; bundle profiles get distro/alpine_*/debian_*/os_packages/bundle_id from their OS
-// file and their data/dep recipes; host profiles with `libs = minimal` get lib_binds from the lib closure of
-// [libs] use and the OS file list. [deps] use on a host profile is an error (nothing writable to install into).
-// Fails closed: unknown names, uncovered [bin] commands and missing locks are errors that say what to run.
+// file; [recipes] use loads data/recipe recipes (shared = yes may be used from any mode; shared = no needs a bundle profile
+// with the same os); host profiles with `libs = minimal` get lib_binds from the lib closure of [libs] use and the OS file
+// list. Fails closed: unknown names, uncovered [bin] commands and missing locks are errors that say what to run.
 void resolve_profile_data(Profile& p, const Strings& roots);
 
 }  // namespace hf

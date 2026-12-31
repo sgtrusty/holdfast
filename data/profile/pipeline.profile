@@ -6,7 +6,7 @@
 #
 # Pipeline and every GUI dependency (GTK4, libadwaita, Clapper, GStreamer, PipeWire client, Mesa)
 # live in this profile's private Alpine userland: data/os/alpine-3.24-gui.profile is the shared GUI
-# platform and data/dep/pipeline.profile layers the app + its codecs on top (packages mode). Nothing
+# platform and data/recipe/pipeline.profile layers the app + its codecs on top (packages mode). Nothing
 # is installed on your host, the shared alpine-3.24-dev base is untouched, and the shared GUI
 # userland itself is never modified.
 #
@@ -60,8 +60,8 @@ allow_host = yes              # consent: shares your real session (see the comme
 # WARNING: audio also exposes your microphone to everything in the sandbox.
 mode = pulse
 
-[deps]
-# data/dep/pipeline.profile: `packages` mode installs pipeline + yt-dlp + the extra GStreamer/PipeWire
+[recipes]
+# data/recipe/pipeline.profile: `packages` mode installs pipeline + yt-dlp + the extra GStreamer/PipeWire
 # plugins into a copy of the userland and mounts the diff read-only over it (first run, and again
 # after `holdfast run --refresh pipeline`).
 use = pipeline

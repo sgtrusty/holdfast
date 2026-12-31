@@ -12,8 +12,19 @@ mode        = bundle
 os          = debian-13-python
 command     = /artifacts/pyroclast/launch ui --port 8090 --browser off
 cwd         = none
+# Debugging GPU/ROCm (hipInit errors, "no ROCm-capable device is detected", amdgpu_get_auth):
+#   holdfast run pyroclast-mistral5 -- env HSAKMT_DEBUG_LEVEL=7 AMD_LOG_LEVEL=3 \
+#       /artifacts/pyroclast/launch ui --port 8090 --browser off
+# Check which libdrm/libhsa the sandbox resolves:
+#   holdfast run pyroclast-mistral5 -- sh -c \
+#       'ldd /artifacts/pyroclast/rocm/lib/libhsa-runtime64.so.1 | grep -E "drm|hsa"'
+# Check devices/sysfs visible inside the sandbox:
+#   holdfast run pyroclast-mistral5 -- sh -c \
+#       'ls -l /dev/kfd /dev/dri /sys/dev/char/226:*/device/drm; cat /sys/dev/char/226:*/device/uevent'
+# "RLIMIT_MEMLOCK ... below [limits] memlock" is the kernel's locked-memory limit, not RAM usage; interactive
+# `holdfast run` may offer the sudo -k prlimit/setpriv fallback, while `holdfast print`/dry-run fails closed.
 
-[artifacts]
+[recipes]
 use = pyroclast mistral5-nano-gguf
 
 [home]
@@ -23,7 +34,9 @@ dirs = .local/share/pyroclast
 [env]
 set = PYROCLAST_ROCM=/artifacts/pyroclast/rocm
 set = PYTHONPATH=/artifacts/pyroclast/pylib
-set = LD_LIBRARY_PATH=/artifacts/pyroclast/rocm/lib:/artifacts/pyroclast/rocm/lib/rocm_sysdeps
+set = LD_LIBRARY_PATH=/artifacts/pyroclast/rocm/lib:/artifacts/pyroclast/rocm/lib/rocm_sysdeps/lib:/artifacts/pyroclast/rocm/lib/host-math/lib
+# Drop unexposed GPUs from KFD process apertures so libhsakmt SVM setup works on multi-GPU hosts.
+set = LD_PRELOAD=/artifacts/pyroclast/rocm/lib/libhf_rocm_gpu_filter.so
 # Pyroclast chooses the discrete card over the integrated one, then the largest VRAM card (lowest index on ties).
 # The page has no GPU picker; to force one, set HIP_VISIBLE_DEVICES=<HIP index> here (or pass --gpu N to `serve`).
 

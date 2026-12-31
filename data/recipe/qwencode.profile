@@ -11,7 +11,9 @@
 # two symlinks in $HOME/.local/bin on PATH, so the whole tool is one dir and can
 # live in the shared squashfs image; $HOME/.local/share stays writable per
 # instance (it is never part of the install).
-[dep]
+[recipe]
+shared = no
+tool = .local/node .local/bin
 description = Qwen Code AI coding agent
 os = alpine-3.24-dev
 needs = curl tar
@@ -19,7 +21,7 @@ needs = curl tar
 [network]
 mode = pasta
 
-[install]
+[build]
 run = NODE=v24.23.0
 run = case "$(uname -m)" in x86_64) a=x64; base=https://nodejs.org/dist ;; aarch64) a=arm64; base=https://unofficial-builds.nodejs.org/download/release ;; *) echo "qwen: unsupported arch $(uname -m)" >&2; exit 6 ;; esac
 run = rm -rf "$HOME/.local/node"
@@ -31,4 +33,3 @@ run = PATH="$HOME/.local/node/bin:$PATH" npm install -g --prefix "$HOME/.local/n
 run = ln -sf ../node/bin/qwen "$HOME/.local/bin/qwen"
 run = ln -sf ../node/bin/node "$HOME/.local/bin/node"
 run = test -x "$HOME/.local/node/bin/qwen" -a -x "$HOME/.local/node/bin/node" -a -x "$HOME/.local/bin/qwen"
-tool = .local/node .local/bin

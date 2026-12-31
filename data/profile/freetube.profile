@@ -36,7 +36,7 @@ allow_host = yes
 # WARNING: your HOST's sound server, which also gives MICROPHONE access to everything in the sandbox.
 mode = pulse
 
-[deps]
+[recipes]
 use = freetube
 
 [git]

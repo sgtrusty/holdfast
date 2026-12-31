@@ -13,7 +13,7 @@ command     = claude
 cwd         = ask
 concurrent  = yes
 
-[deps]
+[recipes]
 use = claude
 
 [home]

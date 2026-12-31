@@ -30,34 +30,28 @@ struct MountSpec {
     bool optional = false; // skip silently when src is missing
 };
 
-// data/dep/NAME.profile: one install step for a bundle profile (a tool built or fetched into the profile's $HOME).
-// It runs as an ordinary run of the profile that uses it; everything it needs differently is declared here.
-struct DepRecipe {
+// data/recipe/NAME.profile: one recipe, two output scopes controlled by `shared = yes|no`.
+//   shared = no   [build] run runs as an ordinary run of the profile that uses it ($HOME install); `packages = ...`
+//                 instead layers apk/apt packages over the userland; `tool = ...` marks $HOME dirs for the shared
+//                 squashfs tool image.
+//   shared = yes  [build] run runs in a clean sandbox of its own userland and publishes $ARTIFACT_DIR read-only at
+//                 /artifacts/NAME for every consuming profile; `cache = yes` enables the persistent /cache build cache.
+struct Recipe {
     std::string name, description;
-    std::string os;                // the userland it is built for; the using profile must name the same os
+    std::string os;                // bundle userland the recipe runs in
     NetMode net = NetMode::None;   // [network] mode: none (default) or pasta
-    Strings needs;                 // commands that must already exist in the userland (its packages come from data/os)
-    Strings packages;              // [dep] packages: apk/apt names installed into a COPY of the userland; the diff becomes the dep
-    Strings run;                   // shell lines, run once with the profile's identity and $HOME
-    Strings tool;                  // [install] tool: $HOME-relative dirs the recipe writes (e.g. .local/bin, go); the shared
-                                   // squashfs image packs exactly these, and instances mount them read-only
-    std::string digest;            // hash of os+net+needs+run: a changed recipe is detected, never silently re-run
+    bool shared = false;           // [recipe] shared: read-only /artifacts/NAME vs profile-local install
+    bool cache = false;            // [recipe] cache: persistent /cache for shared recipes
+    Strings needs;                 // commands that must already exist in the userland
+    Strings packages;              // local only: apk/apt names installed into a COPY of the userland
+    Strings run;                   // shell lines, run once in order
+    Strings tool;                  // local home installs: $HOME-relative dirs packed into the shared squashfs image
+    std::string digest;            // hash of the recipe's build inputs: changed recipes are detected, never re-run silently
+    std::string os_spec;           // shared recipes: bundle_spec() of the build OS, filled by resolve_profile_data()
 };
 
 // data/display/NAME.profile: what a display IS. A sandbox profile only says `[display] use = NAME`; X11 specifics (Xephyr, its
 // size and cookie, the window manager) and Wayland specifics live here, so the sandbox profile does not care which protocol it gets.
-// data/artifact/NAME.profile: a reusable read-only data directory built once in a sandbox and shared by every profile
-// that mounts it (`[artifacts] use = NAME`). The recipe is trusted shell (like a dep recipe): it runs in a clean
-// sandbox of its own userland and writes its outputs under $ARTIFACT_DIR.
-struct ArtifactRecipe {
-    std::string name, description;
-    std::string os;                // the bundle userland the build runs in (must be kind = bundle)
-    NetMode net = NetMode::None;   // [network] mode: none (default) or pasta
-    Strings needs;                 // commands that must already exist in the userland
-    Strings run;                   // shell lines, run once with $ARTIFACT_DIR pointing at the build output dir
-    std::string digest;            // hash of os+net+needs+run: a changed recipe is detected, never silently rebuilt
-    std::string os_spec;           // NOT parsed: bundle_spec() of the build OS, filled by resolve_profile_data()
-};
 
 struct DisplayDef {
     std::string name, description;
@@ -154,16 +148,15 @@ struct Profile {
     Strings font_families;            // [fonts] allow: substring match on font file paths
     bool font_fallback_any = false;   // [fonts] fallback = any: use every installed font when none of `allow` exists
 
-    // [deps] use: the data/dep recipes installed into this profile's persistent $HOME (bundle mode only).
-    Strings dep_use;
-
-    // [artifacts] use: shared read-only artifact directories (data/artifact/NAME.profile), built once and mounted at
-    // /artifacts/NAME. The recipes are filled by resolve_profile_data() from artifact_use.
-    Strings artifact_use;
-    std::vector<ArtifactRecipe> artifacts;   // in `use` order, deduplicated
+    // [recipes] use: data/recipe recipes. A recipe with shared = no is installed into this profile's persistent
+    // $HOME (bundle mode only); shared = yes publishes a read-only directory at /artifacts/NAME. Resolved by
+    // resolve_profile_data() into `recipes` in use order.
+    Strings recipe_use;
+    std::vector<Recipe> recipes;
+    fs::path internal_cache_root;            // NOT parsed: recipe build only; holdfast-generated writable cache root
 
     // Everything below is NOT parsed from the profile: resolve_profile_data() fills it from the profile's data/os file
-    // (bundle kind) and its data/dep recipes, so one OS setup and each install step are declared exactly once.
+    // (bundle kind) and its data/recipe recipes, so one OS setup and each recipe are declared exactly once.
     std::string bundle_id;         // = the os name; every profile naming the same os shares one userland
     Distro distro = Distro::Alpine;
     std::string alpine_version;
@@ -172,7 +165,6 @@ struct Profile {
     std::string debian_url;        // Debian: https URL of one exact rootfs tarball
     std::string debian_sha256;     // and its required pin
     Strings os_packages;           // installed with the userland's own package manager
-    std::vector<DepRecipe> deps;   // in `use` order
 };
 
 Profile parse_profile(const std::string& text, const std::string& origin);

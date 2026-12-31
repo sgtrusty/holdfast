@@ -34,7 +34,7 @@ use = x11-xephyr-i3           # data/display/: private Xephyr window with the i3
 # WARNING: your HOST's sound server, which also gives MICROPHONE access to everything in the sandbox.
 mode = pulse
 
-[deps]
+[recipes]
 use = palemoon
 
 [git]

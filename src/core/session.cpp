@@ -122,7 +122,20 @@ Prepared prepare(const Profile& p, const RunOptions& o) {
     r.paths = o.paths ? *o.paths : make_paths(r.user, p.name, p.bundle_id, p.instance);
     r.policy = std::make_unique<Policy>(r.user, expanded_denies(p));
     r.policy->allow_ro(r.paths.state / "deps");                    // the generated package layer (see Policy::allow_ro)
-    r.policy->allow_ro(r.paths.data / "artifacts");               // shared read-only artifacts (data/artifacts/<name>)
+    r.policy->allow_ro(r.paths.data / "artifacts");               // shared read-only artifacts (data/recipes/<name>)
+    if (!p.internal_cache_root.empty()) r.policy->allow_rw(p.internal_cache_root);   // artifact build cache, never a profile path
+    if (p.gpu == GpuMode::Amdgpu) {
+        const fs::path kfd_sys = kfd_topology_sysfs();
+        if (!kfd_sys.empty()) r.policy->allow_ro(kfd_sys);        // ROCm/HSA needs KFD topology; never all of /sys
+        for (const auto& g : discover_amd_gpus()) {
+            const fs::path pci_sys = drm_pci_sysfs(g.render);
+            if (!pci_sys.empty()) r.policy->allow_ro(pci_sys);    // libdrm checks render device sysfs; only these dirs
+        }
+        for (const char* s : {"/sys/devices/system/cpu", "/sys/devices/system/node"}) {
+            std::error_code ec;
+            if (fs::is_directory(s, ec)) r.policy->allow_ro(s);   // libhsakmt CPU/cache topology (read-only)
+        }
+    }
     r.bwrap = find_bwrap();
     r.ver = bwrap_version(r.bwrap);
     require_bwrap(r.ver);
@@ -280,11 +293,38 @@ int run_profile(Profile p, RunOptions o) {
     Prepared pr = prepare(p, o);
     const HostConfig host_cfg = load_host_config(pr.user.home);
     ResourceLimits effective_limits = p.limits;
-    effective_limits.memlock_bytes = select_memlock(host_cfg.memlock_bytes, p.limits.memlock_bytes);
+    // Internal artifact/dep builds are not the profile's sandbox and must never prompt or require memlock.
+    effective_limits.memlock_bytes = o.skip_memlock ? 0 : select_memlock(host_cfg.memlock_bytes, p.limits.memlock_bytes);
 
-    // Resolve the memlock policy once: use the inherited hard limit when it suffices, fail closed on print/check or
-    // non-interactive runs, and on a real interactive run offer a one-launch sudo/prlimit fallback (never a global
-    // PAM/session change, and the sandbox still drops back to the user via setpriv before exec).
+    // One writer per home. A new instance starts with empty writable state (its tool comes from the shared squashfs
+    // image, or is installed per instance when built without it); nothing is ever copied from another identity.
+    // `print`/dry-run must not create anything, so neither happens there. A dep install is a *nested* run of the same
+    // profile (install_dep sets userland_ready): the outer run already holds the lock, and flock is per open file
+    // description, so a second InstanceLock in the same process would refuse itself.
+    // `concurrent = yes` takes the lock shared: several sandboxes of one instance run side by side on one home, like
+    // several host processes would (what that means for the files is up to the tool). Otherwise it is exclusive.
+    std::unique_ptr<InstanceLock> lock;
+    if (!o.dry && !o.userland_ready)
+        lock = std::make_unique<InstanceLock>(pr.paths.state, state_label(p), p.concurrent);
+    // A real run installs a missing tool image itself (the first run of any instance packs it, in bundle_ensure
+    // above). A dry run cannot install anything, so it fails closed on a missing image, like a missing userland.
+    if (o.dry) require_tool_image(pr.paths, p.name, p.instance, has_tool_recipes(p));
+
+    if (p.root == RootMode::Bundle && !o.userland_ready) {
+        // Concurrent runs share one home, so the one-time build/dep install must not run twice at once: serialize it
+        // (a second run waits, then finds everything ready). Held only for setup, not for the whole run.
+        std::unique_ptr<SetupLock> setup;
+        if (p.concurrent && !o.dry) setup = std::make_unique<SetupLock>(pr.paths.state);
+        bundle_ensure(p, pr.user, pr.paths, o.refresh, o.dry);   // first run builds it, in sandboxes
+    }
+    // Shared artifacts are built once under <data>/artifacts and mounted read-only; a dry run fails closed when absent
+    // or stale, a real run builds a missing one in a clean sandbox of the recipe's own OS.
+    artifact_ensure(p, pr.user, pr.paths, o.refresh, o.dry);
+
+    // Resolve the memlock policy only now, after any bundle/dep/artifact builds: the fallback prompt is for the real
+    // sandbox launch, never for internal build processes. Use the inherited hard limit when it suffices, fail closed
+    // on print/check or non-interactive runs, and on a real interactive run offer a one-launch sudo -k/prlimit fallback
+    // (never a global PAM/session change, no cached sudo ticket, and the sandbox still drops back with setpriv).
     enum class MemlockMode { None, Child, Escalated };
     MemlockMode memlock_mode = MemlockMode::None;
     if (effective_limits.memlock_bytes) {
@@ -308,38 +348,11 @@ int run_profile(Profile p, RunOptions o) {
                 throw Error("prlimit not found; install util-linux for the per-run memlock fallback, or configure the PAM hard limit shown above");
             if (!which("setpriv"))
                 throw Error("setpriv not found; install util-linux for the per-run memlock fallback, or configure the PAM hard limit shown above");
-            if (!which("setsid"))
-                throw Error("setsid not found; install util-linux for the per-run memlock fallback, or configure the PAM hard limit shown above");
             if (!is_root() && !which("sudo"))
                 throw Error("sudo not found; install sudo for the per-run memlock fallback, or configure the PAM hard limit shown above");
             memlock_mode = MemlockMode::Escalated;
         }
     }
-
-    // One writer per home. A new instance starts with empty writable state (its tool comes from the shared squashfs
-    // image, or is installed per instance when built without it); nothing is ever copied from another identity.
-    // `print`/dry-run must not create anything, so neither happens there. A dep install is a *nested* run of the same
-    // profile (install_dep sets userland_ready): the outer run already holds the lock, and flock is per open file
-    // description, so a second InstanceLock in the same process would refuse itself.
-    // `concurrent = yes` takes the lock shared: several sandboxes of one instance run side by side on one home, like
-    // several host processes would (what that means for the files is up to the tool). Otherwise it is exclusive.
-    std::unique_ptr<InstanceLock> lock;
-    if (!o.dry && !o.userland_ready)
-        lock = std::make_unique<InstanceLock>(pr.paths.state, state_label(p), p.concurrent);
-    // A real run installs a missing tool image itself (the first run of any instance packs it, in bundle_ensure
-    // above). A dry run cannot install anything, so it fails closed on a missing image, like a missing userland.
-    if (o.dry) require_tool_image(pr.paths, p.name, p.instance, has_tool_deps(p));
-
-    if (p.root == RootMode::Bundle && !o.userland_ready) {
-        // Concurrent runs share one home, so the one-time build/dep install must not run twice at once: serialize it
-        // (a second run waits, then finds everything ready). Held only for setup, not for the whole run.
-        std::unique_ptr<SetupLock> setup;
-        if (p.concurrent && !o.dry) setup = std::make_unique<SetupLock>(pr.paths.state);
-        bundle_ensure(p, pr.user, pr.paths, o.refresh, o.dry);   // first run builds it, in sandboxes
-    }
-    // Shared artifacts are built once under <data>/artifacts and mounted read-only; a dry run fails closed when absent
-    // or stale, a real run builds a missing one in a clean sandbox of the recipe's own OS.
-    artifact_ensure(p, pr.user, pr.paths, o.refresh, o.dry);
 
     // -- working tree ------------------------------------------------------------
     const OpenPlan op = resolve_opens(p, o.opens, *pr.policy);
@@ -559,7 +572,7 @@ int run_profile(Profile p, RunOptions o) {
     // `print` shows the binds without mounting; a real run mounts it, and the RAII unmount happens before the session
     // dir is removed. The tool dirs the first run installed into its own home stay there, shadowed by the image bind:
     // they are the user's to delete, like any stale experiment state.
-    if (toolimg_enabled() && has_tool_deps(p) && p.instance != "default") {
+    if (toolimg_enabled() && has_tool_recipes(p) && p.instance != "default") {
         c.tool_mnt = sd.path / "tool";
         c.tool_dirs = tool_dirs(p);
         if (!o.dry) tool = std::make_unique<ToolMount>(tool_image_path(pr.paths, p.name), c.tool_mnt);
@@ -585,7 +598,8 @@ int run_profile(Profile p, RunOptions o) {
     if (ns) {
         full = ns->wrap(launch, c.pty_proxy, escalated ? effective_limits.memlock_bytes : 0);
     } else if (sudo_escalated) {
-        full = memlock_sudo_fallback_argv(pr.user, effective_limits.memlock_bytes, c.pty_proxy, launch);
+        // -k: one-shot sudo for prlimit, no cached ticket; setpriv drops back to the user before the sandbox starts.
+        full = memlock_sudo_fallback_argv(pr.user, effective_limits.memlock_bytes, launch);
     } else {
         full = as_user(pr.user, launch);
         if (escalated) {
@@ -598,24 +612,16 @@ int run_profile(Profile p, RunOptions o) {
     if (escalated) {
         apply_limits.memlock_bytes = 0;        // prlimit inside the wrapper sets the child limit instead
         log::info(cat("limits: RLIMIT_MEMLOCK=", format_limit_bytes(effective_limits.memlock_bytes),
-                      is_root() ? " via prlimit for this run only" : " via sudo/prlimit for this run only",
+                      is_root() ? " via prlimit for this run only" : " via sudo -k/prlimit for this run only",
                       " (sandbox still runs as user '", pr.user.name, "')"));
     }
     LimitLaunch limited = apply_resource_limits(apply_limits, pr.user, full, false);
     full = std::move(limited.argv);
-    struct SudoMemlockStop {
-        bool active = false;
-        ~SudoMemlockStop() { if (active) sudo_keepalive_stop(); }
-    } sudo_memlock_stop;
-    if (sudo_escalated) {
-        sudo_acquire("the memlock limit");
-        if (!ns) sudo_memlock_stop.active = true;   // wireguard's NetNs teardown owns the ticket lifecycle
-    }
     log::info(cat("starting '", state_label(p), "' (", p.root == RootMode::Host ? "host-whitelist" : "bundle", " userland, net=",
                   p.net == NetMode::None ? "none" : p.net == NetMode::Host ? "host" : p.net == NetMode::Pasta ? "pasta" : "wireguard", ")"));
     std::function<void(const std::string&)> on_copy;
     if (cb) on_copy = [&](const std::string& raw) { cb->offer(raw); };
-    int rc = run_sandbox(full, p.terminal == TermMode::Filter, c.pty_proxy && (ns || sudo_escalated), on_copy,
+    int rc = run_sandbox(full, p.terminal == TermMode::Filter, c.pty_proxy && ns != nullptr, on_copy,
                          limited.scope ? limited.scope->procs() : fs::path(), limited.memlock_bytes);
     if (rc != 0) log::info(cat("sandbox exited with code ", rc));
     return rc;    // destructors: screencast proxy -> clipboard -> display backend (e.g. Xephyr) -> netns -> session dir

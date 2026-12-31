@@ -46,7 +46,7 @@ Dependency direction (no cycles): `util` ‚Üê `core/{profile,paths,argbuilder}` ‚
 ```
 holdfast run [opts] PROFILE [-- CMD...]     holdfast libs [--check|--refresh] [OS]
 holdfast print|check PROFILE                holdfast net-test PROFILE | net-cleanup NAME
-holdfast list [host|bundle|libs|os|deps|displays]
+holdfast list [host|bundle|libs|os|recipes|displays]
 holdfast instances PROFILE                  holdfast path PROFILE[@INSTANCE]
 holdfast doctor | help | version
 opts: --net=none|pasta|host|wireguard --allow=HOST,... --lan --wg=FILE --cwd=DIR --no-cwd --open=PATH -y -n/--dry-run --refresh --check -v

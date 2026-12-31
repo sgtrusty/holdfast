@@ -16,7 +16,7 @@ os          = alpine-3.24-dev
 command     = goose
 cwd         = ask             # confirm before mounting the current directory
 
-[deps]
+[recipes]
 use = goose
 
 [home]

@@ -26,9 +26,9 @@ holdfast run [options] PROFILE [-- COMMAND [ARGS...]]
 - Instances: `PROFILE@NAME` (or `--instance=NAME`) selects one named state dir of the same profile, e.g.
   `holdfast run claude@work`. Without it the profile runs as instance `default`. Each instance has its own `$HOME`, lock
   and network namespace; the userland stays shared. `PROFILE` is still a name or a path, and a path
-  containing `@` is never split. A new instance starts with empty writable state of its own; the dep-installed tool
+  containing `@` is never split. A new instance starts with empty writable state of its own; the recipe-installed tool
   comes from a shared read-only squashfs image, packed by the first run of any instance from the recipe's declared
-  `[install] tool` dirs (compile-time option, on by default). State is never copied between instances.
+  `[recipe] tool` dirs (compile-time option, on by default). State is never copied between instances.
   `holdfast instances PROFILE` lists the ones that exist on disk; `holdfast path PROFILE[@INSTANCE]` prints one home.
 - Dry runs: `holdfast print PROFILE` shows the exact `bwrap` argv and changes nothing; `holdfast check PROFILE` validates.
 - Debugging a profile: `holdfast run --debug PROFILE` opens `bash` (else `sh`) in that exact sandbox instead of its command:
@@ -87,7 +87,7 @@ Reference: `docs/PROFILE_REFERENCE.md`. Concepts: `docs/CONCEPTS.md`.
   root for the network namespace and uses `sudo` itself (`docs/NETWORK.md`); do not add `sudo` for anything else.
 - Do not weaken a profile to make something work: leave `seccomp`, `terminal`, `[git] protect`, `cwd` and the network at
   their defaults unless the user explicitly asked, and say so when you change one.
-- Profiles and `data/dep` recipes are trusted code (`wm` and recipe `run` lines are shell). Read a profile before running it; never generate
+- Profiles and `data/recipe` recipes are trusted code (`wm` and recipe `run` lines are shell). Read a profile before running it; never generate
   one from untrusted input.
 - A denied path (exit `3`) is the policy working. Mount a more specific subdirectory instead of `$HOME` or a credentials
   directory.

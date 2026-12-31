@@ -54,7 +54,7 @@ instances = work
 mode = portal
 instances = work
 
-[deps]
+[recipes]
 use = waterfox
 
 [git]

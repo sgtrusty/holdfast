@@ -15,7 +15,7 @@ os          = alpine-3.24-dev
 command     = opencode --standalone
 cwd         = ask
 
-[deps]
+[recipes]
 use = opencode
 
 [home]

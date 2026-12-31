@@ -7,6 +7,7 @@
 
 #include "cli/args.hpp"
 #include "cli/doctor.hpp"
+#include "core/artifact.hpp"
 #include "core/bundle.hpp"
 #include "core/config.hpp"
 #include "core/datadefs.hpp"
@@ -46,7 +47,7 @@ static int cmd_list(const Strings& a, bool verbose) {
     std::string home;
     try { home = resolve_user().home.string(); } catch (...) {}
     const Strings roots = data_roots(home);
-    if (a.size() > 1) throw Error("usage: holdfast list [host|bundle|libs|os|deps|displays|artifacts] [-v]");
+    if (a.size() > 1) throw Error("usage: holdfast list [host|bundle|libs|os|recipes|displays] [-v]");
     // Piped output stays plain, headerless and one entry per line; on a terminal there is a header and colour.
     const Style st = style_for(stdout);
     bool header_done = false;
@@ -60,14 +61,13 @@ static int cmd_list(const Strings& a, bool verbose) {
         if (verbose) std::printf("  %s[%s]%s", st.c, file.c_str(), st.r);
         std::printf("\n");
     };
-    if (!a.empty() && (a[0] == "libs" || a[0] == "os" || a[0] == "deps" || a[0] == "displays" || a[0] == "artifacts")) {
+    if (!a.empty() && (a[0] == "libs" || a[0] == "os" || a[0] == "recipes" || a[0] == "displays")) {
         const std::string which = a[0];
-        const std::string kind = which == "libs" ? "lib" : which == "deps" ? "dep" : which == "displays" ? "display" : which == "artifacts" ? "artifact" : "os";
+        const std::string kind = which == "libs" ? "lib" : which == "displays" ? "display" : which == "recipes" ? "recipe" : "os";
         for (const auto& n : list_data(roots, kind)) {
             try {
                 if (which == "libs") { LibDef d = load_lib(n, roots); line(n, "lib", d.description, d.file); }
-                else if (which == "deps") { DepRecipe d = load_dep(n, roots); line(n, "dep", d.description, find_data(roots, "dep", n).value_or("")); }
-                else if (which == "artifacts") { ArtifactRecipe d = load_artifact(n, roots); line(n, "artifact", d.description, find_data(roots, "artifact", n).value_or("")); }
+                else if (which == "recipes") { Recipe r = load_recipe(n, roots); line(n, r.shared ? "shared" : "local", r.description, find_data(roots, "recipe", n).value_or("")); }
                 else if (which == "displays") { DisplayDef d = load_display(n, roots); line(n, d.mode == DisplayMode::Nested ? "xephyr" : d.mode == DisplayMode::Host ? "host" : "auto", d.description, find_data(roots, "display", n).value_or("")); }
                 else { OsDef o = load_os(n, roots); line(n, o.kind == OsKind::Host ? "host" : "bundle", o.description, o.file); }
             } catch (const Error& ex) { line(n, "INVALID", ex.what(), ""); }
@@ -80,7 +80,7 @@ static int cmd_list(const Strings& a, bool verbose) {
     if (!a.empty()) {
         if (a[0] == "host") only = RootMode::Host;
         else if (a[0] == "bundle") only = RootMode::Bundle;
-        else throw Error("usage: holdfast list [host|bundle|libs|os|deps|displays|artifacts] [-v]");
+        else throw Error("usage: holdfast list [host|bundle|libs|os|recipes|displays] [-v]");
         filter = true;
     }
     const Strings dirs = profile_dirs(home);
@@ -124,6 +124,24 @@ static int cmd_path(const std::string& name, const RunOptions& o) {
     Profile p = load_profile(name);
     apply_instance(p, o);
     std::printf("%s\n", make_paths(u, p.name, "", p.instance).home.c_str());
+    return 0;
+}
+
+// `adopt` marks an existing artifact directory current; `rebuild` force-runs one recipe (and replaces an adopted or
+// stale directory). Deliberately no extra status/remove state: the stamp is the state.
+static int cmd_artifact(const Strings& a) {
+    if (a.size() != 2 || (a[0] != "adopt" && a[0] != "rebuild"))
+        throw Error("usage: holdfast artifact adopt|rebuild NAME");
+    const User u = resolve_user();
+    const Paths paths = make_paths(u, "artifact");
+    const Strings roots = data_roots(u.home.string());
+    if (a[0] == "adopt") {
+        const fs::path dir = artifact_adopt(a[1], u, paths, roots);
+        log::info(cat("artifact '", a[1], "' marked as built for the current recipe at ", dir.string()));
+    } else {
+        const fs::path dir = artifact_rebuild(a[1], u, paths, roots);
+        log::info(cat("artifact '", a[1], "' rebuilt at ", dir.string()));
+    }
     return 0;
 }
 
@@ -192,6 +210,7 @@ int main(int argc, char** argv) {
         if (o.debug && cmd != "run" && cmd != "print") throw Error("--debug applies to `run` (open a shell in the sandbox) and `print` (show how)");
 
         if (cmd == "list") return cmd_list(pos, cli.verbose);
+        if (cmd == "artifact") return cmd_artifact(pos);
         if (cmd == "instances") return cmd_instances(pos, cli.verbose);
         if (cmd == "desktop") return cmd_desktop(pos);
         if (cmd == "config") return cmd_config(pos, cli.verbose);

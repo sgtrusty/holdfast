@@ -1,4 +1,6 @@
-[dep]
+[recipe]
+shared = no
+tool = .local/bin
 description = Crush AI coding agent (Charm)
 os = alpine-3.24-dev
 needs = curl tar
@@ -6,7 +8,7 @@ needs = curl tar
 [network]
 mode = pasta
 
-[install]
+[build]
 run = case "$(uname -m)" in x86_64) a=x86_64 ;; aarch64) a=arm64 ;; *) echo "crush: unsupported arch $(uname -m)" >&2; exit 6 ;; esac
 run = ver=$(curl -fsSL --proto =https --tlsv1.2 https://api.github.com/repos/charmbracelet/crush/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
 run = test -n "$ver"
@@ -17,4 +19,3 @@ run = tar -xzf /tmp/crush.tar.gz --strip-components=1 -C /tmp/crush
 run = cp /tmp/crush/crush "$HOME/.local/bin/crush"
 run = chmod 0755 "$HOME/.local/bin/crush"
 run = rm -rf /tmp/crush /tmp/crush.tar.gz
-tool = .local/bin

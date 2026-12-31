@@ -116,7 +116,7 @@ checks (resize, Ctrl-C, mouse, exit) with `lazyvim` and `lazygit-dev`. Specific 
   a host without `/dev/fuse` must rebuild with `HOLDFAST_SQUASHFS=OFF`. The feature is a compile-time option
   (`premake5 gmake --no-squashfs`), so the tools are only required by builds that use the image. The first run of any
   instance installs the tool and packs the image; only one such install happens per profile.
-- A named instance's declared tool dirs (`[install] tool = …`) are read-only (the shared image). A tool that
+- A named instance's declared tool dirs (`[recipe] tool = …`) are read-only (the shared image). A tool that
   self-updates there (e.g. `claude update`) must be updated via `holdfast run --refresh PROFILE` (any instance:
   it reinstalls the tool and re-packs the image); there is no per-instance tool refresh. Each instance
   still owns its writable config/history state. Every shipped recipe installs into one or two `tool` dirs; a custom

@@ -12,7 +12,7 @@ os          = alpine-3.24-dev
 command     = qwen
 cwd         = ask
 
-[deps]
+[recipes]
 use = qwencode
 
 [home]

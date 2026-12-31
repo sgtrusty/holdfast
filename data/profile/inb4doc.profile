@@ -1,6 +1,6 @@
 # inb4doc editor (github.com/10per5/inb4doc): the latest prebuilt musl release image, in a private Alpine GUI userland.
-# Qt6 WebEngine comes from data/dep/inb4doc-qt.profile (a package layer over alpine-3.24-gui); the app itself is
-# downloaded by data/dep/inb4doc.profile into $HOME/.local/opt/inb4doc.
+# Qt6 WebEngine comes from data/recipe/inb4doc-qt.profile (a package layer over alpine-3.24-gui); the app itself is
+# downloaded by data/recipe/inb4doc.profile into $HOME/.local/opt/inb4doc.
 #
 #   holdfast run inb4doc                  # opens the editor in a window; works on a project dir if you confirm the mount
 #   holdfast run --refresh inb4doc        # re-install: pick up a newer release
@@ -24,7 +24,7 @@ hostname    = localhost
 cwd         = ask
 new_session = yes
 
-[deps]
+[recipes]
 use = inb4doc-qt inb4doc
 
 [home]

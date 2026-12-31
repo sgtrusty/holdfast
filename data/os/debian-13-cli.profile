@@ -1,5 +1,5 @@
 # One Debian (glibc) userland for console tools that only ship glibc builds, shared by every profile with
-# `os = debian-13-cli` (<data>/bundles/debian-13-cli/rootfs). The tools themselves are not here: each is a data/dep
+# `os = debian-13-cli` (<data>/bundles/debian-13-cli/rootfs). The tools themselves are not here: each is a data/recipe
 # recipe that installs the official build into the profile's $HOME (antigravity).
 # Use an alpine-* os for what Alpine packages and can run on musl; this minimal glibc base exists for what it cannot.
 # The GUI/GTK platform is debian-13-gui; do not make CLI-only profiles pull that in.

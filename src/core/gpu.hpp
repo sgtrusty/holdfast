@@ -22,6 +22,14 @@ std::vector<fs::path> find_amd_gpu_devices(const fs::path& dev = "/dev");
 // The KFD node (/dev/kfd), or empty when absent/not a KFD char device.
 fs::path find_amd_kfd(const fs::path& dev = "/dev");
 
+// The KFD driver's sysfs topology directory (the only sysfs subtree a ROCm sandbox needs), canonicalized, or empty
+// when the amdkfd driver is not loaded. libhsakmt enumerates GPUs by reading nodes/*/properties here.
+fs::path kfd_topology_sysfs(const fs::path& sys = "/sys");
+
+// The PCI device sysfs directory backing a /dev/dri/renderD<N> node (canonical), or empty when absent. Modern libdrm
+// stats/lstats /sys/dev/char/226:<N>/device/drm to recognise a DRM char device and reads uevent/vendor/device from it.
+fs::path drm_pci_sysfs(const fs::path& render, const fs::path& sys = "/sys");
+
 // All AMD render nodes with best-effort sysfs metadata (vram_bytes, PCI BDF from `sys`). Order is discovery order;
 // pass through rank_amd_gpus() first.
 std::vector<GpuInfo> discover_amd_gpus(const fs::path& dev = "/dev", const fs::path& sys = "/sys");

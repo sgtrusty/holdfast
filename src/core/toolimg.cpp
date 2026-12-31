@@ -19,20 +19,20 @@ fs::path tool_image_path(const Paths& paths, const std::string& profile_name) {
     return paths.data / "profiles" / profile_name / "tool.squashfs";
 }
 
-// The deps whose output can live in the shared image: a run-recipe (non-empty `run` lines) that declares the dirs it
-// writes (`[install] tool = ...`). A run-recipe without tool dirs stays a per-instance install.
-bool is_tool_dep(const DepRecipe& d) {
-    return !d.run.empty() && d.packages.empty() && !d.tool.empty();
+// The local recipes whose output can live in the shared image: shared = no, non-empty `run` lines, not a packages
+// layer, and declaring the dirs it writes (`[recipe] tool = ...`). A run-recipe without tool dirs stays per-instance.
+bool is_tool_recipe(const Recipe& d) {
+    return !d.shared && !d.run.empty() && d.packages.empty() && !d.tool.empty();
 }
 
-bool has_tool_deps(const Profile& p) {
-    return std::any_of(p.deps.begin(), p.deps.end(), [](const DepRecipe& d) { return is_tool_dep(d); });
+bool has_tool_recipes(const Profile& p) {
+    return std::any_of(p.recipes.begin(), p.recipes.end(), [](const Recipe& d) { return is_tool_recipe(d); });
 }
 
 Strings tool_dirs(const Profile& p) {
     Strings out;
-    for (const auto& d : p.deps) {
-        if (!is_tool_dep(d)) continue;
+    for (const auto& d : p.recipes) {
+        if (!is_tool_recipe(d)) continue;
         for (const auto& t : d.tool)
             if (std::find(out.begin(), out.end(), t) == out.end()) out.push_back(t);
     }
@@ -65,8 +65,8 @@ std::optional<fs::path> find_fusermount() {
 }
 
 void require_tool_image(const Paths& paths, const std::string& profile_name, const std::string& instance,
-                        bool has_tool_deps) {
-    if (!toolimg_enabled() || instance == "default" || !has_tool_deps) return;
+                        bool has_tool) {
+    if (!toolimg_enabled() || instance == "default" || !has_tool) return;
     std::error_code ec;
     if (fs::is_regular_file(tool_image_path(paths, profile_name), ec)) return;
     throw Error(cat("the shared tool image for '", profile_name, "' is not installed yet: ", tool_image_path(paths, profile_name).string(),

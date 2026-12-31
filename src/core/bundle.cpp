@@ -25,14 +25,13 @@ std::string alpine_arch() {
     throw Error("unsupported architecture for the Alpine bundle: " + a);
 }
 
-// A dep is installed into the profile's persistent $HOME, so its stamp depends on the recipe and on that home's path.
-// A `packages` dep is a diff over the userland, so its stamp also includes the os spec: the diff must be re-taken when
-// the userland the packages were installed against changes.
-std::string dep_stamp(const Profile& p, const DepRecipe& d) {
+// A local recipe (shared = no) is installed into the profile's persistent $HOME, so its stamp depends on the recipe
+// and on that home's path. A `packages` recipe is a diff over the userland, so its stamp also includes the os spec:
+// the diff must be re-taken when the userland the packages were installed against changes.
+std::string local_recipe_stamp(const Profile& p, const Recipe& d) {
     std::string s = cat(d.digest, "|", p.fake_user);
-    // A `packages` dep is a diff over the userland, so its stamp also includes the os spec: the diff must be re-taken
-    // when the userland the packages were installed against changes. The layer FORMAT is part of it too: an older
-    // holdfast wrote a per-entry bind manifest that plan.cpp no longer reads, so those layers must be re-taken.
+    // The layer FORMAT is part of it too: an older holdfast wrote a per-entry bind manifest that plan.cpp no longer
+    // reads, so those layers must be re-taken.
     if (!d.packages.empty()) s += "|pkg-overlay-1|" + bundle_spec(p);
     return sha256_str(s);
 }
@@ -113,7 +112,7 @@ namespace {
 std::string read_stamp(const fs::path& f) {
     try { return trim(read_file(f)); } catch (...) { return ""; }
 }
-fs::path dep_stamp_path(const Paths& paths, const DepRecipe& d) { return paths.state / "deps" / (d.name + ".stamp"); }
+fs::path local_recipe_stamp_path(const Paths& paths, const Recipe& d) { return paths.state / "deps" / (d.name + ".stamp"); }
 
 // Runs in the bootstrap sandbox. Constant text: all data arrives through HF_* environment variables, never by
 // interpolation. /cache holds downloaded tarballs, /work is the bundle directory.
@@ -221,7 +220,7 @@ fs::path install_filter(const Profile& p, const fs::path& session) {
 // The ONE step that is not an ordinary profile run: installing the os packages. A package manager must own the whole
 // userland, so this sandbox is deliberately different and says so: the rootfs is bound WRITABLE at /, `--uid 0` makes it
 // userns-root (your uid mapped to 0, no real privilege), and the network is pasta's private namespace. Deps do not
-// use this; they run as the profile itself (see dep_profile).
+// use this; they run as the profile itself (see local_recipe_profile).
 void install_os_packages(const Profile& p, const User& u, const Paths& paths, const fs::path& session) {
     log::info(cat("installing the os packages with ", package_manager(p), ": writable rootfs, userns-root, network via pasta (data/os/", p.os, ".profile)"));
     ArgBuilder b = writable_args(p, paths.rootfs, paths, session);
@@ -231,7 +230,7 @@ void install_os_packages(const Profile& p, const User& u, const Paths& paths, co
     if (rc != 0) throw Error(cat("installing the os packages failed (exit ", rc, "); see the messages above and check data/os/", p.os, ".profile"));
 }
 
-// ---- userland package layers (data/dep packages = ...) -----------------------
+// ---- userland package layers (data/recipe packages = ...) -----------------------
 // Install into a throwaway copy of the shared rootfs, then keep ONLY what differs. The shared userland stays
 // untouched and verified; plan.cpp stacks the result on top of it with a read-only overlayfs.
 static void copy_tree(const fs::path& src, const fs::path& dst) {
@@ -353,15 +352,15 @@ void write_delta(const fs::path& base, const fs::path& installed, const fs::path
         fs::permissions(delta_root / d, fs::symlink_status(installed / d).permissions() | fs::perms::owner_all);
 }
 
-void install_package_dep(const Profile& p, const DepRecipe& d, const User& u, const Paths& paths, const fs::path& session) {
+void install_package_recipe(const Profile& p, const Recipe& d, const User& u, const Paths& paths, const fs::path& session) {
     const fs::path copy = session / "userland-copy";
-    log::info(cat("dep '", d.name, "': installing ", join(d.packages, " "), " into a COPY of the userland (", package_manager(p),
+    log::info(cat("recipe '", d.name, "': installing ", join(d.packages, " "), " into a COPY of the userland (", package_manager(p),
                   ", writable, userns-root, pasta); the shared userland stays untouched"));
     copy_tree(paths.rootfs, copy);
     std::string script = "set -e\n";
     for (const auto& n : d.needs)
         script += cat("command -v ", shell_quote(n), " >/dev/null 2>&1 || { echo ",
-                      shell_quote(cat("dep '", d.name, "' needs '", n, "' in the userland: add its package to data/os/", p.os, ".profile")),
+                      shell_quote(cat("recipe '", d.name, "' needs '", n, "' in the userland: add its package to data/os/", p.os, ".profile")),
                       " >&2; exit 5; }\n");
     script += package_install_script(p, d.packages);
     ArgBuilder b = writable_args(p, copy, paths, session);
@@ -369,7 +368,7 @@ void install_package_dep(const Profile& p, const DepRecipe& d, const User& u, co
     const int rc = run_sandbox(as_user(u, pasta_argv(find_pasta(), launcher_argv(find_bwrap(), session, b, install_filter(p, session)))),
                                p.terminal == TermMode::Filter);
     if (rc != 0)
-        throw Error(cat("dep '", d.name, "' failed (exit ", rc, "); see the messages above, fix data/dep/", d.name, ".profile and run again"));
+        throw Error(cat("recipe '", d.name, "' failed (exit ", rc, "); see the messages above, fix data/recipe/", d.name, ".profile and run again"));
     const fs::path dep_dir = paths.state / "deps" / d.name;
     make_private_dir(paths.state / "deps");
     make_private_dir(dep_dir);
@@ -382,13 +381,13 @@ void install_package_dep(const Profile& p, const DepRecipe& d, const User& u, co
 
 namespace {
 
-void install_dep(const Profile& p, const DepRecipe& d, const User& u, const Paths& paths, const fs::path& session) {
-    if (!d.packages.empty()) { install_package_dep(p, d, u, paths, session); return; }
+void install_local_recipe(const Profile& p, const Recipe& d, const User& u, const Paths& paths, const fs::path& session) {
+    if (!d.packages.empty()) { install_package_recipe(p, d, u, paths, session); return; }
     // The recipe's own tools are checked first, so a missing `go` is one clear sentence instead of a half-run build.
     std::string script = "set -e\n";
     for (const auto& n : d.needs)
         script += cat("command -v ", shell_quote(n), " >/dev/null 2>&1 || { echo ",
-                      shell_quote(cat("dep '", d.name, "' needs '", n, "' in the userland: add its package to data/os/", p.os, ".profile")),
+                      shell_quote(cat("recipe '", d.name, "' needs '", n, "' in the userland: add its package to data/os/", p.os, ".profile")),
                       " >&2; exit 5; }\n");
     for (const auto& l : d.run) script += l + "\n";
 
@@ -397,16 +396,17 @@ void install_dep(const Profile& p, const DepRecipe& d, const User& u, const Path
     ro.yes = true;
     ro.expand_command = false;                                     // the recipe is shell: $ver/$HOME belong to the shell, not expand()
     ro.userland_ready = true;                                      // the userland and its packages are already in place
+    ro.skip_memlock = true;                                        // internal recipe install, not the profile's sandbox
     ro.command = {"/bin/sh", "-c", script};
-    log::info(cat("dep '", d.name, "': an ordinary run of '", p.name, "' with network=", d.net == NetMode::Pasta ? "pasta" : "none",
+    log::info(cat("recipe '", d.name, "': an ordinary run of '", p.name, "' with network=", d.net == NetMode::Pasta ? "pasta" : "none",
                   " and this recipe as the command"));
-    const int rc = run_profile(dep_profile(p, d), ro);
-    if (rc != 0) throw Error(cat("dep '", d.name, "' failed (exit ", rc, "); see the messages above, fix data/dep/", d.name, ".profile and run again"));
+    const int rc = run_profile(local_recipe_profile(p, d), ro);
+    if (rc != 0) throw Error(cat("recipe '", d.name, "' failed (exit ", rc, "); see the messages above, fix data/recipe/", d.name, ".profile and run again"));
 }
 
 }  // namespace
 
-Profile dep_profile(const Profile& p, const DepRecipe& d) {
+Profile local_recipe_profile(const Profile& p, const Recipe& d) {
     Profile r = p;
     r.net = d.net;
     r.net_allow.clear();      // install steps fetch from many places (mirrors, module proxies), but never from the LAN
@@ -428,10 +428,8 @@ Profile dep_profile(const Profile& p, const DepRecipe& d) {
     r.clipboard_out = false;
     r.clipboard_image = false;
     r.ssh_allow_key = false;
-    r.dep_use.clear();
-    r.deps.clear();
-    r.artifact_use.clear();
-    r.artifacts.clear();
+    r.recipe_use.clear();
+    r.recipes.clear();
     return r;
 }
 
@@ -455,7 +453,7 @@ void bundle_ensure(const Profile& p, const User& u, const Paths& paths, bool ref
     // instance must not reinstall its own copy. With it missing, the FIRST run of ANY instance installs the tool
     // into its own home and packs the image, so `holdfast run claude@work` cold just works. `packages` layers stay
     // per instance as before.
-    const bool has_tool = toolimg_enabled() && has_tool_deps(p);
+    const bool has_tool = toolimg_enabled() && has_tool_recipes(p);
     bool image_ready = false;
     if (has_tool) {
         std::error_code ec;
@@ -463,13 +461,14 @@ void bundle_ensure(const Profile& p, const User& u, const Paths& paths, bool ref
     }
     const bool shared_tool = has_tool && p.instance != "default" && image_ready;
     const bool need_pack = has_tool && !image_ready;
-    std::vector<const DepRecipe*> due;
-    for (const auto& d : p.deps) {
-        if (shared_tool && is_tool_dep(d)) continue;          // the tool is shared via the image, not installed here
-        const std::string have = read_stamp(dep_stamp_path(paths, d));
+    std::vector<const Recipe*> due;
+    for (const auto& d : p.recipes) {
+        if (d.shared) continue;                               // shared = yes recipes build in artifact_ensure()
+        if (shared_tool && is_tool_recipe(d)) continue;       // the tool is shared via the image, not installed here
+        const std::string have = read_stamp(local_recipe_stamp_path(paths, d));
         if (refresh || have.empty()) { due.push_back(&d); continue; }
-        if (have != dep_stamp(p, d))
-            throw Error(cat("dep '", d.name, "' changed since it was installed into '", state_label(p), "'; reinstall with: holdfast run --refresh ",
+        if (have != local_recipe_stamp(p, d))
+            throw Error(cat("recipe '", d.name, "' changed since it was installed into '", state_label(p), "'; reinstall with: holdfast run --refresh ",
                             state_label(p), " (its commands run again)"));
     }
     // The common case (nothing to do) must still fire when the image is missing or was deleted: a run that is only
@@ -490,11 +489,11 @@ void bundle_ensure(const Profile& p, const User& u, const Paths& paths, bool ref
         write_file(paths.bundle / "packages.stamp", bundle_spec(p) + "\n", 0600);
     }
     bool installed_tool = false;
-    for (const DepRecipe* d : due) {
-        if (is_tool_dep(*d)) installed_tool = true;
-        install_dep(p, *d, u, paths, sc.d);
+    for (const Recipe* d : due) {
+        if (is_tool_recipe(*d)) installed_tool = true;
+        install_local_recipe(p, *d, u, paths, sc.d);
         make_private_dir(paths.state / "deps");
-        write_file(dep_stamp_path(paths, *d), dep_stamp(p, *d) + "\n", 0600);
+        write_file(local_recipe_stamp_path(paths, *d), local_recipe_stamp(p, *d) + "\n", 0600);
     }
     // Pack the shared tool image: whoever installed the tool (the first run of any instance, or a refresh that added
     // or changed a tool dep) rebuilds it so every instance can share the result read-only.

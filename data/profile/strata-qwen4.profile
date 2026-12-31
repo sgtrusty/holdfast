@@ -27,7 +27,7 @@ allow = python3.13=$HOME/Strata-rdna3/.venv/bin/python
 libs = full
 ro = $HOME/Strata-rdna3 => /opt/strata
 
-[artifacts]
+[recipes]
 use = qwen4-35b-a3b
 
 [gpu]

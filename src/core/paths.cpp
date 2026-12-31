@@ -224,12 +224,17 @@ void Policy::check_bind(const fs::path& src, bool rw) const {
     if (!rw)
         for (const auto& a : allow_)
             if (path_under(c, canon(a))) return;
-    for (const auto& d : deny_) {
-        if (path_under(c, d))
-            throw PolicyError(cat("'", c.string(), "' is inside denied path '", d.string(), "'"));
-        if (path_under(d, c) && fs::exists(d))
-            throw PolicyError(cat("'", c.string(), "' would expose denied path '", d.string(), "'"));
-    }
+    bool trusted_rw = false;
+    if (rw)
+        for (const auto& a : allow_rw_)
+            if (path_under(c, canon(a))) { trusted_rw = true; break; }
+    if (!trusted_rw)
+        for (const auto& d : deny_) {
+            if (path_under(c, d))
+                throw PolicyError(cat("'", c.string(), "' is inside denied path '", d.string(), "'"));
+            if (path_under(d, c) && fs::exists(d))
+                throw PolicyError(cat("'", c.string(), "' would expose denied path '", d.string(), "'"));
+        }
     if (rw) {
         for (const char* sys : {"/usr", "/etc", "/boot", "/bin", "/sbin", "/lib", "/lib64", "/proc", "/sys", "/dev", "/run/systemd", "/var/lib"})
             if (path_under(c, sys))
@@ -238,6 +243,7 @@ void Policy::check_bind(const fs::path& src, bool rw) const {
 }
 
 void Policy::allow_ro(const fs::path& root) { allow_.push_back(root); }
+void Policy::allow_rw(const fs::path& root) { allow_rw_.push_back(root); }
 
 void Policy::check_cwd(const fs::path& dir) const {
     check_bind(dir, true);

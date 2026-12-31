@@ -19,7 +19,7 @@ own (the tool comes from the shared squashfs image; nothing is copied from anoth
 | command | | argv, shell-style quoting; replaced by `-- CMD…` on the CLI |
 | hostname | `holdfast` | UTS hostname inside |
 | terminal | `filter` | `filter`: when stdin/stdout are terminals the program runs on a fresh pty (its own controlling tty) and everything it prints is filtered, see "Terminal filter" below. `passthrough`: the sandbox writes straight to your terminal (not recommended). |
-| concurrent | `no` | Several sandboxes of the same instance may run at once and share its home (shared lock), like several host processes. Only for tools that cope with that (lazygit does); a config/sqlite writer may not. The one-time bundle/dep setup is still serialized. |
+| concurrent | `no` | Several sandboxes of the same instance may run at once and share its home (shared lock), like several host processes. Only for tools that cope with that (lazygit does); a config/sqlite writer may not. The one-time bundle/recipe setup is still serialized. |
 | new_session | `yes` | `bwrap --new-session`. Only used when the terminal is NOT proxied (`terminal = passthrough`, or stdio is not a tty). It blocks TIOCSTI, but Ctrl-C then hits holdfast and `/dev/tty` is unavailable. With `terminal = filter` it is unnecessary. |
 | disable_userns | `yes` | `--disable-userns` when bwrap ≥ 0.8: nothing inside may create user namespaces, which also removes a large kernel attack surface. Browsers probe for them to build an inner sandbox; Firefox/LibreWolf then print one harmless line (`CanCreateUserNamespace() ... ENOSPC`) and continue without that layer, keeping their seccomp filter. `MOZ_ASSUME_USER_NS=0` in `[env]` only silences that line. `no` allows the inner namespace layer, at the price of user namespaces being possible inside this sandbox |
 | seccomp | `default` | `default` (built-in libseccomp filter, see below) · `none` (no filter, warns) · path to a compiled BPF file. A build without libseccomp refuses `default`. |
@@ -153,8 +153,13 @@ prompt: the browser's own permission dialog is the only one, and it does not bin
 
 ## [gpu]  `mode = none|amdgpu` · `select = default|all|INDEX …` · `instances = NAME …` · `allow_host_network = yes|no`
 `amdgpu` opts in to AMD GPU compute devices: `/dev/kfd` (the KFD compute device; its kernel-assigned major is checked)
-and the selected `/dev/dri/renderD*` render nodes (DRM char major 226). `/dev/dri/card*` and `/sys` are never bound.
-`[fs] deny = /dev/kfd` (or a render node) holds it back. A node plugged in later is not seen.
+and the selected `/dev/dri/renderD*` render nodes (DRM char major 226). It also binds **only** the read-only KFD
+topology subtree (`/sys/devices/virtual/kfd/kfd/topology`, with the usual `/sys/class/kfd/kfd` alias), the read-only
+host CPU/cache topology (`/sys/devices/system/cpu`, `/sys/devices/system/node`) and, for each selected render node, its
+PCI device sysfs directory at `/sys/dev/char/226:<minor>/device` — ROCm/HSA enumerates GPUs from the KFD topology,
+reads CPU cache info, and libdrm checks `/device/drm` plus PCI `uevent`/`vendor`/`device` files there. The rest of
+`/sys` and `/dev/dri/card*` are never bound. `[fs] deny = /dev/kfd` (or a render node) holds the device node back
+(and sysfs is only bound together with `mode = amdgpu`). A node plugged in later is not seen.
 
 `[gpu] mode = amdgpu` does **not** combine with `[network] mode = host` by default: host networking also exposes host
 abstract sockets (X11, D-Bus) beside the GPU. Use `mode = pasta` (with `publish = PORT` if a local page must be reachable
@@ -169,7 +174,7 @@ Selection:
 - per run: `--gpu=default|all|INDEX[,INDEX...]` (also accepts a render/PCI id);
 - host preference saved by `holdfast config gpu [INDEX|ID ...|all|default]` in `~/.config/holdfast/config`
   (`[gpu] preferred = ...`). It is used only when the profile does not explicitly choose GPUs, and is read from the
-  host home — `~/.config/holdfast` is denied to every sandbox, so profiles/instances/artifacts can neither read nor
+  host home — `~/.config/holdfast` is denied to every sandbox, so profiles/instances/shared outputs can neither read nor
   change it.
 
 Selection can **never turn GPU access on**: `select`/`--gpu` without `mode = amdgpu` is an error, and a saved
@@ -206,7 +211,7 @@ bytes); `cpus` is the total CPU budget in whole CPUs (1..1024); `pids` caps the 
 holdfast applies `memory`/`cpus`/`pids` in a host-side cgroup v2 scope around the whole launch (bwrap, pasta, network
 wrapper), using a directly delegated child cgroup when the current cgroup exposes the needed controllers, otherwise
 `systemd-run --user --scope` with `MemoryMax=`/`CPUQuota=`/`TasksMax=`. When no backend is available the run and
-`print`/`check` fail closed with an explanation rather than silently running unlimited. Dep and artifact builds do not
+`print`/`check` fail closed with an explanation rather than silently running unlimited. Recipe builds do not
 inherit the consumer's profile limits.
 
 `memlock = SIZE` is a finite `RLIMIT_MEMLOCK` (soft and hard) applied to the sandbox child before exec, independent of
@@ -227,23 +232,42 @@ restart the service. dinit's native `rlimit-*` options do not include memlock. `
 config and preserves the `[limits]` section.
 
 On a real interactive `holdfast run` where the selected `[limits] memlock` exceeds the current hard limit, holdfast
-prints the permanent setup guidance and offers a **one-run fallback**: answer `y` to invoke `sudo prlimit
---memlock=BYTES:BYTES -- setpriv --reuid=USER … --` around only that sandbox. It only raises the child process tree's
-`RLIMIT_MEMLOCK`, drops back to your user before the sandbox starts (never root), and revokes the sudo ticket it asked
-for when done; the rest of your login session stays unchanged. `print`/`check`, non-interactive runs, and `-y` do not
-auto-answer this prompt: they fail closed unless a persistent PAM/service-manager hard limit is configured. The fallback
-needs `sudo`, `prlimit` and `setpriv` (util-linux), and still requires the host hard limit policy to be finite and
-selected by profile/host config.
+prints the permanent setup guidance and offers a **one-run fallback**: after all bundle/recipe builds have
+finished, answer `y` to invoke `sudo -k prlimit --memlock=BYTES:BYTES -- setpriv --reuid=USER … --` around only that
+sandbox. It only raises the child process tree's `RLIMIT_MEMLOCK`, drops back to your user before the sandbox starts
+(never root), and uses `sudo -k` so sudo ignores and does not save any cached ticket (one password prompt, nothing left
+behind for other processes; the rest of your login session stays unchanged). Internal recipe builds never prompt
+or inherit the memlock policy. `print`/`check`, non-interactive runs, and `-y` do not auto-answer this prompt: they
+fail closed unless a persistent PAM/service-manager hard limit is configured. The fallback needs `sudo`, `prlimit`
+and `setpriv` (util-linux), and still requires the host hard limit policy to be finite and selected by profile/host
+config.
 
 There is deliberately no `vram`/GPU-memory limit key: Linux has no standard enforced cgroup controller for DRM VRAM,
 and an unenforced profile option would be misleading. Use a microVM/VFIO profile (see `plans/enhanced-security.md`) if
 the workload's GPU access itself must be contained.
 
-## [artifacts]  `use = NAME …` – shared read-only data directories built by `data/artifact/NAME.profile`.
-Each named artifact is mounted read-only at `/artifacts/NAME`; the first real run of any profile that uses it builds
-it in a clean sandbox if missing (see `docs/DATA.md`), and a dry run fails closed if it is missing or stale. Artifacts
-are shared by every profile/instance under `<data>/artifacts`; `[deps]` and artifacts are separate: deps write into a
-profile's `$HOME`, artifacts are read-only inputs.
+## [recipes]  `use = NAME …` – data/recipe recipes for this profile.
+One recipe format; `shared = yes|no` in the recipe is the scope flag. List local and shared recipes together (repeatable,
+in this order; duplicates install/build once).
+
+`shared = no` recipes install into this profile's persistent `$HOME` (bundle mode only, recipe `os` must equal the
+profile's `os`) and are stamped per instance. Each runs once as an ordinary run of the profile (userland read-only,
+its `$HOME`, your uid, seccomp and terminal filter) with only the network and command taken from the recipe; a newly
+added recipe installs on the next run and an edited one is refused until `holdfast run --refresh PROFILE`. A recipe may
+instead declare `packages = name …` (requires `[network] mode = pasta`): the packages are installed into a *copy* of the
+userland and only the changed files are kept as a read-only overlay layer; `packages` and `[build] run` are mutually
+exclusive. A `run` recipe may declare `tool = DIR …` ($HOME-relative dirs it writes): with squashfs tool images (default;
+`HOLDFAST_SQUASHFS=OFF` disables it) those dirs are installed on the first run of any instance and packed once into
+`<data>/profiles/<name>/tool.squashfs`; every instance binds them read-only while the rest of `$HOME` stays writable.
+Refresh re-installs and re-packs.
+
+`shared = yes` recipes build a reusable read-only directory once in a clean sandbox of the recipe's own bundle `os` and
+mount it at `/artifacts/NAME` for every consuming profile (host and bundle profiles may both use it). `holdfast run
+--refresh PROFILE` reconciles changed/missing shared outputs and leaves unchanged ones alone. `holdfast artifact adopt
+NAME` marks an existing `<data>/artifacts/NAME` directory as built by the current recipe/OS without rebuilding
+(manual/restore escape hatch; hashes are not verified), and `holdfast artifact rebuild NAME` force-runs one shared recipe,
+discarding its scratch (keeping `/cache` when `cache = yes`) and replacing an adopted or stale output. A missing or stale
+shared output makes `print`/`check` fail closed. Format and details: `docs/DATA.md`.
 
 ## [screencast]  `mode = none|portal` – let programs ask your desktop to share the screen (Wayland).
 `portal` needs a display that shares your real session (`server = host`, or `server = auto` on Wayland). holdfast runs `xdg-dbus-proxy` on the host and binds only its filtered socket
@@ -350,27 +374,10 @@ Launcher entries pass `--no-cwd`: they start in `$HOME`, which can never be a wo
 `fallback = error|any` (default `error`): with `any`, when none of the allowed families is installed, every font file under the
 font root is exposed instead of failing the run. This widens the font fingerprinting surface, so it is opt-in and logged.
 
-## [deps]  (bundle mode)
-`use = name …` (repeatable) – the `data/dep/NAME.profile` install recipes for this profile, run in this order. Each recipe runs
-once as an ordinary run of this profile (its userland read-only, its `$HOME`, your uid, its seccomp and terminal filter) with
-only the network and the command taken from the recipe, and is stamped on its own: a newly added dep installs on the next run;
-an edited recipe is refused until `holdfast run --refresh PROFILE` runs the recipes again. The recipe's `os` must equal this
-profile's. A host-mode profile cannot use deps. A recipe may instead declare `packages = name …` (requires `[network] mode =
-pasta`): holdfast installs those apk/apt packages into a *copy* of the userland and keeps only the changed files as a read-only
-layer mounted over the shared userland — the shared userland is never modified, and the layer's stamp also covers the os spec.
-`packages` and `run` are mutually exclusive. Format, the exact list of overrides and `needs`: `docs/DATA.md`.
-A `run` recipe may also declare `[install] tool = DIR …` ($HOME-relative dirs it writes, e.g. `.local/bin`, `go`).
-With squashfs tool images (the default build; `HOLDFAST_SQUASHFS=OFF` disables it), those dirs are installed only on
-the **first run of any instance** and packed once into `<data>/profiles/<name>/tool.squashfs`; every instance then
-binds exactly those dirs read-only from the image, and everything else in `$HOME` stays writable per instance. A
-cold `holdfast run PROFILE@NAME` therefore just installs the tool and packs it. The tool dirs of a named instance
-are read-only, so a tool that self-updates there must be updated via `holdfast run --refresh PROFILE` (any instance:
-it reinstalls and re-packs). A recipe whose install is not separable into `tool` dirs (it writes into XDG dirs) stays
-a per-instance install and declares no `tool`; the shipped recipes all install into clean `tool` dirs.
-
 ## Bundle mode: where the rest went
-There is no `[bundle]` section any more. The inline `provision` lines became `data/dep` recipes (`[deps] use`), and the userland
+There is no `[bundle]` section any more. The inline `provision` lines became `data/recipe` recipes (`[recipes] use`), and the userland
 itself (`alpine_*` or `debian_*` keys, and `packages`) lives once in `data/os/NAME.profile` (`kind = bundle`);
 profiles say `os = NAME`. Every profile naming the same file shares one rootfs under `<data>/bundles/NAME`. There is no setup
 command: the first `run` creates it (inside sandboxes) and later runs verify it was built from the current file;
-`holdfast run --refresh PROFILE` rebuilds it if its definition changed. The old keys are errors that point here.
+`holdfast run --refresh PROFILE` rebuilds it if its definition changed. The old `[recipes]`/`[recipes]` sections are errors
+that point to `[recipes]` (`shared = yes|no` in the recipe decides the output scope).

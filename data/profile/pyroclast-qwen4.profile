@@ -13,7 +13,7 @@ os          = debian-13-python
 command     = /artifacts/pyroclast/launch ui --port 8090 --browser off
 cwd         = none
 
-[artifacts]
+[recipes]
 use = pyroclast pyroclast-qwen4
 
 [home]
@@ -23,7 +23,9 @@ dirs = .local/share/pyroclast
 [env]
 set = PYROCLAST_ROCM=/artifacts/pyroclast/rocm
 set = PYTHONPATH=/artifacts/pyroclast/pylib
-set = LD_LIBRARY_PATH=/artifacts/pyroclast/rocm/lib:/artifacts/pyroclast/rocm/lib/rocm_sysdeps
+set = LD_LIBRARY_PATH=/artifacts/pyroclast/rocm/lib:/artifacts/pyroclast/rocm/lib/rocm_sysdeps/lib:/artifacts/pyroclast/rocm/lib/host-math/lib
+# Drop unexposed GPUs from KFD process apertures so libhsakmt SVM setup works on multi-GPU hosts.
+set = LD_PRELOAD=/artifacts/pyroclast/rocm/lib/libhf_rocm_gpu_filter.so
 # Pyroclast chooses the discrete card over the integrated one, then the largest VRAM card (lowest index on ties).
 # The page has no GPU picker; to force one, set HIP_VISIBLE_DEVICES=<HIP index> here (or pass --gpu N to `serve`).
 

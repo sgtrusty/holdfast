@@ -2,7 +2,7 @@
 # with a fail-closed kill switch: trackers and peers only ever see the VPN address, never your host IP.
 # The GUI, its session and the downloaded files live in this profile's private Alpine (musl) userland
 # and fake $HOME; nothing is installed on your host (shared GUI platform in
-# data/os/alpine-3.24-gui.profile, app layer in data/dep/transmission.profile — like pipeline).
+# data/os/alpine-3.24-gui.profile, app layer in data/recipe/transmission.profile — like pipeline).
 # On a Wayland session it runs natively on your compositor; on X11 it gets its own nested Xephyr
 # server with i3 (Xephyr must be installed on the host for that branch).
 #
@@ -72,8 +72,8 @@ allow_host = yes
 # A torrent client needs no sound — and no microphone.
 mode = none
 
-[deps]
-# data/dep/transmission.profile: `packages` mode installs transmission-gtk (+ cli/daemon/remote)
+[recipes]
+# data/recipe/transmission.profile: `packages` mode installs transmission-gtk (+ cli/daemon/remote)
 # and i3wm into a copy of the userland and mounts the diff read-only over it (first run, and again
 # after `holdfast run --refresh transmission-vpn`).
 use = transmission

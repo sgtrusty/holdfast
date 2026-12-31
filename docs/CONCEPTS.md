@@ -21,7 +21,7 @@ userland stay shared; the profile folder itself holds only what the instances sh
 `~/.local/share/holdfast/profiles/waterfox/instances/fun/home`, so a script can enter or back it up. Both only look at
 the disk and create nothing.
 
-The dep-installed tool is packed once into a shared read-only **squashfs image**
+The recipe-installed tool is packed once into a shared read-only **squashfs image**
 (`<data>/profiles/<name>/tool.squashfs`, needs `squashfs-tools` + `squashfuse` on the host; a compile-time option, on
 by default, `HOLDFAST_SQUASHFS=OFF`/`premake5 gmake --no-squashfs` restores a per-instance copy). The **first run of
 any instance** installs the tool (into that instance's home) and packs the image; from then on every instance binds
@@ -51,10 +51,10 @@ the instance in their output (`claude@work`) and create nothing.
   Everything that touches the downloaded bytes runs inside sandboxes (no host process handles the tarball): a throwaway
   network-restricted sandbox downloads it over HTTPS, checks the sha256 (pin it in the `data/os` file) and extracts it,
   then another runs `apk add` or `apt-get` for the os packages (the one step that needs a writable userland and userns-root), and each
-  `[deps] use` recipe (`data/dep`) runs as an ordinary run of the profile itself, with the recipe's own network, to install
+  `[recipes] use` recipe (`data/recipe`) runs as an ordinary run of the profile itself, with the recipe's own network, to install
   extra tools into its persistent `$HOME`. Day-to-day runs mount the userland read-only.
   Changing the `data/os` file makes the next run refuse until you `holdfast run --refresh PROFILE` (rebuild; changes made
-  inside the userland are discarded); an edited dep recipe is refused the same way and re-run by `--refresh`. It is all plain folders: `holdfast doctor` prints the data directory; to remove a
+  inside the userland are discarded); an edited recipe is refused the same way and re-run by `--refresh`. It is all plain folders: `holdfast doctor` prints the data directory; to remove a
   userland or a profile's saved `$HOME`, delete its folder (`bundles/<os>/`, `profiles/<name>/`, or one instance's
   `profiles/<name>/instances/<instance>/`).
 

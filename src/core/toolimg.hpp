@@ -14,13 +14,13 @@ namespace hf {
 // True when this binary was built with squashfs tool images (HOLDFAST_SQUASHFS).
 bool toolimg_enabled();
 
-// A run-dep that declares `[install] tool = ...`: its output can live in the shared squashfs image.
-bool is_tool_dep(const DepRecipe& d);
+// A local run-recipe that declares `[recipe] tool = ...`: its output can live in the shared squashfs image.
+bool is_tool_recipe(const Recipe& d);
 
-// Whether the profile has at least one tool dep (a run-recipe with declared tool dirs).
-bool has_tool_deps(const Profile& p);
+// Whether the profile has at least one local tool recipe (shared = no with declared tool dirs).
+bool has_tool_recipes(const Profile& p);
 
-// The union of all declared tool dirs of the profile's tool deps, in [deps] order (deduplicated).
+// The union of all declared tool dirs of the profile's local tool recipes, in `[recipes] use` order (deduplicated).
 Strings tool_dirs(const Profile& p);
 
 // <data>/profiles/<name>/tool.squashfs (built from the default instance's tool dirs).
@@ -34,7 +34,7 @@ std::optional<fs::path> find_fusermount();
 // Throws an actionable Error when a named instance needs the shared tool image but it is not there yet.
 // A no-op when this build has no squashfs, the profile has no tool deps, or `instance` is "default".
 void require_tool_image(const Paths& paths, const std::string& profile_name, const std::string& instance,
-                        bool has_tool_deps);
+                        bool has_tool);
 
 // Packs <home>/<dir> for each declared tool dir into <data>/profiles/<name>/tool.squashfs (atomically, via a .tmp +
 // rename). No-op when built without squashfs or when nothing to pack. Throws Error with what to install/do on failure.

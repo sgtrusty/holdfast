@@ -149,12 +149,13 @@ Strings prlimit_memlock_prefix(unsigned long long bytes) {
     return {"prlimit", "--memlock=" + n + ":" + n, "--"};
 }
 
-Strings memlock_sudo_fallback_argv(const User& user, unsigned long long bytes, bool new_ctty, const Strings& inner) {
-    Strings v = {"sudo"};
+Strings memlock_sudo_fallback_argv(const User& user, unsigned long long bytes, const Strings& inner) {
+    // -k: ignore any cached credentials and do not write a timestamp, so this is a one-shot privilege use. The
+    // sandbox is the inner argv after setpriv drops back to the invoking user; nothing stays root.
+    Strings v = {"sudo", "-k"};
     const Strings pre = prlimit_memlock_prefix(bytes);
     v.insert(v.end(), pre.begin(), pre.end());
     v.insert(v.end(), {"setpriv", cat("--reuid=", user.uid), cat("--regid=", user.gid), "--init-groups", "--"});
-    if (new_ctty) v.insert(v.end(), {"setsid", "-w", "-c", "--"});
     v.insert(v.end(), inner.begin(), inner.end());
     return v;
 }

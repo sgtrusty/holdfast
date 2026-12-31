@@ -1,6 +1,6 @@
 # One Alpine userland, shared by every profile with `os = alpine-3.24-dev` (<data>/bundles/alpine-3.24-dev/rootfs).
 # Everything that defines the userland lives here and nowhere else: change a package or the pinned release
-# once, then `holdfast run --refresh PROFILE` rebuilds it. Profiles keep only their own install steps (data/dep).
+# once, then `holdfast run --refresh PROFILE` rebuilds it. Profiles keep only their own install steps (data/recipe).
 # `packages` are installed with apk in the one special sandbox: writable rootfs, userns-root, network via pasta.
 [os]
 kind = bundle

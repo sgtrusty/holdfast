@@ -61,7 +61,7 @@ Everything is **off until a profile turns it on**: network, display, sound, came
   hosts), or everything forced through a WireGuard tunnel with a kill switch (`wireguard`).
 - **Run GUI apps** on your real Wayland/X11 session or in a private nested X server, with opt-in sound, webcam and
   portal screen sharing.
-- **Share prepared data between sandboxes.** `data/artifact` recipes build read-only artifacts (for example an LLM
+- **Share prepared data between sandboxes.** `data/recipe` recipes build read-only artifacts (for example an LLM
   converted from official weights) once in a clean sandbox and mount them at `/artifacts/NAME`; no build tooling is
   needed on the host. `[gpu] mode = amdgpu` opts into `/dev/kfd` + selected `/dev/dri/renderD*` nodes (with
   render-group, memlock and sysctl checks) for GPU workloads such as Strata on RDNA3. GPU profiles are trusted-code
@@ -108,8 +108,8 @@ Install steps, requirements, optional tools and the Ubuntu AppArmor note: `docs/
 - A **profile** (`.profile`, INI) declares one sandbox; unknown keys are errors.
 - **Instances**: `holdfast run claude` is the `default` one; `holdfast run claude@work` gets its own `$HOME` and network
   namespace from the same profile. Every instance, including `default`, keeps its state in
-  `<data>/profiles/<name>/instances/<instance>/`. The dep-installed tool is packed once into a shared read-only squashfs
-  image that named instances bind from (the recipe's declared `[install] tool` dirs; a compile-time option, on by
+  `<data>/profiles/<name>/instances/<instance>/`. The recipe-installed tool is packed once into a shared read-only squashfs
+  image that named instances bind from (the recipe's declared `[recipe] tool` dirs; a compile-time option, on by
   default; `HOLDFAST_SQUASHFS=OFF` keeps a copy per instance). A new instance starts with empty state of its own;
   nothing is ever copied from another identity.
 - **Host mode** binds only the listed binaries and library files; **bundle mode** uses a private, hash-pinned Alpine or Debian userland.

@@ -13,7 +13,8 @@
 # libpeas2-python3 is the loader for Clapper's Python enhancer plugins; no package depends on it, so it is listed here.
 # clapper (the player) is here for its video-sink importer modules: Alpine ships them in this package, not in
 # clapper-libs, and without them playback fails with "configured videosink glsinkbin0 is not working".
-[dep]
+[recipe]
+shared = no
 description = Pipeline (tubefeeder), yt-dlp and the app-specific GStreamer/PipeWire plugins
 os = alpine-3.24-gui
 packages = pipeline clapper libpeas2-python3 yt-dlp gst-plugins-bad gst-plugin-pipewire

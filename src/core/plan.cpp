@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/artifact.hpp"
+#include "core/gpu.hpp"
 #include "core/launch.hpp"
 #include "core/seccomp.hpp"
 #include "ui/clipboard.hpp"
@@ -176,19 +177,19 @@ std::set<std::string> stacked_names(const PlanCtx& c, const std::vector<fs::path
     return names;
 }
 
-// The installed `packages` layers of this profile, in [deps] order.
+// The installed `packages` layers of this profile, in `[recipes] use` order.
 std::vector<fs::path> package_layers(const Profile& p, const PlanCtx& c) {
     std::vector<fs::path> out;
-    for (const auto& d : p.deps) {
-        if (d.packages.empty()) continue;
+    for (const auto& d : p.recipes) {
+        if (d.shared || d.packages.empty()) continue;
         const fs::path dir = c.paths.state / "deps" / d.name;
         std::error_code ec;
         if (fs::exists(dir / "manifest", ec))
-            throw Error(cat("the dep layer for '", d.name, "' was built by an older holdfast; rebuild it with: holdfast run --refresh ",
+            throw Error(cat("the layer for recipe '", d.name, "' was built by an older holdfast; rebuild it with: holdfast run --refresh ",
                             state_label(p)));
         const fs::file_type t = fs::symlink_status(dir / "root", ec).type();
         if (t == fs::file_type::not_found) continue;                 // not installed yet: nothing to mount
-        if (t != fs::file_type::directory) throw Error(cat("the dep layer for '", d.name, "' is not a directory"));
+        if (t != fs::file_type::directory) throw Error(cat("the layer for recipe '", d.name, "' is not a directory"));
         out.push_back(dir / "root");
     }
     return out;
@@ -478,15 +479,18 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
                       " does not exist");
         }
     }
-    // -- artifacts ---------------------------------------------------------------
-    // Shared read-only data built by data/artifact recipes; generated under the data dir, so policy lets only this
-    // directory through (never the rest of the data dir / another profile's state).
-    if (!p.artifacts.empty()) {
+    // -- shared recipes (read-only /artifacts/NAME) ------------------------------
+    // Generated under the data dir, so policy lets only that directory through (never the rest of the data dir /
+    // another profile's state).
+    bool have_shared = false;
+    for (const auto& r : p.recipes) if (r.shared) { have_shared = true; break; }
+    if (have_shared) {
         b.dir("/artifacts");
-        for (const auto& a : p.artifacts) {
+        for (const auto& a : p.recipes) {
+            if (!a.shared) continue;
             const fs::path dir = artifact_dir(c.paths, a.name);
             if (fs::symlink_status(dir).type() != fs::file_type::directory)
-                throw Error(cat("artifact '", a.name, "' is not built yet: ", dir.string(),
+                throw Error(cat("shared recipe '", a.name, "' is not built yet: ", dir.string(),
                                 "\n  Run the profile once (it is built in a sandbox) or use a profile that builds it."));
             c.policy->check_bind(dir, false);
             b.ro_bind(canon(dir), fs::path("/artifacts") / a.name);
@@ -523,6 +527,62 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
         // Create parent dirs (e.g. /dev/dri) before binding nodes into them.
         for (const auto& d : dirs) b.dir(d);
         for (const auto& dev : allowed) b.dev_bind(dev, dev);
+        // libhsakmt/HIP enumerate GPUs via the KFD sysfs topology and modern libdrm verifies each DRM render node through
+        // /sys/dev/char/226:<minor>/device/drm + its PCI uevent/vendor/device files. Bind only those read-only subtrees
+        // (never all of /sys): the KFD topology, the /sys/class/kfd/kfd alias, and the selected GPUs' PCI device dirs.
+        // Without them hipInit fails with no ROCm device or amdgpu_get_auth (-1) even when /dev/kfd and renderD exist.
+        std::set<fs::path> sys_dirs;
+        const auto need_dir = [&](const fs::path& d) {
+            if (sys_dirs.insert(d).second) b.dir(d);
+        };
+        const fs::path kfd_sys = kfd_topology_sysfs();
+        if (!kfd_sys.empty()) {
+            try {
+                c.policy->check_bind(kfd_sys, false);
+                need_dir("/sys");
+                need_dir("/sys/class");
+                need_dir("/sys/class/kfd");
+                need_dir("/sys/devices");
+                need_dir("/sys/devices/virtual");
+                need_dir("/sys/devices/virtual/kfd");
+                need_dir("/sys/devices/virtual/kfd/kfd");
+                b.ro_bind(kfd_sys, "/sys/devices/virtual/kfd/kfd/topology");
+                b.symlink("/sys/devices/virtual/kfd/kfd", "/sys/class/kfd/kfd");
+            } catch (const PolicyError& e) {
+                log::warn(std::string("GPU sysfs KFD topology skipped: ") + e.what());
+            }
+        }
+        for (const auto& dev : allowed) {
+            const std::string rname = dev.filename().string();
+            const fs::path pci_sys = drm_pci_sysfs(rname);
+            if (pci_sys.empty()) continue;
+            const std::string minor = rname.substr(7);
+            const fs::path dst_parent = fs::path("/sys/dev/char") / ("226:" + minor);
+            try {
+                c.policy->check_bind(pci_sys, false);
+                need_dir("/sys");
+                need_dir("/sys/dev/char");
+                need_dir(dst_parent);
+                b.ro_bind(pci_sys, dst_parent / "device");
+            } catch (const PolicyError& e) {
+                log::warn(cat("GPU sysfs PCI device for ", rname, " skipped: ", e.what()));
+            }
+        }
+        // libhsakmt also reads CPU/cache topology to describe the CPU agent; absent /sys devices are optional but
+        // exposing only these two read-only host subtrees avoids spurious "no cache info"/topology fallbacks.
+        for (const char* s : {"/sys/devices/system/cpu", "/sys/devices/system/node"}) {
+            std::error_code ec;
+            if (!fs::is_directory(s, ec)) continue;
+            try {
+                c.policy->check_bind(s, false);
+                need_dir("/sys");
+                need_dir("/sys/devices");
+                need_dir("/sys/devices/system");
+                b.ro_bind(fs::canonical(s, ec), s);
+            } catch (const PolicyError& e) {
+                log::warn(cat("GPU sysfs CPU topology ", s, " skipped: ", e.what()));
+            }
+        }
         Strings bound;
         for (const auto& dev : allowed) bound.push_back(dev.string());
         if (bound.empty())

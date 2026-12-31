@@ -108,6 +108,29 @@ fs::path find_amd_kfd(const fs::path& dev) {
     return is_char_major(kfd, kfd_major()) ? kfd : fs::path();
 }
 
+fs::path kfd_topology_sysfs(const fs::path& sys) {
+    std::error_code ec;
+    for (const char* rel : {"devices/virtual/kfd/kfd/topology", "class/kfd/kfd/topology"}) {
+        const fs::path p = sys / rel;
+        if (!fs::is_directory(p, ec) || ec) continue;
+        const fs::path c = fs::canonical(p, ec);
+        if (!ec) return c;
+    }
+    return {};
+}
+
+fs::path drm_pci_sysfs(const fs::path& render, const fs::path& sys) {
+    const std::string name = render.filename().string();
+    if (name.rfind("renderD", 0) != 0) return {};
+    const std::string num = name.substr(7);
+    if (num.empty() || num.find_first_not_of("0123456789") != std::string::npos) return {};
+    std::error_code ec;
+    const fs::path dev = sys / "dev" / "char" / ("226:" + num) / "device";
+    if (!fs::is_directory(dev, ec) || ec) return {};
+    const fs::path c = fs::canonical(dev, ec);
+    return ec ? fs::path() : c;
+}
+
 std::vector<GpuInfo> discover_amd_gpus(const fs::path& dev, const fs::path& sys) {
     static const std::regex render_re("^renderD[0-9]{1,3}$");
     constexpr unsigned kDrmMajor = 226;

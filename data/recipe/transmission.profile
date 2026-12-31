@@ -11,7 +11,8 @@
 # GTK4 on musl). The cli/daemon/remote binaries ride along so a `-- transmission-cli ...` override or a
 # `--debug` shell can drive the same config and downloads without another install. i3wm provides the
 # `i3` binary the auto display's nested-Xephyr (X11) branch starts inside the sandbox; unused on Wayland.
-[dep]
+[recipe]
+shared = no
 description = Transmission (GTK4 GUI plus cli/daemon/remote) and i3 for the nested-X11 display branch
 os = alpine-3.24-gui
 packages = transmission-gtk transmission-cli transmission-daemon transmission-remote i3wm

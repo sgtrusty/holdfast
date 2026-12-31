@@ -12,7 +12,7 @@ os          = alpine-3.24-dev
 command     = crush
 cwd         = ask
 
-[deps]
+[recipes]
 use = crush
 
 [home]

@@ -12,7 +12,7 @@ os          = alpine-3.24-dev
 command     = kilo
 cwd         = ask
 
-[deps]
+[recipes]
 use = kilocode
 
 [home]

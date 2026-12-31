@@ -359,24 +359,20 @@ Profile parse_profile(const std::string& text, const std::string& o) {
             } else bad(l, o, "unknown key");
         } else if (s == "bundle") {
             if (k == "provision")
-                bad(l, o, "moved out of profiles: write each install step as data/dep/NAME.profile and list it under [deps] use = NAME");
+                bad(l, o, "moved out of profiles: write each install step as data/recipe/NAME.profile and list it under [recipes] use = NAME");
             else if (k == "id" || k == "alpine_version" || k == "alpine_mirror" || k == "alpine_sha256" || k == "packages")
                 bad(l, o, "moved out of profiles: declare the OS setup once in data/os/NAME.profile (kind = bundle) and set [profile] os = NAME");
             else bad(l, o, "unknown key");
-        } else if (s == "deps") {
+        } else if (s == "recipes") {
             if (k == "use") {
                 Strings names;
                 append_words(names, v);
-                for (auto& n : names) if (!valid_data_name(n)) bad(l, o, "invalid dep name: " + n);
-                p.dep_use.insert(p.dep_use.end(), names.begin(), names.end());
+                for (auto& n : names) if (!valid_data_name(n)) bad(l, o, "invalid recipe name: " + n);
+                p.recipe_use.insert(p.recipe_use.end(), names.begin(), names.end());
             } else bad(l, o, "unknown key");
-        } else if (s == "artifacts") {
-            if (k == "use") {
-                Strings names;
-                append_words(names, v);
-                for (auto& n : names) if (!valid_data_name(n)) bad(l, o, "invalid artifact name: " + n);
-                p.artifact_use.insert(p.artifact_use.end(), names.begin(), names.end());
-            } else bad(l, o, "unknown key");
+        } else if (s == "deps" || s == "artifacts") {
+            throw ProfileError(cat(o, ":", l.no, ": [", s, "] was replaced by [recipes] use = NAME; data/recipe recipes declare "
+                              "shared = yes|no"));
         } else {
             throw ProfileError(cat(o, ":", l.no, ": unknown section [", s, "]"));
         }

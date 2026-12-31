@@ -12,7 +12,7 @@ os          = alpine-3.24-dev
 command     = forge
 cwd         = ask
 
-[deps]
+[recipes]
 use = forgecode
 
 [home]

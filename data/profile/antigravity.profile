@@ -12,7 +12,7 @@ os          = debian-13-cli
 command     = agy
 cwd         = ask
 
-[deps]
+[recipes]
 use = antigravity
 
 [home]

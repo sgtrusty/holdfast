@@ -10,7 +10,7 @@ gaps in `docs/DEFERRED.md`. The things most worth knowing before you rely on it:
 - `[clipboard] mode = text` lets the sandbox *set* your host clipboard (not read it). Control characters are stripped by default (`sanitize = yes`).
 - `[clipboard] mode = image` additionally lets it *read an image* (PNG only, never text) from your host clipboard, on demand.
 - The `.git` guard protects history and hooks of repos that exist at launch. It does not stop the sandbox from writing a hostile `Makefile`/`.envrc`/IDE task that *you* later run outside.
-- Installing a bundle's packages (`apk add` or `apt-get`, writable userland, userns-root) and its `data/dep` recipes (ordinary runs of the profile, with the network each recipe declares, usually `pasta`) trusts the packages in the `data/os` file and every command in the recipes you `use`.
+- Installing a bundle's packages (`apk add` or `apt-get`, writable userland, userns-root) and its `data/recipe` recipes (ordinary runs of the profile, with the network each recipe declares, usually `pasta`) trusts the packages in the `data/os` file and every command in the recipes you `use`.
 - The Alpine hash comes from the same mirror as the tarball (integrity, not authenticity). Pin `alpine_sha256` in the `data/os` file for real supply-chain assurance.
 - bwrap is not a VM: kernel bugs reachable through the syscall surface apply. A default seccomp denylist (`bpf`, `io_uring`, `mount`, `keyctl`, `userfaultfd`, `TIOCSTI`, ...) is on unless the profile says `seccomp = none` or supplies its own `.bpf`. It is a denylist, not a full syscall allowlist.
 - `net = wireguard` uses `sudo` for the network setup only (see `docs/NETWORK.md`): the sandboxed program never has root, and holdfast revokes the sudo ticket it created when it exits. The ticket is live while the sandbox runs, because teardown needs it.
@@ -24,11 +24,12 @@ gaps in `docs/DEFERRED.md`. The things most worth knowing before you rely on it:
   host CPU/RAM/process count through cgroup v2; `[limits] memlock = SIZE` (or the host config default) applies a finite
   `RLIMIT_MEMLOCK` to the sandbox child and requires the host hard limit to be at least that value (PAM/`limits.conf`
   or service manager; never "unlimited" by default, and `ulimit -l` cannot raise a finite hard limit). On a real
-  interactive run below that hard limit, holdfast can offer a one-run `sudo prlimit`/`setpriv` fallback that changes
-  only the sandbox process tree and revokes the sudo ticket; non-interactive runs still fail closed. `print`/`check`/`run`
+  interactive run below that hard limit, holdfast can offer a one-run `sudo -k prlimit`/`setpriv` fallback (asked only
+  for the final sandbox, after builds; no cached sudo ticket is created or kept) that changes only the sandbox process
+  tree; non-interactive runs still fail closed. `print`/`check`/`run`
   fail closed if cgroup limits are requested and neither a delegated cgroup v2 tree nor `systemd-run --user` is
   available. Full GPU isolation needs a microVM/VFIO profile (planned).
-- Profiles and `data/dep` recipes are trusted code: `wm` lines and recipe `run` lines are shell run for you. Never use one you did not read.
+- Profiles and `data/recipe` recipes are trusted code: `wm` lines and recipe `run` lines are shell run for you. Never use one you did not read.
 
 ## Exit codes
 

@@ -83,20 +83,22 @@ int main() {
 
     test("profile parser", [] {
         Profile p = parse_profile("[profile]\nname=x\ncommand = a 'b c'  # trailing\nmode=bundle\n[fs]\nro_try = /a => /b\nrw = $HOME/p\n"
-                                  "[env]\nset = K=V=W\n[network]\nmode=wireguard\nsubnet=7\n[deps]\nuse = a b\nuse = c\n", "t");
+                                  "[env]\nset = K=V=W\n[network]\nmode=wireguard\nsubnet=7\n[recipes]\nuse = a b\nuse = c\n", "t");
         CHECK(p.root == RootMode::Bundle);
         CHECK((p.command == Strings{"a", "b c"}));
         CHECK(p.mounts.size() == 2 && p.mounts[0].optional && !p.mounts[0].rw && p.mounts[0].dst == "/b" && p.mounts[1].rw);
         CHECK(p.env_set.at(0).second == "V=W");
         CHECK(p.net == NetMode::Wireguard && p.subnet_octet == 7);
-        CHECK((p.dep_use == Strings{"a", "b", "c"}));
+        CHECK((p.recipe_use == Strings{"a", "b", "c"}));
         Profile f = parse_profile("[fonts]\nallow = liberation dejavu\n", "t");
         CHECK(!f.font_fallback_any && (f.font_families == Strings{"liberation", "dejavu"}));   // fail closed unless asked
         CHECK(parse_profile("[fonts]\nallow = liberation\nfallback = any\n", "t").font_fallback_any);
         THROWS(ProfileError, parse_profile("[fonts]\nallow = liberation\nfallback = maybe\n", "t"));
-        THROWS(ProfileError, parse_profile("[bundle]\nprovision = echo a\n", "t"));        // install steps live in data/dep now
-        THROWS(ProfileError, parse_profile("[deps]\nuse = ../evil\n", "t"));
-        THROWS(ProfileError, parse_profile("[deps]\nbogus = x\n", "t"));
+        THROWS(ProfileError, parse_profile("[bundle]\nprovision = echo a\n", "t"));        // install steps live in data/recipe now
+        THROWS(ProfileError, parse_profile("[deps]\nuse = a\n", "t"));                     // old sections point at [recipes]
+        THROWS(ProfileError, parse_profile("[artifacts]\nuse = a\n", "t"));
+        THROWS(ProfileError, parse_profile("[recipes]\nuse = ../evil\n", "t"));
+        THROWS(ProfileError, parse_profile("[recipes]\nbogus = x\n", "t"));
         THROWS(ProfileError, parse_profile("[profile]\nbogus=1\n", "t"));
         THROWS(ProfileError, parse_profile("[nope]\na=1\n", "t"));
         THROWS(ProfileError, parse_profile("a=1\n", "t"));
@@ -168,6 +170,13 @@ int main() {
         p.check_bind(st / "deps/pkg/root/etc", false);                         // the generated dep layer is the exception
         THROWS(PolicyError, p.check_bind(st / "deps/pkg/root/etc", true));     // and never read-write
         THROWS(PolicyError, p.check_bind(st / "home", false));                 // the rest of the data dir stays denied
+        // An internal artifact build cache may be mounted rw, but only its own root and never another data path.
+        const fs::path cache = u.home / ".local/share/holdfast/cache/artifacts/toy";
+        fs::create_directories(cache.parent_path());
+        p.allow_rw(cache);
+        p.check_bind(cache, true);
+        THROWS(PolicyError, p.check_bind(u.home / ".local/share/holdfast/profiles", true));
+        THROWS(PolicyError, p.check_bind("/usr/lib/x", true));                 // generated roots never allow system paths
         fs::remove_all(d);
     });
 
@@ -576,9 +585,9 @@ int main() {
             write_file(d + "/os/alpine-x.profile",
                        "[os]\nkind = bundle\nalpine_version = 3.24.3\nalpine_sha256 = " + std::string(64, 'a') + "\npackages = git curl\n", 0644);
             write_file(d + "/os/alpine-y.profile", "[os]\nkind = bundle\nalpine_version = 3.23.0\npackages = git curl\n", 0644);
-            fs::create_directories(d + "/dep");
-            write_file(d + "/dep/hello.profile", "[dep]\ndescription = says hello\nos = alpine-x\nneeds = sh\n[install]\nrun = echo hello > \"$HOME/hello\"\n", 0644);
-            write_file(d + "/dep/wrongos.profile", "[dep]\nos = alpine-y\n[install]\nrun = true\n", 0644);
+            fs::create_directories(d + "/recipe");
+            write_file(d + "/recipe/hello.profile", "[recipe]\ndescription = says hello\nos = alpine-x\nshared = no\nneeds = sh\n[build]\nrun = echo hello > \"$HOME/hello\"\n", 0644);
+            write_file(d + "/recipe/wrongos.profile", "[recipe]\nos = alpine-y\nshared = no\n[build]\nrun = true\n", 0644);
         }
         ~DataRoot() { std::error_code ec; fs::remove_all(d, ec); }
     };
@@ -594,46 +603,53 @@ int main() {
         THROWS(ProfileError, parse_os("[os]\nkind = host\nid = a\nalpine_version = 3\n", "t", "x"));
         THROWS(ProfileError, parse_os("[os]\nkind = host\nid = a\n[files.x86_64.b]\nbind = rel\n", "t", "x"));
         THROWS(ProfileError, parse_os("[os]\nkind = bundle\nalpine_sha256 = zz\n", "t", "x"));
-        DepRecipe dr = parse_dep("[dep]\nos = alp\ndescription = d\nneeds = go git\n[install]\nrun = a\nrun = b $HOME\n", "t", "x");
+        // unified recipes: one parser, shared = yes|no is the scope flag
+        Recipe dr = parse_recipe("[recipe]\nos = alp\ndescription = d\nshared = no\nneeds = go git\n[build]\nrun = a\nrun = b $HOME\n", "t", "x");
         CHECK((dr.needs == Strings{"go", "git"}) && (dr.run == Strings{"a", "b $HOME"}) && !dr.digest.empty());
-        CHECK(dr.os == "alp" && dr.net == NetMode::None);                                  // restrictive default: no network unless declared
-        const std::string base = "[dep]\nos = alp\n";
-        CHECK(parse_dep(base + "[install]\nrun = a\n", "t", "x").digest != parse_dep(base + "[install]\nrun = b\n", "t", "x").digest);   // edits are detectable
-        CHECK(parse_dep(base + "needs = go\n[install]\nrun = a\n", "t", "x").digest != parse_dep(base + "[install]\nrun = a\n", "t", "x").digest);
-        CHECK(parse_dep(base + "[network]\nmode = pasta\n[install]\nrun = a\n", "t", "x").net == NetMode::Pasta);
-        CHECK(parse_dep(base + "[network]\nmode = pasta\n[install]\nrun = a\n", "t", "x").digest != parse_dep(base + "[install]\nrun = a\n", "t", "x").digest);
-        CHECK(parse_dep("[dep]\nos = other\n[install]\nrun = a\n", "t", "x").digest != parse_dep(base + "[install]\nrun = a\n", "t", "x").digest);
-        // packages mode: apk names installed into a copy of the userland, diff becomes the dep
-        DepRecipe pd = parse_dep(base + "packages = a b\n[network]\nmode = pasta\n", "t", "x");
+        CHECK(dr.os == "alp" && dr.net == NetMode::None && !dr.shared && !dr.cache);       // restrictive defaults
+        const std::string base = "[recipe]\nos = alp\nshared = no\n";
+        CHECK(parse_recipe(base + "[build]\nrun = a\n", "t", "x").digest != parse_recipe(base + "[build]\nrun = b\n", "t", "x").digest);   // edits are detectable
+        CHECK(parse_recipe(base + "needs = go\n[build]\nrun = a\n", "t", "x").digest != parse_recipe(base + "[build]\nrun = a\n", "t", "x").digest);
+        CHECK(parse_recipe(base + "[network]\nmode = pasta\n[build]\nrun = a\n", "t", "x").net == NetMode::Pasta);
+        CHECK(parse_recipe(base + "[network]\nmode = pasta\n[build]\nrun = a\n", "t", "x").digest != parse_recipe(base + "[build]\nrun = a\n", "t", "x").digest);
+        CHECK(parse_recipe("[recipe]\nos = other\nshared = no\n[build]\nrun = a\n", "t", "x").digest != parse_recipe(base + "[build]\nrun = a\n", "t", "x").digest);
+        // packages mode: apk names installed into a copy of the userland, diff becomes a read-only layer
+        Recipe pd = parse_recipe(base + "packages = a b\n[network]\nmode = pasta\n", "t", "x");
         CHECK((pd.packages == Strings{"a", "b"}) && pd.run.empty());
-        CHECK(pd.digest != parse_dep(base + "[network]\nmode = pasta\n[install]\nrun = a\n", "t", "x").digest);   // packages is part of the digest
-        CHECK((parse_dep(base + "packages = a\npackages = b\n[network]\nmode = pasta\n", "t", "x").packages == Strings{"a", "b"}));
-        THROWS(ProfileError, parse_dep(base + "packages = a\n[network]\nmode = pasta\n[install]\nrun = b\n", "t", "x"));  // both: no
-        THROWS(ProfileError, parse_dep(base + "packages = a\n[install]\nrun = b\n", "t", "x"));                            // packages needs pasta
-        THROWS(ProfileError, parse_dep(base + "packages = ../a\n[network]\nmode = pasta\n", "t", "x"));                     // names, not paths
-        THROWS(ProfileError, parse_dep("[install]\nrun = a\n", "t", "x"));                  // os is required: musl vs glibc matters
-        THROWS(ProfileError, parse_dep(base + "description = nothing to run\n", "t", "x"));
-        THROWS(ProfileError, parse_dep(base + "[install]\nbogus = a\n", "t", "x"));
-        THROWS(ProfileError, parse_dep(base + "needs = ../x\n[install]\nrun = a\n", "t", "x"));
-        THROWS(ProfileError, parse_dep(base + "[install]\nrun = a\n[other]\nk = v\n", "t", "x"));
-        THROWS(ProfileError, parse_dep(base + "name = other\n[install]\nrun = a\n", "t", "x"));
-        THROWS(ProfileError, parse_dep(base + "[network]\nmode = host\n[install]\nrun = a\n", "t", "x"));   // host shares abstract sockets
-        THROWS(ProfileError, parse_dep(base + "[network]\nmode = wireguard\n[install]\nrun = a\n", "t", "x"));
-        THROWS(ProfileError, parse_dep("[dep]\nos = ../x\n[install]\nrun = a\n", "t", "x"));
-        // artifacts: a read-only shared data directory built once in a bundle sandbox
-        ArtifactRecipe ar = parse_artifact("[artifact]\ndescription = d\nos = alp\nneeds = python3\n[network]\nmode = pasta\n[build]\nrun = a\nrun = b $ARTIFACT_DIR\n", "t", "x");
-        CHECK(ar.os == "alp" && ar.net == NetMode::Pasta && (ar.needs == Strings{"python3"}) && ar.run.size() == 2 && !ar.digest.empty());
-        CHECK(parse_artifact("[artifact]\nos = alp\n[build]\nrun = a\n", "t", "x").digest != parse_artifact("[artifact]\nos = alp\n[build]\nrun = b\n", "t", "x").digest);
-        CHECK(parse_artifact("[artifact]\nos = alp\n[build]\nrun = a\n", "t", "x").digest != parse_artifact("[artifact]\nos = alp\n[network]\nmode = pasta\n[build]\nrun = a\n", "t", "x").digest);
-        CHECK(parse_artifact("[artifact]\nos = alp\n[build]\nrun = a\n", "t", "x").digest != parse_artifact("[artifact]\nos = other\n[build]\nrun = a\n", "t", "x").digest);
-        THROWS(ProfileError, parse_artifact("[artifact]\nos = alp\n", "t", "x"));              // needs a build step
-        THROWS(ProfileError, parse_artifact("[artifact]\n[build]\nrun = a\n", "t", "x"));       // needs an os
-        THROWS(ProfileError, parse_artifact("[artifact]\nos = ../alp\n[build]\nrun = a\n", "t", "x"));
-        THROWS(ProfileError, parse_artifact("[artifact]\nos = alp\n[build]\nrun = a\ntool = x\n", "t", "x"));
-        THROWS(ProfileError, parse_artifact("[artifact]\nos = alp\n[network]\nmode = host\n[build]\nrun = a\n", "t", "x"));
-        THROWS(ProfileError, parse_artifact("[artifact]\nos = alp\n[build]\nrun = a\n[other]\nk = v\n", "t", "x"));
-        THROWS(ProfileError, parse_artifact("[artifact]\nos = alp\n[build]\nrun = \n", "t", "x"));
-        THROWS(ProfileError, parse_artifact("[artifact]\nos = alp\n[build]\nrun = a\nname = other\n", "t", "x"));
+        CHECK(pd.digest != parse_recipe(base + "[network]\nmode = pasta\n[build]\nrun = a\n", "t", "x").digest);   // packages is part of the digest
+        CHECK((parse_recipe(base + "packages = a\npackages = b\n[network]\nmode = pasta\n", "t", "x").packages == Strings{"a", "b"}));
+        THROWS(ProfileError, parse_recipe(base + "packages = a\n[network]\nmode = pasta\n[build]\nrun = b\n", "t", "x"));  // both: no
+        THROWS(ProfileError, parse_recipe(base + "packages = a\n[build]\nrun = b\n", "t", "x"));                            // packages needs pasta
+        THROWS(ProfileError, parse_recipe(base + "packages = ../a\n[network]\nmode = pasta\n", "t", "x"));                  // names, not paths
+        THROWS(ProfileError, parse_recipe("[recipe]\nshared = no\n[build]\nrun = a\n", "t", "x"));                  // os is required: musl vs glibc matters
+        THROWS(ProfileError, parse_recipe("[recipe]\nos = alp\n[build]\nrun = a\n", "t", "x"));                     // shared is required: no implicit scope
+        THROWS(ProfileError, parse_recipe(base + "description = nothing to run\n", "t", "x"));
+        THROWS(ProfileError, parse_recipe(base + "[build]\nbogus = a\n", "t", "x"));
+        THROWS(ProfileError, parse_recipe(base + "needs = ../x\n[build]\nrun = a\n", "t", "x"));
+        THROWS(ProfileError, parse_recipe(base + "[build]\nrun = a\n[other]\nk = v\n", "t", "x"));
+        THROWS(ProfileError, parse_recipe(base + "name = other\n[build]\nrun = a\n", "t", "x"));
+        THROWS(ProfileError, parse_recipe(base + "[network]\nmode = host\n[build]\nrun = a\n", "t", "x"));   // host shares abstract sockets
+        THROWS(ProfileError, parse_recipe(base + "[network]\nmode = wireguard\n[build]\nrun = a\n", "t", "x"));
+        THROWS(ProfileError, parse_recipe("[recipe]\nos = ../x\nshared = no\n[build]\nrun = a\n", "t", "x"));
+        THROWS(ProfileError, parse_recipe(base + "cache = yes\n[build]\nrun = a\n", "t", "x"));      // cache belongs to shared outputs
+        THROWS(ProfileError, parse_recipe(base + "tool = .local/bin\npackages = x\n[network]\nmode = pasta\n", "t", "x"));
+        // shared = yes: a read-only output built once in a clean bundle sandbox
+        Recipe ar = parse_recipe("[recipe]\ndescription = d\nos = alp\nshared = yes\ncache = yes\nneeds = python3\n[network]\nmode = pasta\n[build]\nrun = a\nrun = b $ARTIFACT_DIR\n", "t", "x");
+        CHECK(ar.os == "alp" && ar.net == NetMode::Pasta && ar.shared && ar.cache && (ar.needs == Strings{"python3"}) && ar.run.size() == 2 && !ar.digest.empty());
+        CHECK(parse_recipe("[recipe]\nos = alp\nshared = yes\n[build]\nrun = a\n", "t", "x").digest != parse_recipe("[recipe]\nos = alp\nshared = yes\n[build]\nrun = b\n", "t", "x").digest);
+        CHECK(parse_recipe("[recipe]\nos = alp\nshared = yes\n[build]\nrun = a\n", "t", "x").digest != parse_recipe("[recipe]\nos = alp\nshared = yes\n[network]\nmode = pasta\n[build]\nrun = a\n", "t", "x").digest);
+        CHECK(parse_recipe("[recipe]\nos = alp\nshared = yes\n[build]\nrun = a\n", "t", "x").digest != parse_recipe("[recipe]\nos = other\nshared = yes\n[build]\nrun = a\n", "t", "x").digest);
+        THROWS(ProfileError, parse_recipe("[recipe]\nos = alp\nshared = yes\n", "t", "x"));              // needs a build step
+        THROWS(ProfileError, parse_recipe("[recipe]\nshared = yes\n[build]\nrun = a\n", "t", "x"));      // needs an os
+        THROWS(ProfileError, parse_recipe("[recipe]\nos = ../alp\nshared = yes\n[build]\nrun = a\n", "t", "x"));
+        THROWS(ProfileError, parse_recipe("[recipe]\nos = alp\nshared = yes\ntool = x\n[build]\nrun = a\n", "t", "x"));  // tool is home-only
+        THROWS(ProfileError, parse_recipe("[recipe]\nos = alp\nshared = yes\npackages = x\n[network]\nmode = pasta\n", "t", "x"));
+        THROWS(ProfileError, parse_recipe("[recipe]\nos = alp\nshared = yes\n[network]\nmode = host\n[build]\nrun = a\n", "t", "x"));
+        THROWS(ProfileError, parse_recipe("[recipe]\nos = alp\nshared = yes\n[build]\nrun = a\n[other]\nk = v\n", "t", "x"));
+        THROWS(ProfileError, parse_recipe("[recipe]\nos = alp\nshared = yes\n[build]\nrun = \n", "t", "x"));
+        THROWS(ProfileError, parse_recipe("[recipe]\nos = alp\nshared = yes\n[build]\nrun = a\nname = other\n", "t", "x"));
+        THROWS(ProfileError, parse_recipe("[dep]\nos = alp\n[install]\nrun = a\n", "t", "x"));          // replaced by [recipe]
+        THROWS(ProfileError, parse_recipe("[artifact]\nos = alp\n[build]\nrun = a\n", "t", "x"));
         CHECK(is_exact_alpine_release("3.24.3") && is_exact_alpine_release("v3.24.3"));
         CHECK(!is_exact_alpine_release("latest-stable") && !is_exact_alpine_release("v3.24") && !is_exact_alpine_release("edge") && !is_exact_alpine_release(""));
         std::string branch;
@@ -657,9 +673,9 @@ int main() {
         User u = fake_user(); u.home = d + "/home"; fs::create_directories(u.home);
         u.runtime_dir = d + "/run";
         Policy pol(u, {});
-        Profile p = parse_profile("[profile]\nname=b\nmode=bundle\ncommand=sh\nos=alpine-x\n[deps]\nuse = pkg\n", "t");
-        DepRecipe dr = parse_dep("[dep]\nos = alpine-x\npackages = x\n[network]\nmode = pasta\n", "o", "pkg");
-        p.deps = {dr};                                                        // build_plan reads deps directly
+        Profile p = parse_profile("[profile]\nname=b\nmode=bundle\ncommand=sh\nos=alpine-x\n[recipes]\nuse = pkg\n", "t");
+        Recipe dr = parse_recipe("[recipe]\nos = alpine-x\nshared = no\npackages = x\n[network]\nmode = pasta\n", "o", "pkg");
+        p.recipes = {dr};                                                     // build_plan reads recipes directly
         PlanCtx c; c.user = u; c.paths = make_paths(u, "b", "alpine-x");
         c.paths.data = d + "/data"; c.paths.home = d + "/data/home"; c.paths.state = d + "/data/profiles/b";
         c.paths.rootfs = d + "/rootfs"; c.paths.bundle = d + "/rootfs";
@@ -777,52 +793,52 @@ int main() {
     test("data files: bundle profiles take the OS file, sharing and integrity", [] {
         DataRoot r;
         const std::string a = "[profile]\nname=one\nmode=bundle\ncommand=sh\nos=alpine-x\n";
-        Profile p = parse_profile(a, "t"), q = parse_profile("[profile]\nname=two\nmode=bundle\ncommand=sh\nos=alpine-x\n[deps]\nuse = hello hello\n", "t");
+        Profile p = parse_profile(a, "t"), q = parse_profile("[profile]\nname=two\nmode=bundle\ncommand=sh\nos=alpine-x\n[recipes]\nuse = hello hello\n", "t");
         Profile y = parse_profile("[profile]\nname=three\nmode=bundle\ncommand=sh\nos=alpine-y\n", "t");
         for (Profile* x : {&p, &q, &y}) resolve_profile_data(*x, {r.d});
         CHECK(p.alpine_version == "3.24.3" && p.alpine_sha256 == std::string(64, 'a') && p.os_packages == (Strings{"git", "curl"}) && p.bundle_id == "alpine-x");
         User u = fake_user();
         Paths pa = make_paths(u, p.name, p.bundle_id), pb = make_paths(u, q.name, q.bundle_id);
         CHECK(pa.rootfs == pb.rootfs && pa.home != pb.home);                               // userland shared, $HOME never
-        CHECK(bundle_spec(p) == bundle_spec(q) && bundle_spec(p) != bundle_spec(y));       // deps are per profile; version/packages are the OS's
-        CHECK(p.deps.empty() && q.deps.size() == 1 && q.deps[0].name == "hello");          // duplicates in `use` install once
-        CHECK(q.deps[0].needs == Strings{"sh"} && q.deps[0].run.size() == 1 && !q.deps[0].digest.empty());
-        CHECK(dep_stamp(q, q.deps[0]) == dep_stamp(q, q.deps[0]));
+        CHECK(bundle_spec(p) == bundle_spec(q) && bundle_spec(p) != bundle_spec(y));       // local recipes are per profile; version/packages are the OS's
+        CHECK(p.recipes.empty() && q.recipes.size() == 1 && q.recipes[0].name == "hello"); // duplicates in `use` install once
+        CHECK(q.recipes[0].needs == Strings{"sh"} && q.recipes[0].run.size() == 1 && !q.recipes[0].digest.empty());
+        CHECK(local_recipe_stamp(q, q.recipes[0]) == local_recipe_stamp(q, q.recipes[0]));
         Profile other_home = q;
         other_home.fake_user = "someone-else";
-        CHECK(dep_stamp(q, q.deps[0]) != dep_stamp(other_home, q.deps[0]));                // installed into $HOME: the path is part of the stamp
-        {   // a `packages` dep is a diff over the userland, so its stamp also covers the os spec it was diffed against
-            DepRecipe pd = parse_dep("[dep]\nos = alpine-x\npackages = x\n[network]\nmode = pasta\n", "t", "pkg");
+        CHECK(local_recipe_stamp(q, q.recipes[0]) != local_recipe_stamp(other_home, q.recipes[0]));                // installed into $HOME: the path is part of the stamp
+        {   // a `packages` recipe is a diff over the userland, so its stamp also covers the os spec it was diffed against
+            Recipe pd = parse_recipe("[recipe]\nos = alpine-x\nshared = no\npackages = x\n[network]\nmode = pasta\n", "t", "pkg");
             Profile other_os = p; other_os.os_packages = {"git", "curl", "extra"};
-            CHECK(dep_stamp(p, pd) != dep_stamp(other_os, pd));                            // different os packages => re-diff
-            DepRecipe pd2 = q.deps[0]; pd2.packages = {"x"}; pd2.run.clear(); pd2.net = NetMode::Pasta;
+            CHECK(local_recipe_stamp(p, pd) != local_recipe_stamp(other_os, pd));                            // different os packages => re-diff
+            Recipe pd2 = q.recipes[0]; pd2.packages = {"x"}; pd2.run.clear(); pd2.net = NetMode::Pasta;
             pd2.digest = sha256_str("pkg|pasta|x||");                                      // digest is internal: keep consistent
-            CHECK(dep_stamp(q, pd2) == dep_stamp(q, pd2));
+            CHECK(local_recipe_stamp(q, pd2) == local_recipe_stamp(q, pd2));
         }
-        Profile host = parse_profile("[profile]\nname=h\ncommand=sh\n[deps]\nuse = hello\n", "t");   // mode = host
+        Profile host = parse_profile("[profile]\nname=h\ncommand=sh\n[recipes]\nuse = hello\n", "t");   // mode = host
         THROWS(ProfileError, resolve_profile_data(host, {r.d}));                           // nothing writable to install into
-        CHECK(q.deps[0].os == "alpine-x" && q.deps[0].net == NetMode::None);              // taken from the recipe, not assumed
-        {   // a dep is the using profile with ONLY the documented overrides: identity, seccomp, terminal, os, home stay the profile's
+        CHECK(q.recipes[0].os == "alpine-x" && q.recipes[0].net == NetMode::None);              // taken from the recipe, not assumed
+        {   // a local recipe is the using profile with ONLY the documented overrides: identity, seccomp, terminal, os, home stay the profile's
             Profile busy = q;
             busy.net = NetMode::Wireguard; busy.cwd = CwdMode::Yes; busy.display = parse_display("[display]\nserver = xephyr\nwm = i3\n", "o", "d"); busy.display_use = "d"; busy.allow_host_display = true; busy.audio = AudioMode::Pulse;
-            busy.clipboard_out = true; busy.seccomp = "none"; busy.terminal = TermMode::Passthrough; busy.dep_use = {"hello"};
-            busy.camera = CameraMode::V4l2; busy.gpu = GpuMode::Amdgpu; busy.gpu_allow_host_network = true; busy.artifact_use = {"toy"};
+            busy.clipboard_out = true; busy.seccomp = "none"; busy.terminal = TermMode::Passthrough; busy.recipe_use = {"hello"};
+            busy.camera = CameraMode::V4l2; busy.gpu = GpuMode::Amdgpu; busy.gpu_allow_host_network = true;
             busy.limits.memory_bytes = 1ull << 30; busy.limits.cpus = 1; busy.limits.pids = 64;
             busy.screencast = ScreencastMode::Portal;
-            DepRecipe pasta = q.deps[0];
+            Recipe pasta = q.recipes[0];
             pasta.net = NetMode::Pasta;
-            Profile dp = dep_profile(busy, pasta);
+            Profile dp = local_recipe_profile(busy, pasta);
             CHECK(dp.net == NetMode::Pasta && dp.cwd == CwdMode::None && !dp.display && dp.display_use.empty() && !dp.allow_host_display);
-            CHECK(dp.audio == AudioMode::None && !dp.clipboard_out && dp.dep_use.empty() && dp.deps.empty());
-            CHECK(dp.camera == CameraMode::None && dp.gpu == GpuMode::None && dp.screencast == ScreencastMode::None && dp.artifact_use.empty());       // an install sees neither
+            CHECK(dp.audio == AudioMode::None && !dp.clipboard_out && dp.recipe_use.empty() && dp.recipes.empty());
+            CHECK(dp.camera == CameraMode::None && dp.gpu == GpuMode::None && dp.screencast == ScreencastMode::None);       // an install sees neither
             CHECK(!dp.gpu_allow_host_network && dp.limits.empty());                             // an install is not limited by the workload's GPU caps
             CHECK(dp.seccomp == "none" && dp.terminal == TermMode::Passthrough);              // inherited from the profile, not forced
             CHECK(dp.name == busy.name && dp.fake_user == busy.fake_user && dp.os == busy.os && dp.bundle_id == busy.bundle_id && dp.root == RootMode::Bundle);
         }
-        Profile wrong = parse_profile("[profile]\nname=w\nmode=bundle\ncommand=sh\nos=alpine-x\n[deps]\nuse = wrongos\n", "t");
+        Profile wrong = parse_profile("[profile]\nname=w\nmode=bundle\ncommand=sh\nos=alpine-x\n[recipes]\nuse = wrongos\n", "t");
         THROWS(ProfileError, resolve_profile_data(wrong, {r.d}));                          // built for another userland: would not run here
-        Profile nodep = parse_profile("[profile]\nname=n\nmode=bundle\ncommand=sh\nos=alpine-x\n[deps]\nuse = nosuchdep\n", "t");
-        THROWS(ProfileError, resolve_profile_data(nodep, {r.d}));                          // unknown dep: fail closed
+        Profile nodep = parse_profile("[profile]\nname=n\nmode=bundle\ncommand=sh\nos=alpine-x\n[recipes]\nuse = nosuchdep\n", "t");
+        THROWS(ProfileError, resolve_profile_data(nodep, {r.d}));                          // unknown recipe: fail closed
         THROWS(Error, make_paths(u, "x", "../escape"));
         THROWS(Error, bundle_ensure(p, u, pa, false, true));                               // print/check never download: nothing set up yet
         THROWS(ProfileError, parse_profile("[bundle]\nalpine_version = 3.24.3\n", "t"));   // moved to data/os
@@ -935,11 +951,11 @@ int main() {
         p.net_internet = false;
         p.net_connect_ports = {55432};
         p.net_publish_ports = {8090};
-        DepRecipe dep = parse_dep("[dep]\nos = alpine-x\n[network]\nmode = pasta\n[install]\nrun = a\n", "t", "x");
-        CHECK(dep_profile(p, dep).net_allow.empty() && !dep_profile(p, dep).net_lan && dep_profile(p, dep).net_internet &&
-              dep_profile(p, dep).net_connect_ports.empty() && dep_profile(p, dep).net_publish_ports.empty());   // install steps: internet, no LAN/host loopback/publish
+        Recipe dep = parse_recipe("[recipe]\nos = alpine-x\nshared = no\n[network]\nmode = pasta\n[build]\nrun = a\n", "t", "x");
+        CHECK(local_recipe_profile(p, dep).net_allow.empty() && !local_recipe_profile(p, dep).net_lan && local_recipe_profile(p, dep).net_internet &&
+              local_recipe_profile(p, dep).net_connect_ports.empty() && local_recipe_profile(p, dep).net_publish_ports.empty());   // install steps: internet, no LAN/host loopback/publish
         dep.net = NetMode::None;
-        CHECK(dep_profile(p, dep).net_allow.empty());
+        CHECK(local_recipe_profile(p, dep).net_allow.empty());
         if (fs::is_directory("data/profile")) {
             const Strings forges = {"github.com", "codeberg.org", "gitlab.com", "git.sr.ht"};
             for (const char* n : {"lazygit", "lazygit-dev"})
@@ -1217,20 +1233,20 @@ int main() {
 #else
         CHECK(!toolimg_enabled());
 #endif
-        // a run-recipe declaring tool dirs is shareable; a `packages` dep or a run-recipe without tool dirs is not
-        Profile r = parse_profile("[profile]\nname=t\nmode=bundle\nos=alpine-x\ncommand=sh\n[deps]\nuse = r p\n", "t");
-        DepRecipe run = parse_dep("[dep]\nos = alpine-x\n[install]\nrun = echo hi\ntool = .local/bin\n[network]\nmode = pasta\n", "o", "r");
-        DepRecipe run2 = parse_dep("[dep]\nos = alpine-x\n[install]\nrun = echo hi\n[network]\nmode = pasta\n", "o", "r2");
-        DepRecipe pkg = parse_dep("[dep]\nos = alpine-x\npackages = x\n[network]\nmode = pasta\n", "o", "p");
-        CHECK(is_tool_dep(run) && !is_tool_dep(run2) && !is_tool_dep(pkg));
-        r.deps = {run, run2, pkg};
-        CHECK(has_tool_deps(r));
-        r.deps = {run2, pkg};
-        CHECK(!has_tool_deps(r));                                             // nothing declares tool dirs
-        r.deps = {run, pkg};
+        // a local run-recipe declaring tool dirs is shareable; a `packages` recipe or a run-recipe without tool dirs is not
+        Profile r = parse_profile("[profile]\nname=t\nmode=bundle\nos=alpine-x\ncommand=sh\n[recipes]\nuse = r p\n", "t");
+        Recipe run = parse_recipe("[recipe]\nos = alpine-x\nshared = no\ntool = .local/bin\n[build]\nrun = echo hi\n[network]\nmode = pasta\n", "o", "r");
+        Recipe run2 = parse_recipe("[recipe]\nos = alpine-x\nshared = no\n[build]\nrun = echo hi\n[network]\nmode = pasta\n", "o", "r2");
+        Recipe pkg = parse_recipe("[recipe]\nos = alpine-x\nshared = no\npackages = x\n[network]\nmode = pasta\n", "o", "p");
+        CHECK(is_tool_recipe(run) && !is_tool_recipe(run2) && !is_tool_recipe(pkg));
+        r.recipes = {run, run2, pkg};
+        CHECK(has_tool_recipes(r));
+        r.recipes = {run2, pkg};
+        CHECK(!has_tool_recipes(r));                                             // nothing declares tool dirs
+        r.recipes = {run, pkg};
         CHECK((tool_dirs(r) == Strings{".local/bin"}));
-        THROWS(ProfileError, parse_dep("[dep]\nos = alpine-x\n[install]\ntool = /abs\nrun = x\n", "o", "b"));
-        THROWS(ProfileError, parse_dep("[dep]\nos = alpine-x\n[install]\ntool = ../x\nrun = x\n", "o", "b"));
+        THROWS(ProfileError, parse_recipe("[recipe]\nos = alpine-x\nshared = no\ntool = /abs\n[build]\nrun = x\n", "o", "b"));
+        THROWS(ProfileError, parse_recipe("[recipe]\nos = alpine-x\nshared = no\ntool = ../x\n[build]\nrun = x\n", "o", "b"));
         User u = fake_user();
         Paths paths = make_paths(u, "t", "alpine-x");
         CHECK(tool_image_path(paths, "t") == paths.data / "profiles" / "t" / "tool.squashfs");
@@ -1332,9 +1348,8 @@ int main() {
         each("data/profile", [](const std::string& t, const std::string& o, const std::string&) { parse_profile(t, o); });
         each("data/lib", [](const std::string& t, const std::string& o, const std::string& n) { parse_lib(t, o, n); });
         each("data/os", [](const std::string& t, const std::string& o, const std::string& n) { parse_os(t, o, n); });
-        each("data/dep", [](const std::string& t, const std::string& o, const std::string& n) { parse_dep(t, o, n); });
+        each("data/recipe", [](const std::string& t, const std::string& o, const std::string& n) { parse_recipe(t, o, n); });
         each("data/display", [](const std::string& t, const std::string& o, const std::string& n) { parse_display(t, o, n); });
-        each("data/artifact", [](const std::string& t, const std::string& o, const std::string& n) { parse_artifact(t, o, n); });
         for (const auto& e : fs::directory_iterator("data/profile")) {                    // every `use =` names a file that ships
             if (e.path().extension() != ".profile") continue;
             Profile q = parse_profile(read_file(e.path()), e.path().string());
@@ -1350,9 +1365,9 @@ int main() {
         Profile lw = parse_profile(read_file("data/profile/librewolf-vpn.profile"), "librewolf-vpn");
         CHECK(lw.disable_userns);                                                         // the browser never gets nested user namespaces
         Profile sq = parse_profile(read_file("data/profile/strata-qwen4.profile"), "strata-qwen4");
-        resolve_profile_data(sq, {"data"});                                               // resolves its artifact recipe + debian-13-python
+        resolve_profile_data(sq, {"data"});                                               // resolves its shared recipe + debian-13-python
         validate_profile(sq, false);
-        CHECK(sq.gpu == GpuMode::Amdgpu && sq.artifacts.size() == 1 && sq.artifacts[0].name == "qwen4-35b-a3b");
+        CHECK(sq.gpu == GpuMode::Amdgpu && sq.recipes.size() == 1 && sq.recipes[0].name == "qwen4-35b-a3b" && sq.recipes[0].shared);
     });
 
     test("doctor: feature evaluation", [] {
@@ -1942,7 +1957,8 @@ int main() {
         CHECK(has_seq(a, {"--dev-bind", kfd.string(), kfd.string()}));
         CHECK(has_seq(a, {"--dev-bind", render.string(), render.string()}));
         CHECK(!has_seq(a, {"--dev-bind", card.string(), card.string()}));             // never a DRM card node
-        CHECK(!has_seq(a, {"--ro-bind", "/sys", "/sys"}) && !has_seq(a, {"--bind", "/sys", "/sys"}));   // never host sysfs
+        CHECK(!has_seq(a, {"--ro-bind", "/sys", "/sys"}) && !has_seq(a, {"--bind", "/sys", "/sys"}));   // never all of host sysfs
+        CHECK(!has_seq(a, {"--ro-bind", "/sys/class/kfd", "/sys/class/kfd"}));
         CHECK(has_seq(a, {"--dir", (d + "/dev/dri")}));
         const auto at = [&](const std::string& w) { return std::find(a.begin(), a.end(), w) - a.begin(); };
         CHECK(at("--dev") < at("--dev-bind") && at("--dir") < at("--dev-bind"));
@@ -1951,6 +1967,15 @@ int main() {
         c.policy = &held;
         const Strings h = build_plan(parse_profile(head + "[gpu]\nmode = amdgpu\n", "t"), c).b.args();
         CHECK(has_seq(h, {"--dev-bind", kfd.string(), kfd.string()}) && !has_seq(h, {"--dev-bind", render.string(), render.string()}));
+        // Only the canonical KFD topology subtree is ever a candidate for read-only exposure.
+        fs::create_directories(d + "/sys/class/kfd/kfd/topology/nodes/0");
+        CHECK(kfd_topology_sysfs(d + "/sys") == fs::canonical(d + "/sys/class/kfd/kfd/topology"));
+        CHECK(kfd_topology_sysfs(d + "/nosys").empty());
+        // libdrm verifies render nodes through /sys/dev/char/226:<minor>/device.
+        fs::create_directories(d + "/sys/dev/char/226:128/device/drm/renderD128");
+        CHECK(drm_pci_sysfs("renderD128", d + "/sys") == fs::canonical(d + "/sys/dev/char/226:128/device"));
+        CHECK(drm_pci_sysfs("renderD999", d + "/sys").empty());
+        CHECK(drm_pci_sysfs("card0", d + "/sys").empty());
         fs::remove_all(d);
     });
 
@@ -1989,11 +2014,10 @@ int main() {
         const std::string mhp = memlock_host_problem(g64, m8, m8);
         CHECK(mhp.find("limits.d") != std::string::npos && mhp.find("ulimit -l unlimited") == std::string::npos);
         CHECK((prlimit_memlock_prefix(g64) == Strings{"prlimit", "--memlock=68719476736:68719476736", "--"}));
-        const Strings fb = memlock_sudo_fallback_argv(fake_user(), g64, false, {"bwrap", "--", "sh"});
-        CHECK(has_seq(fb, {"sudo", "prlimit", "--memlock=68719476736:68719476736", "--", "setpriv", "--reuid=1000",
+        const Strings fb = memlock_sudo_fallback_argv(fake_user(), g64, {"bwrap", "--", "sh"});
+        CHECK(has_seq(fb, {"sudo", "-k", "prlimit", "--memlock=68719476736:68719476736", "--", "setpriv", "--reuid=1000",
                            "--regid=1000", "--init-groups", "--", "bwrap", "--", "sh"}));
-        const Strings fbt = memlock_sudo_fallback_argv(fake_user(), g64, true, {"bwrap", "--", "sh"});
-        CHECK(has_seq(fbt, {"--init-groups", "--", "setsid", "-w", "-c", "--", "bwrap", "--", "sh"}));
+        CHECK(!has_seq(fb, {"setsid", "-w", "-c", "--"}));
         {
             NetnsConfig nc;
             nc.ns_name = "hf-wrap-test";
@@ -2070,34 +2094,33 @@ int main() {
         fs::remove_all(d);
     });
 
-    test("artifacts: resolved once, mounted read-only, dry-run fails closed on missing or stale", [] {
+    test("recipes: shared outputs resolved once, mounted read-only, dry-run fails closed on missing or stale", [] {
         DataRoot r;
-        fs::create_directories(r.d + "/artifact");
-        write_file(r.d + "/artifact/toy.profile",
-                   "[artifact]\ndescription = toy data\nos = alpine-x\n[build]\nrun = mkdir -p \"$ARTIFACT_DIR\" && echo hi > \"$ARTIFACT_DIR/x\"\n", 0644);
-        write_file(r.d + "/artifact/wrongos.profile", "[artifact]\nos = alpine-x\n[build]\nrun = true\n", 0644);
-        Profile p = parse_profile("[profile]\nname=t\nmode=bundle\nos=alpine-x\ncommand=sh\n[artifacts]\nuse = toy toy\n", "t");
+        write_file(r.d + "/recipe/toy.profile",
+                   "[recipe]\ndescription = toy data\nos = alpine-x\nshared = yes\ncache = yes\n[build]\nrun = mkdir -p \"$ARTIFACT_DIR\" && echo hi > \"$ARTIFACT_DIR/x\"\n", 0644);
+        write_file(r.d + "/recipe/wrongos.profile", "[recipe]\nos = alpine-y\nshared = yes\n[build]\nrun = true\n", 0644);
+        Profile p = parse_profile("[profile]\nname=t\nmode=bundle\nos=alpine-x\ncommand=sh\n[recipes]\nuse = toy toy\n", "t");
         resolve_profile_data(p, {r.d});
-        CHECK(p.artifacts.size() == 1 && p.artifacts[0].name == "toy" && p.artifacts[0].os == "alpine-x");
-        Profile host = parse_profile("[profile]\nname=h\ncommand=sh\n[artifacts]\nuse = toy\n", "t");
-        resolve_profile_data(host, {r.d});                                             // read-only artifact usable in host mode too
-        CHECK(host.artifacts.size() == 1);
-        Profile missing = parse_profile("[profile]\nname=t\nmode=bundle\nos=alpine-x\ncommand=sh\n[artifacts]\nuse = nope\n", "t");
+        CHECK(p.recipes.size() == 1 && p.recipes[0].name == "toy" && p.recipes[0].os == "alpine-x" && p.recipes[0].shared);
+        Profile host = parse_profile("[profile]\nname=h\ncommand=sh\n[recipes]\nuse = toy\n", "t");
+        resolve_profile_data(host, {r.d});                                             // shared read-only output usable in host mode too
+        CHECK(host.recipes.size() == 1);
+        Profile missing = parse_profile("[profile]\nname=t\nmode=bundle\nos=alpine-x\ncommand=sh\n[recipes]\nuse = nope\n", "t");
         THROWS(ProfileError, resolve_profile_data(missing, {r.d}));
-        Profile hostos = parse_profile("[profile]\nname=t\nmode=bundle\nos=alpine-x\ncommand=sh\n[artifacts]\nuse = wrongos\n", "t");
+        Profile hostos = parse_profile("[profile]\nname=t\nmode=bundle\nos=alpine-x\ncommand=sh\n[recipes]\nuse = wrongos\n", "t");
         resolve_profile_data(hostos, {r.d});
-        // artifact builds need a bundle OS even if the recipe names a host one
-        write_file(r.d + "/artifact/bados.profile", "[artifact]\nos = fakeos-1\n[build]\nrun = true\n", 0644);
-        Profile bad = parse_profile("[profile]\nname=t\nmode=bundle\nos=alpine-x\ncommand=sh\n[artifacts]\nuse = bados\n", "t");
+        // recipe builds need a bundle OS even if the recipe names a host one
+        write_file(r.d + "/recipe/bados.profile", "[recipe]\nos = fakeos-1\nshared = yes\n[build]\nrun = true\n", 0644);
+        Profile bad = parse_profile("[profile]\nname=t\nmode=bundle\nos=alpine-x\ncommand=sh\n[recipes]\nuse = bados\n", "t");
         THROWS(ProfileError, resolve_profile_data(bad, {r.d}));
 
         User u = fake_user();
         u.home = r.d + "/home"; fs::create_directories(u.home / ".local/share/holdfast");
         Paths pa = make_paths(u, "t", "alpine-x");
         const OsDef o = load_os("alpine-x", {r.d});
-        CHECK(artifact_stamp(p.artifacts[0], o) == artifact_stamp(p.artifacts[0], o));
+        CHECK(artifact_stamp(p.recipes[0], o) == artifact_stamp(p.recipes[0], o));
         OsDef o2 = o; o2.packages.push_back("extra");
-        CHECK(artifact_stamp(p.artifacts[0], o) != artifact_stamp(p.artifacts[0], o2));   // OS package change invalidates it
+        CHECK(artifact_stamp(p.recipes[0], o) != artifact_stamp(p.recipes[0], o2));   // OS package change invalidates it
         // artifact_ensure loads the OS through the normal data search path
         const char* old = std::getenv("HOLDFAST_DATA");
         const std::string saved = old ? old : "";
@@ -2105,14 +2128,18 @@ int main() {
         THROWS(Error, artifact_ensure(p, u, pa, false, true));                          // missing: print/check fail closed
         make_private_dir(artifact_dir(pa, "toy"));
         THROWS(Error, artifact_ensure(p, u, pa, false, true));                          // no stamp: not built by holdfast
-        write_file(artifact_dir(pa, "toy") / kArtifactStamp, artifact_stamp(p.artifacts[0], o) + "\n", 0600);
+        write_file(artifact_dir(pa, "toy") / kArtifactStamp, artifact_stamp(p.recipes[0], o) + "\n", 0600);
         artifact_ensure(p, u, pa, false, true);                                         // dry passes with matching stamp
         write_file(artifact_dir(pa, "toy") / kArtifactStamp, "stale\n", 0600);
         THROWS(Error, artifact_ensure(p, u, pa, false, true));
+        THROWS(Error, artifact_adopt("toy", u, pa, {r.d}));                             // only a stamp: nothing to adopt
+        write_file(artifact_dir(pa, "toy") / "files.gguf", "data", 0644);
+        artifact_adopt("toy", u, pa, {r.d});                                            // explicit re-stamp of existing output
+        artifact_ensure(p, u, pa, false, true);                                         // now accepted as current
         if (old) ::setenv("HOLDFAST_DATA", saved.c_str(), 1); else ::unsetenv("HOLDFAST_DATA");
 
-        // plan mounts the artifact read-only at /artifacts/NAME after policy allows only the generated store
-        write_file(artifact_dir(pa, "toy") / kArtifactStamp, artifact_stamp(p.artifacts[0], o) + "\n", 0600);
+        // plan mounts the shared output read-only at /artifacts/NAME after policy allows only the generated store
+        write_file(artifact_dir(pa, "toy") / kArtifactStamp, artifact_stamp(p.recipes[0], o) + "\n", 0600);
         fs::create_directories(pa.rootfs / "usr/bin");
         fs::create_directories(pa.rootfs / "etc/ssl");
         Policy pol(u, {});

@@ -17,8 +17,8 @@ cwd         = ask
 concurrent  = yes             # several lazygits at once, sharing this home, like on the host
 new_session = no
 
-[deps]
-# Install steps (data/dep/NAME.profile), run once into this profile's persistent $HOME with network via pasta. Each
+[recipes]
+# Install steps (data/recipe/NAME.profile), run once into this profile's persistent $HOME with network via pasta. Each
 # recipe is stamped on its own: a new dep installs on the next run, an edited recipe asks for --refresh.
 use = lazygit delta difftastic diff-so-fancy
 

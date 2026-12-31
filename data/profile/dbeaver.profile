@@ -23,7 +23,7 @@ hostname    = localhost
 cwd         = none            # a database GUI needs no project directory
 new_session = yes
 
-[deps]
+[recipes]
 # dbeaver-clients: packages layer with the CLI clients (no host install)
 # dbeaver: official Linux build with its bundled JRE, unpacked into $HOME/.local/opt
 use = dbeaver-clients dbeaver

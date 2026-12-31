@@ -52,7 +52,9 @@ void print_usage(FILE* f) {
     row("check PROFILE", "validate a profile");
 
     head("PROFILES AND DATA");
-    row("list [host|bundle|libs|os|deps|displays|artifacts]", "list profiles (optionally only host or bundle ones) or data files");
+    row("list [host|bundle|libs|os|recipes|displays]", "list profiles (optionally only host or bundle ones) or data files");
+    row("artifact adopt NAME", "mark an existing <data>/artifacts/NAME as built by its current shared recipe");
+    row("artifact rebuild NAME", "force-run one shared recipe now (overrides an adopt)");
     row("instances PROFILE", "list the profile's existing instances (default, work, ...)");
     row("path PROFILE[@INSTANCE]", "print its persistent home directory");
     row("libs [OS]", "scan this host, print its library file list");
@@ -81,7 +83,7 @@ void print_usage(FILE* f) {
     row("--wg=FILE", "WireGuard config (mode = wireguard)");
     row("--debug", "run: open bash (or sh) in the sandbox, not the command");
     row("-n, --dry-run", "same as print");
-    row("--refresh", "run: redo changed userland / deps; libs: rewrite list");
+    row("--refresh", "run: redo changed userland / recipes; libs: rewrite list");
     row("--check", "libs: exit 1 if the saved list is stale");
     row("-v, --verbose", "debug output (list: show file paths)");
 
@@ -89,8 +91,8 @@ void print_usage(FILE* f) {
                     "data that ships with holdfast (next to the binary, e.g. /opt/holdfast/data/profile); `list -v` shows where.\n"
                     "PROFILE@INSTANCE (or --instance=NAME) picks one named state dir of a profile: `claude` and `claude@work`\n"
                     "share the profile, never credentials or history: a new instance starts with empty state and the\n"
-                    "dep-installed tool is packed once into a shared read-only squashfs image by the first run of any\n"
-                    "instance, from the recipe's declared `[install] tool` dirs (a compile-time option, on by default). `claude`\n"
+                    "recipe-installed tool is packed once into a shared read-only squashfs image by the first run of any\n"
+                    "instance, from the recipe's declared `[recipe] tool` dirs (a compile-time option, on by default). `claude`\n"
                     "alone is instance 'default'.\n"
                     "Docs: README.md and docs/. Colour is off when not a terminal, NO_COLOR is set, or TERM=dumb.\n", a.b, a.r);
 }
