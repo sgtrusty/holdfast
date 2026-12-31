@@ -220,9 +220,9 @@ A profile opts in with `[artifacts] use = qwen4-35b-a3b` (repeatable; host and b
 On its first real run, holdfast builds the artifact in a clean sandbox of the recipe's OS:
 
 - the userland is the recipe's `os`, read-only; identity, seccomp and terminal filter are the normal bundle settings;
-- the sandbox gets a temporary writable `$HOME` (scratch; removed when the build finishes) and `$ARTIFACT_DIR`
-  (`$HOME/artifact`). The consumer's `[env]`, mounts, home binds, display, clipboard, GPU and network settings are
-  never inherited: only the recipe's `[network] mode` applies;
+- the sandbox gets a temporary writable `$HOME` (scratch; kept across failed attempts and removed after success) and
+  `$ARTIFACT_DIR` (`$HOME/artifact`). The consumer's `[env]`, mounts, home binds, display, clipboard, GPU and network
+  settings are never inherited: only the recipe's `[network] mode` applies;
 - `needs` is checked inside the userland first; the recipe's `run` lines then execute in order. They are shell, so
   `$ARTIFACT_DIR`, `$HOME` and `$ver` belong to that shell, not holdfast's `$VAR` expansion;
 - when the recipe finishes, $ARTIFACT_DIR (and only that directory) is published atomically under
@@ -230,6 +230,9 @@ On its first real run, holdfast builds the artifact in a clean sandbox of the re
   sha256, packages). Consumers mount it **read-only at `/artifacts/<name>`**;
 - an edited recipe or build OS is refused on later runs until `holdfast run --refresh PROFILE`; `--refresh` rebuilds
   the artifact (and any changed build userland) and reuses the same shared directory for every profile;
+- a failed build keeps its scratch directory at `<data>/artifacts/.build/<name>/` (partial Hugging Face downloads,
+  venvs, pip/cargo/ROCm build caches); the next attempt with the same recipe reuses it, so transient network errors do
+  not restart from zero. `--refresh` or a changed recipe/OS discards the scratch; a completed build removes it;
 - `print`/`check`/dry-run never build and fail closed when the artifact is missing or its stamp is stale;
 - builds are serialized per artifact with a lock, so two profiles cannot build the same one at once.
 

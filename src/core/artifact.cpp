@@ -80,17 +80,28 @@ void build_artifact(const Profile& consumer, const ArtifactRecipe& a, const User
     if (!refresh && fs::is_directory(final_dir) && read_stamp(final_dir) == want) return;
 
     const fs::path scratch = build_root / a.name;
-    struct Scratch {
-        fs::path p;
-        ~Scratch() { std::error_code ec; fs::remove_all(p, ec); }
-    } clean{scratch};
-    {
+    constexpr const char* kBuildStamp = ".holdfast-build";
+    bool reuse = false;
+    if (!refresh) {
+        try {
+            reuse = trim(read_file(scratch / kBuildStamp)) == want && fs::is_directory(scratch / "home");
+        } catch (...) {
+        }
+    }
+    if (reuse) {
+        make_private_dir(scratch / "state");
+        make_private_dir(scratch / "home");
+        log::info(cat("artifact '", a.name, "': reusing the previous build scratch at ", scratch.string(),
+                      " (kept downloads, venvs and build caches)"));
+    } else {
         std::error_code ec;
         fs::remove_all(scratch, ec);
+        make_private_dir(scratch);
+        make_private_dir(scratch / "state");
+        make_private_dir(scratch / "home");
+        write_file(scratch / kBuildStamp, want + "\n", 0600);
+        log::info(cat("artifact '", a.name, "': starting a fresh build scratch at ", scratch.string()));
     }
-    make_private_dir(scratch);
-    make_private_dir(scratch / "state");
-    make_private_dir(scratch / "home");
 
     Profile bp;
     bp.name = "artifact-" + a.name;
@@ -132,7 +143,9 @@ void build_artifact(const Profile& consumer, const ArtifactRecipe& a, const User
     const int rc = run_profile(bp, ro);
     if (rc != 0)
         throw Error(cat("artifact '", a.name, "' build failed (exit ", rc, "); fix data/artifact/", a.name,
-                        ".profile and run again"));
+                        ".profile and run again",
+                        "\n  The build scratch (partial downloads, venvs, build caches) is kept at ", scratch.string(),
+                        " and is reused by the next attempt; --refresh discards it."));
 
     const fs::path out = ap.home / "artifact";
     std::error_code ec;
@@ -174,6 +187,7 @@ void build_artifact(const Profile& consumer, const ArtifactRecipe& a, const User
         throw Error(cat("cannot publish artifact '", a.name, "' at ", final_dir.string(), ": ", ec.message()));
     }
     if (have_old) fs::remove_all(old_dir, ec);
+    fs::remove_all(scratch, ec);            // only a completed build drops its scratch/caches
     log::info(cat("artifact '", a.name, "' built at ", final_dir.string(),
                   " (mounted read-only at /artifacts/", a.name, " in profiles that use it)"));
 }

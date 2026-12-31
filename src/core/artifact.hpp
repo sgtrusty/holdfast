@@ -21,8 +21,10 @@ std::string artifact_stamp(const ArtifactRecipe& a);                 // uses a.o
 std::string artifact_stamp(const ArtifactRecipe& a, const OsDef& o);
 
 // Makes every `[artifacts] use` of `p` ready: missing artifacts are built in sandboxes, a changed recipe/OS is an
-// error unless `refresh` (then it is rebuilt). dry = true (print/check) never builds: it fails closed on a missing
-// or stale artifact, and verifies the published stamp matches the current recipe/OS.
+// error unless `refresh` (then it is rebuilt). A failed build keeps `<data>/artifacts/.build/<name>/` so a retry with
+// the same recipe reuses partial downloads/venvs/build caches; `refresh` or a changed stamp discards it.
+// dry = true (print/check) never builds: it fails closed on a missing or stale artifact, and verifies the published
+// stamp matches the current recipe/OS.
 void artifact_ensure(const Profile& p, const User& u, const Paths& paths, bool refresh, bool dry);
 
 }  // namespace hf

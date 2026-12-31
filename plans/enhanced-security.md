@@ -1,7 +1,8 @@
 # Plan: enhanced security for network-published and GPU workloads
 
-Status: **Phase 1 (network leak) and Phase 2 (same-host GPU hardening) implemented. Phase 4 (microVM/VFIO) is still
-a design plan, nothing started.**
+Status: **Phase 1 (network leak), Phase 2 (same-host GPU hardening) and the Phase 3 loopback-only service
+publishing are implemented. Phase 3's optional Unix-socket publishing is not started (not needed by the current
+server profiles). Phase 4 (microVM/VFIO) is still a design plan, nothing started.**
 
 Phase 2 added `[limits] memory/cpus/pids` (cgroup v2 direct-delegation or `systemd-run --user --scope`, fail closed),
 the `[gpu] allow_host_network` requirement, expanded `doctor` GPU checks, and trusted-code/VRAM warnings. This does not
