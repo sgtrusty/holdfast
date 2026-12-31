@@ -30,6 +30,9 @@ set = LD_LIBRARY_PATH=/artifacts/pyroclast/rocm/lib:/artifacts/pyroclast/rocm/li
 [gpu]
 mode = amdgpu
 
+[limits]
+memlock = 64G
+
 [network]
 # The page and model server listen on 127.0.0.1:8090 inside a private pasta namespace; only that one loopback
 # port is forwarded to the host's 127.0.0.1:8090. No internet/LAN access and no host network namespace/abstract

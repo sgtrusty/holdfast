@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 
 #include "cli/args.hpp"
+#include "core/config.hpp"
 #include "core/datadefs.hpp"
 #include "core/gpu.hpp"
 #include "core/launch.hpp"
@@ -172,13 +173,29 @@ int doctor() {
             row(" ok ", st.g, "AMD compute devices", join(names, " "));
             struct rlimit rl{};
             const bool have_rl = ::getrlimit(RLIMIT_MEMLOCK, &rl) == 0;
+            const unsigned long long soft = have_rl ? static_cast<unsigned long long>(rl.rlim_cur) : 0;
+            const unsigned long long hard = have_rl ? static_cast<unsigned long long>(rl.rlim_max) : 0;
             auto sysctl = [](const char* path) { try { return trim(read_file(path)); } catch (...) { return std::string(); } };
+            unsigned long long memlock_policy = 0;
+            try { const User du = resolve_user(); memlock_policy = load_host_config(du.home).memlock_bytes; } catch (const Error&) {}
             const std::string problem = gpu_host_limit_problem(
-                have_rl ? static_cast<unsigned long long>(rl.rlim_cur) : 0,
-                have_rl ? static_cast<unsigned long long>(rl.rlim_max) : 0,
+                memlock_policy, soft, hard,
                 sysctl("/proc/sys/vm/compact_unevictable_allowed"), sysctl("/proc/sys/vm/compaction_proactiveness"));
-            if (problem.empty()) row(" ok ", st.g, "kernel prerequisites", "memlock unlimited, compaction sysctls 0");
+            if (problem.empty())
+                row(" ok ", st.g, "kernel prerequisites",
+                    memlock_policy ? cat("memlock ", format_limit_bytes(memlock_policy), " <= host hard; compaction sysctls 0")
+                                   : std::string("compaction sysctls 0 (no [limits] memlock configured)"));
             else row(" -- ", st.y, "kernel prerequisites", problem);
+            const std::string mproblem = memlock_host_problem(memlock_policy, soft, hard);
+            if (!memlock_policy)
+                row(" -- ", st.y, "memlock RLIMIT", cat("host soft=", format_limit_bytes(soft), " hard=", format_limit_bytes(hard),
+                                                        " (no host config [limits] memlock)"));
+            else if (mproblem.empty())
+                row(" ok ", st.g, "memlock RLIMIT", cat("host hard=", format_limit_bytes(hard), ", policy=",
+                                                        format_limit_bytes(memlock_policy)));
+            else
+                row(" -- ", st.y, "memlock RLIMIT", cat("host hard=", format_limit_bytes(hard), " < configured ",
+                                                        format_limit_bytes(memlock_policy), " (raise PAM/limits.conf or service manager)"));
             try {
                 const User u = resolve_user();
                 for (const auto& d : devs) {

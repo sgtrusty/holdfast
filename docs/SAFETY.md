@@ -21,8 +21,11 @@ gaps in `docs/DEFERRED.md`. The things most worth knowing before you rely on it:
 - `[gpu] mode = amdgpu` passes real GPU compute devices to the sandbox: every process can use GPU memory/queues and
   reach the host `amdgpu`/`amdkfd` kernel driver. Treat such profiles as trusted code only; VRAM/reset cannot be bounded
   by cgroups, and a malicious workload can exhaust VRAM or hang the selected GPU. `[limits] memory/cpus/pids` caps the
-  host CPU/RAM/process count through cgroup v2; `print`/`check`/`run` fail closed if neither a delegated cgroup v2 tree
-  nor `systemd-run --user` is available. Full GPU isolation needs a microVM/VFIO profile (planned).
+  host CPU/RAM/process count through cgroup v2; `[limits] memlock = SIZE` (or the host config default) applies a finite
+  `RLIMIT_MEMLOCK` to the sandbox child and requires the host hard limit to be at least that value (PAM/`limits.conf`
+  or service manager; never "unlimited" by default, and `ulimit -l` cannot raise a finite hard limit). `print`/`check`/`run`
+  fail closed if cgroup limits are requested and neither a delegated cgroup v2 tree nor `systemd-run --user` is
+  available. Full GPU isolation needs a microVM/VFIO profile (planned).
 - Profiles and `data/dep` recipes are trusted code: `wm` lines and recipe `run` lines are shell run for you. Never use one you did not read.
 
 ## Exit codes

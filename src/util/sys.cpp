@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <pwd.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
@@ -119,7 +120,15 @@ RunResult capture(const Strings& argv) {
     return run(o);
 }
 
-pid_t spawn(const Strings& argv, bool quiet, const fs::path& cgroup_procs) {
+bool apply_child_memlock(unsigned long long bytes) {
+    if (!bytes) return true;
+    struct rlimit rl{};
+    rl.rlim_cur = static_cast<rlim_t>(bytes);
+    rl.rlim_max = static_cast<rlim_t>(bytes);
+    return ::setrlimit(RLIMIT_MEMLOCK, &rl) == 0;
+}
+
+pid_t spawn(const Strings& argv, bool quiet, const fs::path& cgroup_procs, unsigned long long memlock_bytes) {
     std::vector<char*> av;
     fill_argv(argv, av);
     pid_t pid = fork();
@@ -138,6 +147,7 @@ pid_t spawn(const Strings& argv, bool quiet, const fs::path& cgroup_procs) {
             if (fd >= 0) ::close(fd);
             if (!ok) _exit(126);
         }
+        if (!apply_child_memlock(memlock_bytes)) _exit(126);
         if (quiet) {
             int dn = open("/dev/null", O_RDWR);
             dup2(dn, 0); dup2(dn, 1); dup2(dn, 2);

@@ -1,5 +1,7 @@
 #include "core/gpu.hpp"
 
+#include "core/limits.hpp"
+
 #include <grp.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -231,17 +233,12 @@ bool device_accessible_by(const User& u, const fs::path& dev) {
     return (st.st_mode & (S_IROTH | S_IWOTH)) == (S_IROTH | S_IWOTH);
 }
 
-std::string gpu_host_limit_problem(unsigned long long memlock_soft, unsigned long long memlock_hard,
-                                   const std::string& compact_unevictable, const std::string& compaction_proactiveness) {
+std::string gpu_host_limit_problem(unsigned long long memlock_bytes, unsigned long long memlock_soft,
+                                   unsigned long long memlock_hard, const std::string& compact_unevictable,
+                                   const std::string& compaction_proactiveness) {
     Strings notes;
-    const unsigned long long inf = static_cast<unsigned long long>(RLIM_INFINITY);
-    if (memlock_soft != inf || memlock_hard != inf) {
-        notes.push_back("RLIMIT_MEMLOCK is not unlimited (soft=" +
-                        (memlock_soft == inf ? std::string("unlimited") : std::to_string(memlock_soft / (1024 * 1024)) + " MiB") +
-                        ", hard=" +
-                        (memlock_hard == inf ? std::string("unlimited") : std::to_string(memlock_hard / (1024 * 1024)) + " MiB") +
-                        "). Raise it for the session (`ulimit -l unlimited`) or persistently (systemd: LimitMEMLOCK=infinity; PAM: limits.conf `* - memlock unlimited`) and log in again.");
-    }
+    const std::string mproblem = memlock_host_problem(memlock_bytes, memlock_soft, memlock_hard);
+    if (!mproblem.empty()) notes.push_back(mproblem);
     auto is_zero = [](const std::string& raw) { return trim(raw) == "0"; };
     if (!is_zero(compact_unevictable) || !is_zero(compaction_proactiveness)) {
         notes.push_back("vm.compact_unevictable_allowed=" + trim(compact_unevictable) +

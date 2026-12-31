@@ -1854,9 +1854,15 @@ int main() {
         apply_instance(home, RunOptions{});
         CHECK(work.gpu == GpuMode::Amdgpu && home.gpu == GpuMode::None);
         User u = fake_user();
-        CHECK(gpu_host_limit_problem(static_cast<unsigned long long>(RLIM_INFINITY), static_cast<unsigned long long>(RLIM_INFINITY), "0\n", "0\n").empty());
-        CHECK(gpu_host_limit_problem(8u << 20, static_cast<unsigned long long>(RLIM_INFINITY), "0\n", "0\n").find("ulimit -l unlimited") != std::string::npos);
-        CHECK(gpu_host_limit_problem(static_cast<unsigned long long>(RLIM_INFINITY), static_cast<unsigned long long>(RLIM_INFINITY), "1\n", "0\n").find("compact_unevictable_allowed=0") != std::string::npos);
+        const unsigned long long inf = static_cast<unsigned long long>(RLIM_INFINITY);
+        const unsigned long long g64 = 64ull * 1024 * 1024 * 1024;
+        CHECK(gpu_host_limit_problem(0, inf, inf, "0\n", "0\n").empty());                 // no memlock policy configured
+        CHECK(gpu_host_limit_problem(g64, inf, inf, "0\n", "0\n").empty());               // finite policy below unlimited hard
+        CHECK(gpu_host_limit_problem(g64, 8u << 20, 8u << 20, "0\n", "0\n").find("limits.conf") != std::string::npos);
+        const std::string mmsg = gpu_host_limit_problem(g64, 8u << 20, 8u << 20, "0\n", "0\n");
+        CHECK(mmsg.find("ulimit -l unlimited") == std::string::npos);
+        CHECK(gpu_host_limit_problem(0, inf, inf, "1\n", "0\n").find("compact_unevictable_allowed=0") != std::string::npos);
+        CHECK(gpu_host_limit_problem(g64, inf, inf, "1\n", "0\n").find("compact_unevictable_allowed=0") != std::string::npos);
         char tmpl[] = "/tmp/hf-gpu-XXXXXX";
         const std::string d = mkdtemp(tmpl);
         write_file(d + "/notadev", "", 0600);
@@ -1889,10 +1895,11 @@ int main() {
         const std::string d = mkdtemp(tmpl);
         User u = fake_user(); u.home = d;
         CHECK(load_host_config(u.home).gpu_preferred.empty());                                // missing config = defaults
-        HostConfig cfg; cfg.gpu_preferred = {"0000:0a:00.0", "renderD128"};
+        HostConfig cfg; cfg.gpu_preferred = {"0000:0a:00.0", "renderD128"}; cfg.memlock_bytes = 64ull << 30;
         save_host_config(u, cfg);
         CHECK(host_config_path(u.home).string() == d + "/.config/holdfast/config");
         CHECK((load_host_config(u.home).gpu_preferred == cfg.gpu_preferred));
+        CHECK(load_host_config(u.home).memlock_bytes == cfg.memlock_bytes);
         struct stat st{};
         CHECK(::stat(host_config_path(u.home).c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
         write_file(host_config_path(u.home), "[gpu]\npreferred = all renderD128\n", 0600);
@@ -1901,8 +1908,16 @@ int main() {
         THROWS(ProfileError, load_host_config(u.home));
         write_file(host_config_path(u.home), "[other]\nx = y\n", 0600);
         THROWS(ProfileError, load_host_config(u.home));
+        write_file(host_config_path(u.home), "[limits]\nmemlock = 32G\n", 0600);
+        CHECK(load_host_config(u.home).memlock_bytes == (32ull << 30));
+        write_file(host_config_path(u.home), "[limits]\nmemlock = 32G\nmemlock = 16G\n", 0600);
+        THROWS(ProfileError, load_host_config(u.home));
+        write_file(host_config_path(u.home), "[limits]\nmemlock = 0\n", 0600);
+        THROWS(ProfileError, load_host_config(u.home));
+        write_file(host_config_path(u.home), "[limits]\nbogus = 1\n", 0600);
+        THROWS(ProfileError, load_host_config(u.home));
         save_host_config(u, HostConfig{});
-        CHECK(load_host_config(u.home).gpu_preferred.empty());
+        CHECK(load_host_config(u.home).gpu_preferred.empty() && load_host_config(u.home).memlock_bytes == 0);
         fs::remove_all(d);
     });
 
@@ -1941,12 +1956,14 @@ int main() {
     test("limits: parsing, cgroup v2 discovery and backend argv", [] {
         const std::string head = "[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n";
         CHECK(parse_profile(head, "t").limits.empty());
-        Profile on = parse_profile(head + "[limits]\nmemory = 8G\ncpus = 4\npids = 512\n", "t");
+        Profile on = parse_profile(head + "[limits]\nmemory = 8G\ncpus = 4\npids = 512\nmemlock = 64G\n", "t");
         CHECK(on.limits.memory_bytes == 8ull * 1024 * 1024 * 1024 && on.limits.cpus == 4 && on.limits.pids == 512);
+        CHECK(on.limits.memlock_bytes == 64ull * 1024 * 1024 * 1024);
         CHECK(!on.limits.empty());
         for (const char* bad : {"[limits]\nmemory = 0\n", "[limits]\nmemory = 8.5G\n", "[limits]\nmemory = 8X\n",
                                 "[limits]\nmemory = 8G\nmemory = 4G\n", "[limits]\ncpus = 0\n", "[limits]\ncpus = 2048\n",
-                                "[limits]\npids = -1\n", "[limits]\npids = nope\n", "[limits]\nvram = 8G\n"})
+                                "[limits]\npids = -1\n", "[limits]\npids = nope\n", "[limits]\nmemlock = 0\n",
+                                "[limits]\nmemlock = 64G\nmemlock = 32G\n", "[limits]\nvram = 8G\n"})
             THROWS(ProfileError, parse_profile(head + bad, "t"));
         unsigned long long b = 0; std::string err;
         CHECK(parse_memory_size("512M", b, err) && b == 512ull * 1024 * 1024);
@@ -1956,6 +1973,52 @@ int main() {
         ResourceLimits rl; rl.memory_bytes = 1024; rl.cpus = 2; rl.pids = 3;
         CHECK((required_controllers(rl) == Strings{"memory", "cpu", "pids"}));
         CHECK(describe_limits(rl).find("cpus=2") != std::string::npos);
+        ResourceLimits ml; ml.memlock_bytes = 64ull << 30;
+        CHECK(required_controllers(ml).empty() && describe_limits(ml).find("memlock=64 GiB") != std::string::npos);
+        const unsigned long long inf = static_cast<unsigned long long>(RLIM_INFINITY);
+        const unsigned long long g64 = 64ull << 30, g32 = 32ull << 30, m8 = 8ull << 20;
+        CHECK(select_memlock(0, 0) == 0);
+        CHECK(select_memlock(g64, 0) == g64);
+        CHECK(select_memlock(0, g32) == g32);
+        CHECK(select_memlock(g64, g32) == g32);
+        THROWS(Error, select_memlock(g32, g64));
+        CHECK(memlock_host_problem(0, m8, m8).empty());
+        CHECK(memlock_host_problem(g64, m8, inf).empty());
+        CHECK(memlock_host_problem(g64, m8, g64).empty());
+        const std::string mhp = memlock_host_problem(g64, m8, m8);
+        CHECK(mhp.find("limits.conf") != std::string::npos && mhp.find("ulimit -l unlimited") == std::string::npos);
+        {
+            struct rlimit before{};
+            if (::getrlimit(RLIMIT_MEMLOCK, &before) == 0) {
+                unsigned long long target = 1ull << 20;
+                if (before.rlim_max != RLIM_INFINITY && target > static_cast<unsigned long long>(before.rlim_max))
+                    target = (static_cast<unsigned long long>(before.rlim_max) / 1024) * 1024;
+                if (target > 0) {
+                    ResourceLimits only_memlock; only_memlock.memlock_bytes = target;
+                    const LimitLaunch ll = apply_resource_limits(only_memlock, fake_user(), {"true"}, true);
+                    CHECK(ll.memlock_bytes == target && !ll.scope && ll.argv == Strings{"true"});
+
+                    char tmpl2[] = "/tmp/hf-rl-XXXXXX";
+                    const std::string rd = mkdtemp(tmpl2);
+                    const std::string out = rd + "/ulimit";
+                    const std::string cmd = "ulimit -S -l > '" + out + "'; ulimit -H -l >> '" + out + "'";
+                    const pid_t cp = spawn({"/bin/sh", "-c", cmd}, true, {}, target);
+                    CHECK(wait_child(cp) == 0);
+                    const std::string got = read_file(out);
+                    const Strings lines = split_ws(got);
+                    CHECK(lines.size() == 2);
+                    if (lines.size() == 2) {
+                        const unsigned long long soft_kib = std::stoull(lines[0]);
+                        const unsigned long long hard_kib = std::stoull(lines[1]);
+                        CHECK(soft_kib * 1024 == target && hard_kib * 1024 == target);
+                    }
+                    struct rlimit after{};
+                    CHECK(::getrlimit(RLIMIT_MEMLOCK, &after) == 0);
+                    CHECK(after.rlim_cur == before.rlim_cur && after.rlim_max == before.rlim_max);
+                    fs::remove_all(rd);
+                }
+            }
+        }
         const Strings sa = systemd_run_argv("/usr/bin/systemd-run", rl, {"bwrap", "--", "sh"});
         CHECK(has_seq(sa, {"--user", "--scope", "--quiet"}));
         CHECK(std::find(sa.begin(), sa.end(), "--property=MemoryMax=1024") != sa.end());

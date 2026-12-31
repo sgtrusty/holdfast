@@ -48,9 +48,11 @@ bool select_amd_gpus(const std::vector<GpuInfo>& ranked, const Strings& spec, co
 // groups; supplementary groups survive bubblewrap's user namespace).
 bool device_accessible_by(const User& u, const fs::path& dev);
 
-// Empty when the host meets Strata RDNA3's kernel prerequisites: RLIMIT_MEMLOCK unlimited and both compaction
-// sysctls 0. Otherwise an actionable message (with the exact commands / setting to change).
-std::string gpu_host_limit_problem(unsigned long long memlock_soft, unsigned long long memlock_hard,
-                                   const std::string& compact_unevictable, const std::string& compaction_proactiveness);
+// Empty when the host meets Strata RDNA3's kernel prerequisites: when `memlock_bytes` is non-zero the host hard
+// RLIMIT_MEMLOCK must be >= it (0 = no memlock policy configured), and both compaction sysctls must be 0.
+// Otherwise an actionable message (with the exact commands / setting to change).
+std::string gpu_host_limit_problem(unsigned long long memlock_bytes, unsigned long long memlock_soft,
+                                   unsigned long long memlock_hard, const std::string& compact_unevictable,
+                                   const std::string& compaction_proactiveness);
 
 }  // namespace hf

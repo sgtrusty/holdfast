@@ -1,6 +1,7 @@
 #include "core/limits.hpp"
 
 #include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -100,12 +101,46 @@ bool parse_memory_size(const std::string& text, unsigned long long& bytes, std::
     return true;
 }
 
+std::string format_limit_bytes(unsigned long long bytes) {
+    const unsigned long long inf = static_cast<unsigned long long>(RLIM_INFINITY);
+    if (bytes == inf) return "unlimited";
+    constexpr unsigned long long k = 1024, m = 1024 * 1024, g = 1024 * 1024 * 1024, t = g * 1024;
+    if (bytes && bytes % t == 0) return std::to_string(bytes / t) + " TiB";
+    if (bytes && bytes % g == 0) return std::to_string(bytes / g) + " GiB";
+    if (bytes && bytes % m == 0) return std::to_string(bytes / m) + " MiB";
+    if (bytes && bytes % k == 0) return std::to_string(bytes / k) + " KiB";
+    return std::to_string(bytes) + " bytes";
+}
+
 std::string describe_limits(const ResourceLimits& l) {
     Strings parts;
     if (l.memory_bytes) parts.push_back(cat("memory=", l.memory_bytes / (1024 * 1024), "MiB"));
     if (l.cpus) parts.push_back(cat("cpus=", l.cpus));
     if (l.pids) parts.push_back(cat("pids=", l.pids));
+    if (l.memlock_bytes) parts.push_back(cat("memlock=", format_limit_bytes(l.memlock_bytes)));
     return join(parts, " ");
+}
+
+unsigned long long select_memlock(unsigned long long host_default, unsigned long long profile_value) {
+    if (profile_value && host_default && profile_value > host_default)
+        throw Error(cat("[limits] memlock = ", format_limit_bytes(profile_value),
+                        " exceeds the host config default ", format_limit_bytes(host_default),
+                        " (~/.config/holdfast/config [limits] memlock)\n"
+                        "  A profile may narrow the host default or declare a lower requirement, but never raise it: "
+                        "lower [limits] memlock in the profile, or raise the host default in ~/.config/holdfast/config."));
+    return profile_value ? profile_value : host_default;
+}
+
+std::string memlock_host_problem(unsigned long long required, unsigned long long soft, unsigned long long hard) {
+    if (!required) return {};
+    const unsigned long long inf = static_cast<unsigned long long>(RLIM_INFINITY);
+    if (hard == inf || hard >= required) return {};
+    const unsigned long long kib = required / 1024 + (required % 1024 != 0 ? 1 : 0);
+    return cat("RLIMIT_MEMLOCK host hard limit is ", format_limit_bytes(hard), " (soft ", format_limit_bytes(soft),
+               "), below the configured [limits] memlock requirement of ", format_limit_bytes(required),
+               ". An unprivileged launcher cannot raise a hard limit: set a finite memlock limit in PAM /etc/security/limits.conf "
+               "(value is in KiB, e.g. `* - memlock ", kib, "`), or in your service manager (systemd: LimitMEMLOCK=", required,
+               "), then log in again / restart the service. A shell builtin cannot raise a finite hard limit.");
 }
 
 Strings required_controllers(const ResourceLimits& l) {
@@ -155,7 +190,7 @@ CgroupScope::~CgroupScope() { cleanup(); }
 bool CgroupScope::create(const fs::path& parent, const ResourceLimits& limits, std::string& err) {
     cleanup();
     err.clear();
-    if (limits.empty()) return true;
+    if (required_controllers(limits).empty()) return true;
     std::error_code ec;
     if (parent.empty() || !fs::is_directory(parent, ec)) {
         err = cat("no delegated cgroup v2 parent (", parent.empty() ? std::string("current cgroup not found") : parent.string(), ")");
@@ -239,7 +274,17 @@ void CgroupScope::cleanup() noexcept {
 LimitLaunch apply_resource_limits(const ResourceLimits& limits, const User& user, const Strings& inner, bool dry) {
     LimitLaunch out;
     out.argv = inner;
-    if (limits.empty()) return out;
+    if (limits.memlock_bytes) {
+        struct rlimit rl{};
+        const bool have_rl = ::getrlimit(RLIMIT_MEMLOCK, &rl) == 0;
+        const unsigned long long soft = have_rl ? static_cast<unsigned long long>(rl.rlim_cur) : 0;
+        const unsigned long long hard = have_rl ? static_cast<unsigned long long>(rl.rlim_max) : 0;
+        const std::string problem = memlock_host_problem(limits.memlock_bytes, soft, hard);
+        if (!problem.empty()) throw Error(problem);
+        out.memlock_bytes = limits.memlock_bytes;
+        log::info(cat(dry ? "[dry-run] " : "", "limits: RLIMIT_MEMLOCK=", format_limit_bytes(limits.memlock_bytes)));
+    }
+    if (required_controllers(limits).empty()) return out;
 
     const auto sr = which("systemd-run");
     const LimitHostInfo host = detect_limit_host("/sys/fs/cgroup", "/proc/self/cgroup",

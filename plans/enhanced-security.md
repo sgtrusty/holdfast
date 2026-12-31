@@ -229,13 +229,6 @@ rolling/musl/glibc, kernel/module packaging and ROCm compatibility would add pin
   virtio-blk device); a disk-backed writable virtio-blk session file is only a future option if a workload needs more
   space than guest RAM. Passing a separate physical disk to the guest is not planned: it adds a second device/IOMMU
   attachment and does not reduce the guest-kernel compromise surface.
-- **Host memlock policy (implementation pending):** do not require `RLIMIT_MEMLOCK = unlimited`. Add a host config
-  default `[limits] memlock = SIZE` in `~/.config/holdfast/config` and an optional profile `[limits] memlock = SIZE`
-  that can narrow/require the value. The host hard limit (PAM/limits.conf or service manager) must be >= the selected
-  value; the launcher checks it and sets the child's `RLIMIT_MEMLOCK` before exec (soft+hard, without running the
-  sandbox as root; privilege drop stays in `setpriv`). If the host hard limit is too low, fail with instructions for
-  raising the hard limit via PAM/limits.conf/service manager, not the current incorrect `ulimit -l unlimited` advice
-  (which cannot raise a finite hard limit). This supersedes the earlier "unlimited" requirement in Phase 2.
 - **GPU/IOMMU selection (adaptive, not a user question):** discover from sysfs PCI class/vendor, `boot_vga`, and
   `iommu_group` symlinks. Prefer a non-`boot_vga` AMD dGPU when a `boot_vga` iGPU exists; pass the **whole IOMMU
   group** (GPU + HDMI audio and any other functions), never guess a BDF or partial group. A profile's `[gpu] select`
@@ -276,9 +269,6 @@ rolling/musl/glibc, kernel/module packaging and ROCm compatibility would add pin
 
 ### Steps to implement Phase 4 (recorded; not started)
 
-0. Phase 2 follow-up before/alongside VM work: implement finite configurable memlock policy (host config default +
-   profile `[limits] memlock = SIZE`; launcher sets child RLIMIT_MEMLOCK before exec; correct error/guidance; no
-   runtime root for sandbox; update tests/docs).
 1. Add pinned Cloud Hypervisor artifact recipe (`data/artifact/cloud-hypervisor.profile`, SHA-256 verified, no
    unverified fallback) and the minimal Debian guest base artifact (kernel/initramfs/base rootfs/firmware).
 2. Add guest payload image build (runtime/ROCm squashfs/EROFS + model image) in the read-only `/artifacts/...` layout;

@@ -37,8 +37,11 @@ RunResult capture_all(const Strings& argv);     // stdout AND stderr, for diagno
 RunResult capture(const Strings& argv);  // stdout captured, stderr silenced
 
 // Background child. With `cgroup_procs` non-empty the child moves itself into that cgroup (cgroup.procs) before
-// exec and exits 126 if that fails: a requested resource limit must never be silently bypassed.
-pid_t spawn(const Strings& argv, bool quiet, const fs::path& cgroup_procs = {});  // background; caller must wait_child()
+// exec and with `memlock_bytes` non-zero it sets its own RLIMIT_MEMLOCK soft+hard before exec; exits 126 if either
+// fails: a requested resource limit must never be silently bypassed. The parent's limits are never changed.
+pid_t spawn(const Strings& argv, bool quiet, const fs::path& cgroup_procs = {},
+            unsigned long long memlock_bytes = 0);  // background; caller must wait_child()
+bool apply_child_memlock(unsigned long long bytes);  // child pre-exec helper: set soft+hard, false on failure
 int wait_child(pid_t pid);                      // exit code, or 128+signal
 bool child_alive(pid_t pid);                    // non-blocking probe (does not reap)
 

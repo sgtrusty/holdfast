@@ -4,6 +4,7 @@
 #include <regex>
 
 #include "core/ini.hpp"
+#include "core/limits.hpp"
 #include "util/log.hpp"
 #include "util/sys.hpp"
 
@@ -29,13 +30,24 @@ HostConfig load_host_config(const fs::path& home) {
     if (fs::symlink_status(file, ec).type() == fs::file_type::not_found) return c;
     if (ec) throw Error(cat("cannot read ", file.string(), ": ", ec.message()));
     const std::string text = read_file(file, 1u << 20);
+    bool seen_memlock = false;
     for (const IniLine& l : parse_ini(text, file.string())) {
-        if (l.section != "gpu") throw ProfileError(cat(file.string(), ":", l.no, ": unknown section [", l.section, "]"));
-        if (l.key != "preferred") throw ProfileError(cat(file.string(), ":", l.no, ": [gpu] ", l.key, ": unknown key (expected preferred)"));
-        for (const auto& tok : split_ws(l.value)) {
-            if (!valid_gpu_token(tok))
-                throw ProfileError(cat(file.string(), ":", l.no, ": invalid GPU identifier '", tok, "'"));
-            c.gpu_preferred.push_back(tok);
+        if (l.section == "gpu") {
+            if (l.key != "preferred") throw ProfileError(cat(file.string(), ":", l.no, ": [gpu] ", l.key, ": unknown key (expected preferred)"));
+            for (const auto& tok : split_ws(l.value)) {
+                if (!valid_gpu_token(tok))
+                    throw ProfileError(cat(file.string(), ":", l.no, ": invalid GPU identifier '", tok, "'"));
+                c.gpu_preferred.push_back(tok);
+            }
+        } else if (l.section == "limits") {
+            if (l.key != "memlock") throw ProfileError(cat(file.string(), ":", l.no, ": [limits] ", l.key, ": unknown key (expected memlock)"));
+            if (seen_memlock) throw ProfileError(cat(file.string(), ":", l.no, ": [limits] memlock: give it once"));
+            seen_memlock = true;
+            std::string err;
+            if (!parse_memory_size(l.value, c.memlock_bytes, err))
+                throw ProfileError(cat(file.string(), ":", l.no, ": [limits] memlock: ", err));
+        } else {
+            throw ProfileError(cat(file.string(), ":", l.no, ": unknown section [", l.section, "]"));
         }
     }
     if (c.gpu_preferred.size() > 1 &&
@@ -50,6 +62,8 @@ void save_host_config(const User& user, const HostConfig& config) {
     std::string text = "[gpu]\npreferred =";
     for (const auto& t : config.gpu_preferred) text += " " + t;
     text += "\n";
+    if (config.memlock_bytes)
+        text += cat("[limits]\nmemlock = ", config.memlock_bytes, "\n");
     const fs::path tmp = file.string() + ".new";
     std::error_code ec;
     fs::remove(tmp, ec);

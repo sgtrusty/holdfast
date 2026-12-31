@@ -12,6 +12,7 @@
 #include "core/datadefs.hpp"
 #include "core/gpu.hpp"
 #include "core/desktop.hpp"
+#include "core/limits.hpp"
 #include "core/libs_cmd.hpp"
 #include "core/session.hpp"
 #include "util/log.hpp"
@@ -136,7 +137,8 @@ static int cmd_config(const Strings& a, bool verbose) {
     const Strings set = a.size() > 1 ? Strings(a.begin() + 1, a.end()) : Strings{};
     bool changed = false;
     if (!set.empty()) {
-        HostConfig next;
+        HostConfig next = cfg;
+        next.gpu_preferred.clear();
         const std::string first = lower(set[0]);
         if (set.size() == 1 && (first == "default" || first == "reset" || first == "clear")) {
             // clear the preference
@@ -164,6 +166,7 @@ static int cmd_config(const Strings& a, bool verbose) {
     if (all.empty()) std::printf("(no AMD render nodes found)\n");
     std::printf("# config: %s\n", file.c_str());
     std::printf("# preferred: %s\n", cfg.gpu_preferred.empty() ? "default (highest single GPU)" : join(cfg.gpu_preferred, " ").c_str());
+    std::printf("# memlock: %s\n", cfg.memlock_bytes ? format_limit_bytes(cfg.memlock_bytes).c_str() : "unset (no RLIMIT_MEMLOCK requirement)");
     if (changed) std::printf("# saved\n");
     return 0;
 }

@@ -108,7 +108,7 @@ static volatile sig_atomic_t g_child = 0;
 static void forward(int sig) { if (g_child > 0) kill(static_cast<pid_t>(g_child), sig); }
 static void swallow(int) {}
 
-int run_with_signals(const Strings& argv, const fs::path& cgroup_procs) {
+int run_with_signals(const Strings& argv, const fs::path& cgroup_procs, unsigned long long memlock_bytes) {
     struct sigaction sa{}, old_t{}, old_h{}, old_i{}, ign{};
     sa.sa_handler = forward;
     sigemptyset(&sa.sa_mask);
@@ -117,7 +117,7 @@ int run_with_signals(const Strings& argv, const fs::path& cgroup_procs) {
     sigaction(SIGTERM, &sa, &old_t);
     sigaction(SIGHUP, &sa, &old_h);
     sigaction(SIGINT, &ign, &old_i);
-    pid_t pid = spawn(argv, false, cgroup_procs);
+    pid_t pid = spawn(argv, false, cgroup_procs, memlock_bytes);
     g_child = pid;
     int rc = wait_child(pid);
     g_child = 0;
@@ -198,8 +198,8 @@ static bool enter_cgroup(const fs::path& procs) {          // before exec: a req
 }
 
 int run_sandbox(const Strings& argv, bool filter, bool wrapper_makes_ctty, const std::function<void(const std::string&)>& on_copy,
-                const fs::path& cgroup_procs) {
-    if (!filter || !terminal_proxy_possible()) return run_with_signals(argv, cgroup_procs);
+                const fs::path& cgroup_procs, unsigned long long memlock_bytes) {
+    if (!filter || !terminal_proxy_possible()) return run_with_signals(argv, cgroup_procs, memlock_bytes);
 
     termios tio{};
     winsize ws{};
@@ -237,6 +237,7 @@ int run_sandbox(const Strings& argv, bool filter, bool wrapper_makes_ctty, const
     if (pid < 0) throw Error("fork failed");
     if (pid == 0) {
         if (!enter_cgroup(cgroup_procs)) _exit(126);
+        if (!apply_child_memlock(memlock_bytes)) _exit(126);
         if (!wrapper_makes_ctty) {
             setsid();
             ioctl(slave, TIOCSCTTY, 0);                       // the pty slave becomes the sandbox's controlling terminal

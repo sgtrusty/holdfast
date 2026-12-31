@@ -290,6 +290,10 @@ Profile parse_profile(const std::string& text, const std::string& o) {
             } else if (k == "pids") {
                 if (p.limits.pids != 0) bad(l, o, "give pids once");
                 p.limits.pids = parse_positive_uint(l, o, "pids", 4194304);
+            } else if (k == "memlock") {
+                if (p.limits.memlock_bytes != 0) bad(l, o, "give memlock once");
+                std::string err;
+                if (!parse_memory_size(v, p.limits.memlock_bytes, err)) bad(l, o, err);
             } else bad(l, o, "unknown key");
         } else if (s == "screencast") {
             if (k == "mode") {

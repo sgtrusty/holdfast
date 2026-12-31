@@ -1,15 +1,17 @@
 // holdfast - host-side user configuration (~/.config/holdfast/config)
 //
 // This is a host preference file, never mounted into a sandbox (~/.config/holdfast is denied to every profile). It can
-// only narrow/select which GPUs an already opt-in `[gpu] mode = amdgpu` profile uses; it can never enable GPU access
-// for a profile that did not ask for it, and it is not shared with any profile or instance state directory.
+// only narrow/select which GPUs an already opt-in `[gpu] mode = amdgpu` profile uses and set the host-wide default
+// memlock limit; it can never enable GPU access for a profile that did not ask for it, and it is not shared with any
+// profile or instance state directory.
 #pragma once
 #include "util/sys.hpp"
 
 namespace hf {
 
 struct HostConfig {
-    Strings gpu_preferred;   // GPU ids (PCI BDF / renderD name), indices, or the single word "all"; empty = default
+    Strings gpu_preferred;                 // GPU ids (PCI BDF / renderD name), indices, or the single word "all"; empty = default
+    unsigned long long memlock_bytes = 0;  // [limits] memlock default cap; 0 = no host default configured
 };
 
 fs::path host_config_path(const fs::path& home);   // ~/.config/holdfast/config

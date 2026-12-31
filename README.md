@@ -67,7 +67,8 @@ Everything is **off until a profile turns it on**: network, display, sound, came
   render-group, memlock and sysctl checks) for GPU workloads such as Strata on RDNA3. GPU profiles are trusted-code
   only: VRAM/reset cannot be bounded, and host networking is rejected unless the profile opts in. `[limits] memory = ...`
   / `cpus = ...` / `pids = ...` caps host resources through a delegated cgroup v2 tree or `systemd-run --user --scope`
-  (fail closed when neither is available). By default only the highest-GPU
+  (fail closed when neither is available), and `[limits] memlock = SIZE` (or the host config default) applies a finite
+  child `RLIMIT_MEMLOCK` after checking the host hard limit; no `unlimited` requirement. By default only the highest-GPU
   is shared, with a warning when others exist; select more with `[gpu] select = ...`, `--gpu=...`, or save a host
   preference with `holdfast config gpu`.
 - **Keep identities apart.** `claude@work` and `claude@personal` get separate homes and network namespaces.

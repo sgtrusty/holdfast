@@ -9,8 +9,9 @@
 # server environment in .venv (see docs/rdna3/QWEN4.md in the fork). It is mounted read-only at /opt/strata.
 # Adjust the two [fs]/[env] paths if your checkout or Python version lives elsewhere.
 #
-# GPU access is opt-in and also requires the user to be in the render group plus the host kernel prerequisites
-# (unlimited memlock and the two vm.* compaction sysctls at 0); holdfast checks and explains them on run.
+# GPU access is opt-in and also requires the user to be in the render group plus the host kernel prerequisites:
+# a finite RLIMIT_MEMLOCK hard limit at least the [limits] memlock value below (the launcher sets the child's
+# soft+hard limit) and the two vm.* compaction sysctls at 0; holdfast checks and explains them on run.
 [profile]
 name        = strata-qwen4
 description = Qwen4-35B-A3B on Strata-rdna3 (RDNA3, AMD GPU opt-in)
@@ -31,6 +32,11 @@ use = qwen4-35b-a3b
 
 [gpu]
 mode = amdgpu
+
+[limits]
+# Finite RLIMIT_MEMLOCK requested for the sandbox child; tune to VRAM/host RAM and keep the host hard limit (PAM
+# limits.conf or service manager) at least this large. A host config default may narrow it, never a profile raise it.
+memlock = 64G
 
 [env]
 set = PYTHONPATH=/opt/strata

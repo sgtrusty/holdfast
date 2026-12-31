@@ -185,21 +185,41 @@ or hang the selected GPU. On a real run holdfast additionally:
 - checks that the invoking user can open the nodes read-write with the user's primary and supplementary groups
   (normally the `render` group: `sudo usermod -aG render USER`, then log in again); inaccessible GPUs are skipped in
   the default selection with a warning, and fail when explicitly named;
-- checks `RLIMIT_MEMLOCK` is unlimited (`ulimit -l unlimited`, or `LimitMEMLOCK=infinity`/`limits.conf`); and
+- checks the selected `[limits] memlock = SIZE` (or the host config default) against the host hard `RLIMIT_MEMLOCK`
+  (`getrlimit`); if the hard limit is below the selected value, the run fails before launch with instructions for
+  raising a finite limit in PAM/`/etc/security/limits.conf` (value in KiB) or the service manager (`LimitMEMLOCK=`),
+  then logging in again. holdfast never demands "unlimited" and never suggests `ulimit -l` (an unprivileged shell
+  cannot raise a finite hard limit). The launcher sets the **child's** `RLIMIT_MEMLOCK` soft+hard to the selected
+  value before exec, so the sandbox cannot raise it later and the parent's limits stay unchanged; and
 - checks `vm.compact_unevictable_allowed = 0` and `vm.compaction_proactiveness = 0` (`sudo sysctl -w
   vm.compact_unevictable_allowed=0 vm.compaction_proactiveness=0`, persisted in `/etc/sysctl.d/`).
 
 `holdfast doctor` reports the amdgpu/amdkfd driver and `/dev/kfd`, render-node access and group, memlock/compaction
 prerequisites, IOMMU status (informational for future VM/VFIO profiles), and whether cgroup limits are available.
 
-## [limits]  `memory = SIZE` · `cpus = N` · `pids = N` – cgroup v2 caps for the sandbox process tree.
-All keys are optional and zero/unset means no cap. `memory` is a size with a binary `K`/`M`/`G`/`T` suffix (or plain
+## [limits]  `memory = SIZE` · `cpus = N` · `pids = N` · `memlock = SIZE` – resource caps for the sandbox.
+All keys are optional and unset/zero means no cap. `memory` is a size with a binary `K`/`M`/`G`/`T` suffix (or plain
 bytes); `cpus` is the total CPU budget in whole CPUs (1..1024); `pids` caps the number of processes/threads (1..4194304).
-holdfast applies them in a host-side cgroup v2 scope around the whole launch (bwrap, pasta, network wrapper), using a
-directly delegated child cgroup when the current cgroup exposes the needed controllers, otherwise
-`systemd-run --user --scope` with `MemoryMax=`/`CPUQuota=`/`TasksMax=`. When neither backend is available the run and
+holdfast applies `memory`/`cpus`/`pids` in a host-side cgroup v2 scope around the whole launch (bwrap, pasta, network
+wrapper), using a directly delegated child cgroup when the current cgroup exposes the needed controllers, otherwise
+`systemd-run --user --scope` with `MemoryMax=`/`CPUQuota=`/`TasksMax=`. When no backend is available the run and
 `print`/`check` fail closed with an explanation rather than silently running unlimited. Dep and artifact builds do not
-inherit the consumer's limits.
+inherit the consumer's profile limits.
+
+`memlock = SIZE` is a finite `RLIMIT_MEMLOCK` (soft and hard) applied to the sandbox child before exec, independent of
+the cgroup keys. The host hard limit (PAM/`limits.conf` or service manager) must be at least this value; unprivileged
+holdfast cannot raise a hard limit. The host config `~/.config/holdfast/config` can set a host-wide default cap:
+```
+[limits]
+memlock = 64G
+```
+A profile may narrow a configured host default or declare a finite requirement, but never exceed the host config
+default (fail closed). If only the host config or only the profile sets a value, that value is selected (and still
+checked against the host hard limit). If neither sets a value, no memlock requirement is imposed and the host
+`RLIMIT_MEMLOCK` is left as inherited; GPU profiles that need pinned memory should declare `[limits] memlock = SIZE`
+(for example 64G, tuned to VRAM/host RAM). Raise the host hard limit with PAM/`limits.conf` (the `memlock` value is in
+KiB: 64 GiB = 67108864) or your service manager's `LimitMEMLOCK=`, then log in again / restart the service.
+`holdfast config gpu` rewrites the host config and preserves the `[limits]` section.
 
 There is deliberately no `vram`/GPU-memory limit key: Linux has no standard enforced cgroup controller for DRM VRAM,
 and an unenforced profile option would be misleading. Use a microVM/VFIO profile (see `plans/enhanced-security.md`) if

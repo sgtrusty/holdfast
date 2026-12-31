@@ -278,6 +278,9 @@ int run_profile(Profile p, RunOptions o) {
                         "or this instance is excluded by [gpu] instances)"));
     validate_profile(p, !o.command.empty());
     Prepared pr = prepare(p, o);
+    const HostConfig host_cfg = load_host_config(pr.user.home);
+    ResourceLimits effective_limits = p.limits;
+    effective_limits.memlock_bytes = select_memlock(host_cfg.memlock_bytes, p.limits.memlock_bytes);
 
     // One writer per home. A new instance starts with empty writable state (its tool comes from the shared squashfs
     // image, or is installed per instance when built without it); nothing is ever copied from another identity.
@@ -407,7 +410,7 @@ int run_profile(Profile p, RunOptions o) {
         if (!kfd.empty() && !kfd_ok)
             log::warn(cat("GPU device skipped: user '", pr.user.name, "' cannot open ", kfd.string(), " read-write or policy denies it"));
         const Strings spec = o.gpu ? *o.gpu : p.gpu_select;
-        const Strings preferred = load_host_config(pr.user.home).gpu_preferred;
+        const Strings preferred = host_cfg.gpu_preferred;
         const bool default_spec = spec.empty() || (spec.size() == 1 && lower(spec[0]) == "default");
         GpuSelection sel;
         std::string serr;
@@ -463,6 +466,7 @@ int run_profile(Profile p, RunOptions o) {
             try { return trim(read_file(path)); } catch (...) { return std::string(); }
         };
         const std::string problem = gpu_host_limit_problem(
+            effective_limits.memlock_bytes,
             have_rl ? static_cast<unsigned long long>(rl.rlim_cur) : 0,
             have_rl ? static_cast<unsigned long long>(rl.rlim_max) : 0,
             sysctl("/proc/sys/vm/compact_unevictable_allowed"),
@@ -474,11 +478,14 @@ int run_profile(Profile p, RunOptions o) {
         if (!sel.gpus.empty()) {
             if ((kfd_ok || o.dry) && !kfd.empty()) c.gpu_devices.push_back(kfd);
             for (const auto& g : sel.gpus) c.gpu_devices.push_back(g.node);
-            if (p.limits.empty())
-                log::warn("gpu=amdgpu: no [limits] are set; a GPU workload can consume host RAM, CPU and processes without bound "
+            if (effective_limits.memlock_bytes == 0)
+                log::warn("gpu=amdgpu: no [limits] memlock is set (profile or host config); a ROCm workload that needs pinned "
+                          "memory may fail; set [limits] memlock = SIZE to a finite value the host hard limit allows");
+            if (required_controllers(p.limits).empty())
+                log::warn("gpu=amdgpu: no [limits] memory/cpus/pids are set; a GPU workload can consume host RAM, CPU and processes without bound "
                           "(add [limits] memory = ..., cpus = ..., pids = ...)");
             else
-                log::info(cat("limits: ", describe_limits(p.limits)));
+                log::info(cat("limits: ", describe_limits(effective_limits)));
             log::warn("gpu=amdgpu: GPU VRAM and device reset cannot be bounded by cgroups on this kernel; a malicious "
                       "workload can exhaust VRAM or hang the selected GPU. Treat GPU workloads as trusted code only.");
         }   // otherwise leave empty: plan warns; print never falls back to "all GPUs"
@@ -529,8 +536,8 @@ int run_profile(Profile p, RunOptions o) {
     Plan plan = build_plan(p, c);
 
     if (o.dry) {
-        // Validate [limits] support without creating a cgroup (print/check still fail closed).
-        if (!p.limits.empty()) (void)apply_resource_limits(p.limits, pr.user, {}, true);
+        // Validate [limits]/memlock policy and cgroup support without creating a cgroup (print/check still fail closed).
+        (void)apply_resource_limits(effective_limits, pr.user, {}, true);
         std::printf("%s\n", plan.b.pretty().c_str());
         return 0;
     }
@@ -541,14 +548,14 @@ int run_profile(Profile p, RunOptions o) {
     Strings launch = launcher_argv(pr.bwrap, sd.path, plan.b, plan.seccomp, nft, rules);
     if (c.pasta) launch = pasta_argv(pasta, launch, p.net_connect_ports, p.net_publish_ports);
     Strings full = ns ? ns->wrap(launch, c.pty_proxy) : as_user(pr.user, launch);
-    LimitLaunch limited = apply_resource_limits(p.limits, pr.user, full, false);
+    LimitLaunch limited = apply_resource_limits(effective_limits, pr.user, full, false);
     full = std::move(limited.argv);
     log::info(cat("starting '", state_label(p), "' (", p.root == RootMode::Host ? "host-whitelist" : "bundle", " userland, net=",
                   p.net == NetMode::None ? "none" : p.net == NetMode::Host ? "host" : p.net == NetMode::Pasta ? "pasta" : "wireguard", ")"));
     std::function<void(const std::string&)> on_copy;
     if (cb) on_copy = [&](const std::string& raw) { cb->offer(raw); };
     int rc = run_sandbox(full, p.terminal == TermMode::Filter, ns && c.pty_proxy, on_copy,
-                         limited.scope ? limited.scope->procs() : fs::path());
+                         limited.scope ? limited.scope->procs() : fs::path(), limited.memlock_bytes);
     if (rc != 0) log::info(cat("sandbox exited with code ", rc));
     return rc;    // destructors: screencast proxy -> clipboard -> display backend (e.g. Xephyr) -> netns -> session dir
 }

@@ -6,19 +6,32 @@
 
 namespace hf {
 
-// `[limits]` in a profile: caps applied to the whole sandbox process tree through a cgroup v2 scope.
+// `[limits]` in a profile: caps applied to the sandbox. memory/cpus/pids go through a cgroup v2 scope around the
+// whole process tree; memlock is a finite RLIMIT_MEMLOCK (soft and hard) applied to the sandbox child before exec.
 // Zero means unset. No VRAM/GPU-memory key is provided: Linux has no standard enforced cgroup controller for it.
 struct ResourceLimits {
     unsigned long long memory_bytes = 0;   // cgroup memory.max
     unsigned cpus = 0;                     // cgroup cpu.max / systemd CPUQuota (whole CPUs)
     unsigned pids = 0;                     // cgroup pids.max / systemd TasksMax
-    bool empty() const { return memory_bytes == 0 && cpus == 0 && pids == 0; }
+    unsigned long long memlock_bytes = 0;  // child RLIMIT_MEMLOCK (soft+hard), 0 = unset
+    bool empty() const { return memory_bytes == 0 && cpus == 0 && pids == 0 && memlock_bytes == 0; }
 };
 
 // Parse a memory size: plain bytes or an integer with a binary K/M/G/T suffix (also KiB/MiB/GiB/TiB/GB/...).
 bool parse_memory_size(const std::string& text, unsigned long long& bytes, std::string& err);
 
+// Human-readable byte count for messages; RLIM_INFINITY prints as "unlimited".
+std::string format_limit_bytes(unsigned long long bytes);
+
 std::string describe_limits(const ResourceLimits& limits);
+
+// Resolve the effective RLIMIT_MEMLOCK policy from the host config default and a profile value (0 = unset).
+// A profile may narrow or declare a requirement, but never exceed a configured host default (throws Error).
+unsigned long long select_memlock(unsigned long long host_default, unsigned long long profile_value);
+
+// Empty when `required` is 0/unset or the current host RLIMIT_MEMLOCK hard limit can satisfy it. Otherwise an
+// actionable message (PAM/limits.conf/service manager; never suggests raising a finite hard limit via ulimit).
+std::string memlock_host_problem(unsigned long long required, unsigned long long soft, unsigned long long hard);
 
 Strings required_controllers(const ResourceLimits& limits);
 
@@ -55,12 +68,15 @@ private:
     fs::path dir_, procs_;
 };
 
-// Wrap `inner` so it runs under the profile's resource limits. Uses a directly delegated cgroup v2 tree when
-// available, else systemd-run --user --scope; throws (fail closed) when [limits] are requested and neither works.
-// In dry-run mode nothing is created, but the backend is still checked and justified in the log.
+// Wrap `inner` so it runs under the profile's resource limits. memory/cpus/pids use a directly delegated cgroup v2
+// tree when available, else systemd-run --user --scope; throws (fail closed) when those are requested and neither
+// works. memlock is validated against the host hard limit and returned in `memlock_bytes` for the child pre-exec
+// hook (it works even with no cgroup limits). In dry-run mode nothing is created, but the policy/backend is still
+// checked and justified in the log.
 struct LimitLaunch {
     Strings argv;
     std::unique_ptr<CgroupScope> scope;   // non-null when a direct cgroup must receive the child pid
+    unsigned long long memlock_bytes = 0; // child RLIMIT_MEMLOCK soft+hard, 0 = leave unchanged
 };
 LimitLaunch apply_resource_limits(const ResourceLimits& limits, const User& user, const Strings& inner, bool dry);
 
