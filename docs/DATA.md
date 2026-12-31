@@ -10,6 +10,7 @@ data/
   lib/NAME.profile       what one tool/library family needs (hand-written, distro-neutral)
   os/NAME.profile        one OS setup: a bundle's pinned Alpine or Debian + packages, or a host distro's resolved library files
   recipe/NAME.profile    one recipe: a per-profile install/package layer or a shared read-only /artifacts/NAME output
+  recipe/NAME/           optional regular files copied into a shared recipe's build $HOME via [build] files = ...
   display/NAME.profile   one kind of display: a private Xephyr (+ window manager) or your real session
   icon/NAME.png          an application-menu icon a profile names with `[desktop] icon = NAME` (.svg also works)
 ```
@@ -135,12 +136,17 @@ needs = go                          # commands checked in the userland first
 [network]
 mode = pasta                        # none (the default) | pasta
 [build]
+# files = patch.diff               # shared only: regular files in data/recipe/NAME/ copied into the build $HOME
 run = go install github.com/jesseduffield/lazygit@sh-integration
 ```
 
 `run` lines are a **shell script** (`/bin/sh -c`), so `$HOME`, `$ARTIFACT_DIR`, `$ver`, `${x#v}`, `$(uname -m)` belong
 to that shell and are not expanded by holdfast. `$HOME` is the profile's fake home (or the build sandbox's scratch home
-for shared recipes), never your host home. A profile opts in with `[recipes] use = lazygit model ...` (repeatable, in
+for shared recipes), never your host home. Shared recipes can also list small source/config files with
+`[build] files = name ...`: each plain filename (no `/`, and not `.` or `..`) is read from the regular file `data/recipe/NAME/name`
+(symlinks and directories are refused), copied into the build scratch `$HOME/name` before the first `run` line, and its
+exact bytes are part of the recipe digest, so editing an asset requires `holdfast run --refresh PROFILE` just like editing
+the recipe. The scratch copy is ordinary writable `$HOME` content. A profile opts in with `[recipes] use = lazygit model ...` (repeatable, in
 order); shared and local recipes can appear in the same list and must have unique names. `holdfast list recipes` shows
 what is available, with `shared` or `local` in the kind column.
 
@@ -221,10 +227,10 @@ Shipped examples:
   profile and config (uses `data/os/debian-13-python.profile`; needs roughly 250 GiB of scratch space during the build).
 - `pyroclast`: Pyroclast 0.7.4 (Rust + HIP browser GUI/server, gfx1100) built inside the sandbox, plus the ROCm 7.10
   userspace runtime libraries and Pillow. No Rust or ROCm userland is needed on the host; only the `amdgpu`/`amdkfd`
-  kernel driver and the opt-in `[gpu]` device nodes. The artifact also builds `libhf_rocm_gpu_filter.so`, a tiny
-  `LD_PRELOAD` shim (used by the shipped profiles) that removes GPUs without an exposed `/dev/dri/renderD*` from the
-  kernel's KFD process-aperture list; without it libhsakmt's SVM setup fails when a multi-GPU host exposes only the
-  selected render node.
+  kernel driver and the opt-in `[gpu]` device nodes. The artifact also builds `libhf_rocm_gpu_filter.so` from
+  `data/recipe/pyroclast/hf_rocm_gpu_filter.c`, a tiny `LD_PRELOAD` shim (used by the shipped profiles) that removes
+  GPUs without an exposed `/dev/dri/renderD*` from the kernel's KFD process-aperture list; without it libhsakmt's SVM
+  setup fails when a multi-GPU host exposes only the selected render node.
 - `pyroclast-qwen4`: Unsloth `Qwen4-35B-A3B-GGUF` `UD-Q4_K_XL` + `mmproj-BF16.gguf` in Pyroclast's folder layout.
 - `mistral5-nano-gguf`: Mistral 5 Nano / NemoChonk Nano 95B A7B `MXFP4` GGUF + MTP draft + Q8_0 picture reader from
   the original `ggml-org` files in Pyroclast's folder layout.
@@ -233,6 +239,11 @@ Shipped examples:
 the host kernel and is only passed through by holdfast's `[gpu] mode = amdgpu`. The HIP/ROCm **userspace** libraries
 (`libamdhip64.so`, HSA runtime, comgr, ...) are ordinary userland libraries and are provisioned inside the `pyroclast`
 artifact, together with the compiler/bitcode used to build Pyroclast's GPU kernels at artifact-build time.
+
+For multi-GPU/`hipInit` troubleshooting, `scripts/rocm-gpu-filter-check.sh PROFILE` runs inside the profile sandbox
+without rebuilding the artifact: it compiles a debug copy of the filter shim in `/tmp`, prints the KFD topology nodes,
+exposed render nodes and aperture filtering decisions, then runs the HSA/HIP smoke test (exit 0 when a device
+initializes). It writes nothing to the host and is useful when changing GPU selection, host drivers or the shim.
 
 ## `data/display/NAME.profile`
 

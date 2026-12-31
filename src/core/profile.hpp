@@ -44,6 +44,8 @@ struct Recipe {
     bool cache = false;            // [recipe] cache: persistent /cache for shared recipes
     Strings needs;                 // commands that must already exist in the userland
     Strings packages;              // local only: apk/apt names installed into a COPY of the userland
+    Strings files;                 // shared only: regular files in data/recipe/NAME/, copied into build $HOME
+    std::vector<std::pair<std::string, std::string>> assets;   // loaded by load_recipe(): file name -> exact bytes (digest)
     Strings run;                   // shell lines, run once in order
     Strings tool;                  // local home installs: $HOME-relative dirs packed into the shared squashfs image
     std::string digest;            // hash of the recipe's build inputs: changed recipes are detected, never re-run silently

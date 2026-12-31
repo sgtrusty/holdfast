@@ -58,7 +58,9 @@ OsDef parse_os(const std::string& text, const std::string& origin, const std::st
 //                 squashfs tool image.
 //   shared = yes  runs in a clean sandbox of its own bundle userland and publishes $ARTIFACT_DIR read-only at
 //                 /artifacts/NAME for every consuming profile; `cache = yes` mounts the persistent /cache build cache.
-// Sections: [recipe] name/description/os/needs/shared/cache/packages/tool · [network] mode = none|pasta · [build] run = ...
+// Sections: [recipe] name/description/os/needs/shared/cache/packages/tool · [network] mode = none|pasta · [build] files/run
+// A shared recipe's [build] files = a.c copies regular files from data/recipe/NAME/ into the build $HOME; their bytes are
+// part of the digest and never read from a symlink or outside that directory.
 Recipe parse_recipe(const std::string& text, const std::string& origin, const std::string& name);
 
 // data/display/NAME.profile: what a display is, so a sandbox profile can just say `[display] use = NAME`.

@@ -112,6 +112,21 @@ std::string artifact_script(const Recipe& a) {
     return script;
 }
 
+void write_recipe_files(const Recipe& a, const fs::path& home) {
+    if (a.assets.size() != a.files.size())
+        throw Error(cat("recipe '", a.name, "' lists [build] files but they were not loaded; reload the recipe"));
+    for (const auto& [name, content] : a.assets) {
+        const fs::path dst = home / name;
+        std::error_code ec;
+        const fs::file_status st = fs::symlink_status(dst, ec);
+        if (!ec && fs::exists(st)) {
+            fs::remove_all(dst, ec);
+            if (ec) throw Error(cat("cannot replace recipe file ", dst.string(), ": ", ec.message()));
+        }
+        write_file(dst, content, 0644);
+    }
+}
+
 void build_artifact(const Profile& consumer, const Recipe& a,
                     const User& u, const Paths& paths, bool refresh) {
     (void)consumer;
@@ -201,6 +216,8 @@ void build_artifact(const Profile& consumer, const Recipe& a,
     log::info(cat("recipe '", a.name, "': building in a clean sandbox of os '", a.os, "' with network=",
                   a.net == NetMode::Pasta ? "pasta" : "none", "; outputs go to $ARTIFACT_DIR; cache ",
                   a.cache ? cache.string() : "disabled"));
+
+    write_recipe_files(a, scratch / "home");
 
     RunOptions ro;
     ro.no_cwd = true;

@@ -262,7 +262,9 @@ exclusive. A `run` recipe may declare `tool = DIR …` ($HOME-relative dirs it w
 Refresh re-installs and re-packs.
 
 `shared = yes` recipes build a reusable read-only directory once in a clean sandbox of the recipe's own bundle `os` and
-mount it at `/artifacts/NAME` for every consuming profile (host and bundle profiles may both use it). `holdfast run
+mount it at `/artifacts/NAME` for every consuming profile (host and bundle profiles may both use it). Shared recipes may
+declare `[build] files = name ...` to copy regular files from `data/recipe/NAME/` into the build `$HOME`; their contents
+are hashed into the recipe stamp. `holdfast run
 --refresh PROFILE` reconciles changed/missing shared outputs and leaves unchanged ones alone. `holdfast artifact adopt
 NAME` marks an existing `<data>/artifacts/NAME` directory as built by the current recipe/OS without rebuilding
 (manual/restore escape hatch; hashes are not verified), and `holdfast artifact rebuild NAME` force-runs one shared recipe,

@@ -21,6 +21,8 @@ cwd         = none
 # Check devices/sysfs visible inside the sandbox:
 #   holdfast run pyroclast-mistral5 -- sh -c \
 #       'ls -l /dev/kfd /dev/dri /sys/dev/char/226:*/device/drm; cat /sys/dev/char/226:*/device/uevent'
+# Multi-GPU KFD aperture shim check (no artifact rebuild, prints nodes/decisions):
+#   scripts/rocm-gpu-filter-check.sh pyroclast-mistral5
 # "RLIMIT_MEMLOCK ... below [limits] memlock" is the kernel's locked-memory limit, not RAM usage; interactive
 # `holdfast run` may offer the sudo -k prlimit/setpriv fallback, while `holdfast print`/dry-run fails closed.
 

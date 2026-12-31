@@ -609,6 +609,8 @@ int main() {
         CHECK(dr.os == "alp" && dr.net == NetMode::None && !dr.shared && !dr.cache);       // restrictive defaults
         const std::string base = "[recipe]\nos = alp\nshared = no\n";
         CHECK(parse_recipe(base + "[build]\nrun = a\n", "t", "x").digest != parse_recipe(base + "[build]\nrun = b\n", "t", "x").digest);   // edits are detectable
+        CHECK(parse_recipe(base + "[build]\nrun = a\n", "t", "x").digest == sha256_str("alp|none|||a"));    // pre-files stamp formula stays stable
+        CHECK(parse_recipe("[recipe]\nos = alp\nshared = yes\n[build]\nrun = a\n", "t", "x").digest == sha256_str("artifact-v1|alp|none||a"));
         CHECK(parse_recipe(base + "needs = go\n[build]\nrun = a\n", "t", "x").digest != parse_recipe(base + "[build]\nrun = a\n", "t", "x").digest);
         CHECK(parse_recipe(base + "[network]\nmode = pasta\n[build]\nrun = a\n", "t", "x").net == NetMode::Pasta);
         CHECK(parse_recipe(base + "[network]\nmode = pasta\n[build]\nrun = a\n", "t", "x").digest != parse_recipe(base + "[build]\nrun = a\n", "t", "x").digest);
@@ -648,6 +650,14 @@ int main() {
         THROWS(ProfileError, parse_recipe("[recipe]\nos = alp\nshared = yes\n[build]\nrun = a\n[other]\nk = v\n", "t", "x"));
         THROWS(ProfileError, parse_recipe("[recipe]\nos = alp\nshared = yes\n[build]\nrun = \n", "t", "x"));
         THROWS(ProfileError, parse_recipe("[recipe]\nos = alp\nshared = yes\n[build]\nrun = a\nname = other\n", "t", "x"));
+        // shared recipe build assets: plain names in data/recipe/NAME/, regular files only
+        Recipe fr = parse_recipe("[recipe]\nos = alp\nshared = yes\n[build]\nfiles = a.c b.h\nrun = true\n", "t", "x");
+        CHECK((fr.files == Strings{"a.c", "b.h"}) && fr.assets.empty());
+        THROWS(ProfileError, parse_recipe(base + "[build]\nfiles = a.c\nrun = a\n", "t", "x"));                              // local recipes have no clean build $HOME
+        THROWS(ProfileError, parse_recipe("[recipe]\nos = alp\nshared = yes\n[build]\nfiles = ../a.c\nrun = a\n", "t", "x"));
+        THROWS(ProfileError, parse_recipe("[recipe]\nos = alp\nshared = yes\n[build]\nfiles = dir/a.c\nrun = a\n", "t", "x"));
+        THROWS(ProfileError, parse_recipe("[recipe]\nos = alp\nshared = yes\n[build]\nfiles = a.c a.c\nrun = a\n", "t", "x"));
+        THROWS(ProfileError, parse_recipe("[recipe]\nos = alp\nshared = yes\n[build]\nfiles = .hidden\nrun = a\n", "t", "x"));
         THROWS(ProfileError, parse_recipe("[dep]\nos = alp\n[install]\nrun = a\n", "t", "x"));          // replaced by [recipe]
         THROWS(ProfileError, parse_recipe("[artifact]\nos = alp\n[build]\nrun = a\n", "t", "x"));
         CHECK(is_exact_alpine_release("3.24.3") && is_exact_alpine_release("v3.24.3"));
@@ -665,6 +675,31 @@ int main() {
         OsDef rt = parse_os(render_os(o), "t", "debian-12");                              // render_os round-trips
         CHECK(rt.files == o.files && rt.id == o.id && rt.version == o.version);
         CHECK(valid_data_name("python3") && !valid_data_name("../x") && !valid_data_name("A") && !valid_data_name(""));
+    });
+
+    test("data files: recipe [build] files are loaded, hashed and confined", [] {
+        char tmpl[] = "/tmp/hf-recipe-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        fs::create_directories(d + "/recipe/demo");
+        const std::string text = "[recipe]\nos = alpine-x\nshared = yes\n[build]\nfiles = a.c\nrun = cc a.c\n";
+        write_file(d + "/recipe/demo.profile", text, 0644);
+        write_file(d + "/recipe/demo/a.c", "int x;\n", 0644);
+        Recipe r1 = load_recipe("demo", {d});
+        CHECK((r1.files == Strings{"a.c"}) && r1.assets.size() == 1 && r1.assets[0].second == "int x;\n");
+        write_file(d + "/recipe/demo/a.c", "int y;\n", 0644);
+        Recipe r2 = load_recipe("demo", {d});
+        CHECK(r1.digest != r2.digest);                                                     // asset bytes are part of the stamp
+        CHECK(parse_recipe(text, "t", "demo").digest != r2.digest);                       // parse_recipe alone does not load contents
+        // missing files, a missing asset directory and symlinked assets fail closed
+        write_file(d + "/recipe/missing.profile", "[recipe]\nos = alpine-x\nshared = yes\n[build]\nfiles = nope.c\nrun = true\n", 0644);
+        THROWS(ProfileError, load_recipe("missing", {d}));
+        write_file(d + "/recipe/nodir.profile", "[recipe]\nos = alpine-x\nshared = yes\n[build]\nfiles = a.c\nrun = true\n", 0644);
+        THROWS(ProfileError, load_recipe("nodir", {d}));
+        write_file(d + "/outside.c", "secret\n", 0600);
+        fs::create_symlink(d + "/outside.c", d + "/recipe/demo/link.c");
+        write_file(d + "/recipe/link.profile", "[recipe]\nos = alpine-x\nshared = yes\n[build]\nfiles = link.c\nrun = true\n", 0644);
+        THROWS(ProfileError, load_recipe("link", {d}));
+        std::error_code ec; fs::remove_all(d, ec);
     });
 
     test("plan: package deps are stacked over the userland with a read-only overlay", [] {
@@ -1348,7 +1383,10 @@ int main() {
         each("data/profile", [](const std::string& t, const std::string& o, const std::string&) { parse_profile(t, o); });
         each("data/lib", [](const std::string& t, const std::string& o, const std::string& n) { parse_lib(t, o, n); });
         each("data/os", [](const std::string& t, const std::string& o, const std::string& n) { parse_os(t, o, n); });
-        each("data/recipe", [](const std::string& t, const std::string& o, const std::string& n) { parse_recipe(t, o, n); });
+        each("data/recipe", [](const std::string& t, const std::string& o, const std::string& n) {
+            Recipe r = parse_recipe(t, o, n);
+            if (!r.files.empty()) CHECK(load_recipe(n, {"data"}).assets.size() == r.files.size());   // assets exist and load
+        });
         each("data/display", [](const std::string& t, const std::string& o, const std::string& n) { parse_display(t, o, n); });
         for (const auto& e : fs::directory_iterator("data/profile")) {                    // every `use =` names a file that ships
             if (e.path().extension() != ".profile") continue;

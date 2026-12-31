@@ -31,6 +31,21 @@ bool recipe_bool(const IniLine& l, const std::string& origin, const std::string&
     bad(l, origin, "expected yes|no");
 }
 
+std::string recipe_digest(const Recipe& r) {
+    const std::string net = r.net == NetMode::Pasta ? "pasta" : "none";
+    // Keep the stamp formulas stable for existing recipes: a local recipe hashes like the old dep recipe, a shared
+    // recipe hashes like the old artifact recipe. cache is a build-environment convenience, not output identity.
+    std::string s = r.shared
+        ? cat("artifact-v1|", r.os, "|", net, "|", join(r.needs, " "), "|", join(r.run, "\n"))
+        : cat(r.os, "|", net, "|", join(r.packages, " "), "|", join(r.needs, " "), "|", join(r.run, "\n"));
+    // Append only when [build] files is non-empty, so recipes without assets keep their old digest.
+    for (size_t i = 0; i < r.files.size(); ++i) {
+        const std::string content = i < r.assets.size() ? r.assets[i].second : std::string();
+        s += cat("|file:", r.files[i], ":", sha256_str(content));
+    }
+    return sha256_str(s);
+}
+
 }  // namespace
 
 bool valid_data_name(const std::string& n) {
@@ -222,8 +237,19 @@ Recipe parse_recipe(const std::string& text, const std::string& origin, const st
             if (l.key == "run") {
                 if (l.value.empty()) bad(l, origin, "empty command");
                 r.run.push_back(l.value);
+            } else if (l.key == "files") {
+                Strings v; words(v, l.value);
+                if (v.empty()) bad(l, origin, "empty file list");
+                for (const auto& fn : v) {
+                    static const std::regex file_ok("^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$");
+                    if (!std::regex_match(fn, file_ok))
+                        bad(l, origin, "files are plain names in data/recipe/" + name + "/ (no '/' or '..'): " + fn);
+                    if (std::find(r.files.begin(), r.files.end(), fn) != r.files.end())
+                        bad(l, origin, "duplicate file: " + fn);
+                    r.files.push_back(fn);
+                }
             } else {
-                bad(l, origin, "unknown key (expected run)");
+                bad(l, origin, "unknown key (expected files or run)");
             }
         } else {
             throw ProfileError(cat(origin, ":", l.no, ": unknown section [", l.section, "]"));
@@ -250,13 +276,13 @@ Recipe parse_recipe(const std::string& text, const std::string& origin, const st
         if (!r.packages.empty())
             throw ProfileError(origin + ": [recipe] tool = ... cannot be combined with packages = ...");
     }
+    if (!r.files.empty() && !r.shared)
+        throw ProfileError(origin + ": [build] files = ... copies files into the clean build $HOME; it needs [recipe] shared = yes");
     // Keep the stamp formulas stable for existing recipes: a local recipe hashes like the old dep recipe, a shared
     // recipe hashes like the old artifact recipe. That way the recipe-schema migration does not invalidate installed
     // layers or huge model artifacts. cache is a build-environment convenience and is not part of the output identity.
-    const std::string net = r.net == NetMode::Pasta ? "pasta" : "none";
-    r.digest = r.shared
-        ? sha256_str(cat("artifact-v1|", r.os, "|", net, "|", join(r.needs, " "), "|", join(r.run, "\n")))
-        : sha256_str(cat(r.os, "|", net, "|", join(r.packages, " "), "|", join(r.needs, " "), "|", join(r.run, "\n")));
+    // File contents append only when [build] files is used, so recipes without files keep their old digest.
+    r.digest = recipe_digest(r);
     return r;
 }
 
@@ -325,7 +351,24 @@ LibDef load_lib(const std::string& name, const Strings& roots) {
 Recipe load_recipe(const std::string& name, const Strings& roots) {
     auto f = find_data(roots, "recipe", name);
     if (!f) throw ProfileError(cat("recipe '", name, "' not found; create data/recipe/", name, ".profile (searched: ", join(roots, ", "), ")"));
-    return parse_recipe(read_file(*f), f->string(), name);
+    Recipe r = parse_recipe(read_file(*f), f->string(), name);
+    if (!r.files.empty()) {
+        const fs::path dir = f->parent_path() / name;
+        std::error_code ec;
+        if (fs::symlink_status(dir, ec).type() != fs::file_type::directory || ec)
+            throw ProfileError(cat("recipe '", name, "' lists files = ", join(r.files, " "), " but ", dir.string(),
+                                   " is not a directory (put the files in data/recipe/", name, "/)"));
+        for (const auto& fn : r.files) {
+            const fs::path p = dir / fn;
+            std::error_code fec;
+            if (fs::symlink_status(p, fec).type() != fs::file_type::regular || fec)
+                throw ProfileError(cat("recipe '", name, "': files = ", fn, " must be a regular file at ", p.string(),
+                                       " (symlinks and directories are not followed)"));
+            r.assets.emplace_back(fn, read_file(p, 16u << 20));
+        }
+        r.digest = recipe_digest(r);
+    }
+    return r;
 }
 
 DisplayDef load_display(const std::string& name, const Strings& roots) {
