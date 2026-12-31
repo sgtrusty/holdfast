@@ -1,9 +1,11 @@
 #include "cli/doctor.hpp"
 
 #include <cstdio>
+#include <sys/resource.h>
 
 #include "cli/args.hpp"
 #include "core/datadefs.hpp"
+#include "core/gpu.hpp"
 #include "core/launch.hpp"
 #include "core/seccomp.hpp"
 #include "core/toolimg.hpp"
@@ -143,6 +145,33 @@ int doctor() {
         if (!f.missing_optional.empty()) note = "also useful: " + join(f.missing_optional, " ");
         if (f.ready()) feature_row(f.name, true, note, st.g);
         else feature_row(f.name, false, "needs " + join(need, ", "), st.y);
+    }
+
+    head("GPU (opt-in, [gpu] mode = amdgpu)");
+    {
+        const auto devs = find_amd_gpu_devices();
+        if (devs.empty()) {
+            row(" -- ", st.y, "AMD compute devices", "no /dev/kfd or /dev/dri/renderD* on this host");
+        } else {
+            Strings names;
+            for (const auto& d : devs) names.push_back(d.string());
+            row(" ok ", st.g, "AMD compute devices", join(names, " "));
+            struct rlimit rl{};
+            const bool have_rl = ::getrlimit(RLIMIT_MEMLOCK, &rl) == 0;
+            auto sysctl = [](const char* path) { try { return trim(read_file(path)); } catch (...) { return std::string(); } };
+            const std::string problem = gpu_host_limit_problem(
+                have_rl ? static_cast<unsigned long long>(rl.rlim_cur) : 0,
+                have_rl ? static_cast<unsigned long long>(rl.rlim_max) : 0,
+                sysctl("/proc/sys/vm/compact_unevictable_allowed"), sysctl("/proc/sys/vm/compaction_proactiveness"));
+            if (problem.empty()) row(" ok ", st.g, "kernel prerequisites", "memlock unlimited, compaction sysctls 0");
+            else row(" -- ", st.y, "kernel prerequisites", problem);
+            try {
+                const User u = resolve_user();
+                bool any_bad = false;
+                for (const auto& d : devs) if (!device_accessible_by(u, d)) any_bad = true;
+                if (any_bad) row(" -- ", st.y, "device access", "user '" + u.name + "' cannot open every device read-write (usually the render group)");
+            } catch (const Error&) {}
+        }
     }
 
     if (bad) std::printf("\n%s%d required item%s missing: holdfast cannot run sandboxes on this host until fixed.%s\n", st.x, bad, bad == 1 ? "" : "s", st.r);

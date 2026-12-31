@@ -1,5 +1,6 @@
 #include "core/profile.hpp"
 
+#include <algorithm>
 #include <regex>
 
 #include "core/datadefs.hpp"
@@ -190,6 +191,17 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                     p.net_connect_ports.push_back(std::stoi(port_text));
                 }
             }
+            else if (k == "publish") {
+                const Strings words = split_ws(v);
+                if (words.empty()) bad(l, o, "expected at least one TCP port (host 127.0.0.1:PORT -> sandbox 127.0.0.1:PORT)");
+                for (const auto& w : words) {
+                    if (w.size() > 5 || w.find_first_not_of("0123456789") != std::string::npos || std::stoi(w) < 1 || std::stoi(w) > 65535)
+                        bad(l, o, "expected TCP ports 1..65535");
+                    const int port = std::stoi(w);
+                    if (std::find(p.net_publish_ports.begin(), p.net_publish_ports.end(), port) == p.net_publish_ports.end())
+                        p.net_publish_ports.push_back(port);
+                }
+            }
             else if (k == "wg_conf") p.wg_conf = v;
             else if (k == "ns_name") p.ns_name = v;
             else if (k == "verify") p.net_verify = as_bool(l, o);
@@ -233,6 +245,27 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                 else bad(l, o, "expected none|v4l2");
             } else if (k == "instances") append_instances(p.camera_instances, l, o);
             else bad(l, o, "unknown key");
+        } else if (s == "gpu") {
+            if (k == "mode") {
+                std::string x = lower(v);
+                if (x == "none") p.gpu = GpuMode::None;
+                else if (x == "amdgpu") p.gpu = GpuMode::Amdgpu;
+                else bad(l, o, "expected none|amdgpu");
+            } else if (k == "instances") append_instances(p.gpu_instances, l, o);
+            else if (k == "select") {
+                if (!p.gpu_select.empty()) bad(l, o, "give select once");
+                const Strings words = split_ws(v);
+                if (words.empty()) bad(l, o, "expected default|all, or one or more GPU indices (0 = highest)");
+                for (const auto& w : words) {
+                    const std::string x = lower(w);
+                    if (x == "default" || x == "all") {
+                        if (words.size() != 1) bad(l, o, "default|all cannot be combined with other selections");
+                    } else if (w.empty() || w.size() > 5 || w.find_first_not_of("0123456789") != std::string::npos) {
+                        bad(l, o, "expected default|all, or GPU indices (0 = highest), not: " + w);
+                    }
+                }
+                p.gpu_select = words;
+            } else bad(l, o, "unknown key");
         } else if (s == "screencast") {
             if (k == "mode") {
                 std::string x = lower(v);
@@ -308,6 +341,13 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                 for (auto& n : names) if (!valid_data_name(n)) bad(l, o, "invalid dep name: " + n);
                 p.dep_use.insert(p.dep_use.end(), names.begin(), names.end());
             } else bad(l, o, "unknown key");
+        } else if (s == "artifacts") {
+            if (k == "use") {
+                Strings names;
+                append_words(names, v);
+                for (auto& n : names) if (!valid_data_name(n)) bad(l, o, "invalid artifact name: " + n);
+                p.artifact_use.insert(p.artifact_use.end(), names.begin(), names.end());
+            } else bad(l, o, "unknown key");
         } else {
             throw ProfileError(cat(o, ":", l.no, ": unknown section [", s, "]"));
         }
@@ -317,12 +357,16 @@ Profile parse_profile(const std::string& text, const std::string& o) {
     if (p.net_lan && (p.net == NetMode::Host || p.net == NetMode::Wireguard)) throw ProfileError(o + ": [network] lan only applies to mode = pasta");
     if (!p.net_internet && p.net_lan) throw ProfileError(o + ": [network] internet = no does not combine with lan");
     if (!p.net_internet && !p.net_allow.empty()) throw ProfileError(o + ": [network] internet = no does not combine with allow");
+    if (p.gpu != GpuMode::Amdgpu && !p.gpu_select.empty())
+        throw ProfileError(o + ": [gpu] select needs [gpu] mode = amdgpu (selection never turns GPU access on by itself)");
     if (!p.net_internet && (p.net == NetMode::Host || p.net == NetMode::Wireguard))
         throw ProfileError(o + ": [network] internet only applies to mode = pasta");
     if (!p.net_allow.empty() && (p.net == NetMode::Host || p.net == NetMode::Wireguard))
         throw ProfileError(o + ": [network] allow only works with mode = pasta (or none, for --net=pasta)");
     if (!p.net_connect_ports.empty() && (p.net == NetMode::Host || p.net == NetMode::Wireguard))
         throw ProfileError(o + ": [network] connect_ports only works with mode = pasta (or none, for --net=pasta)");
+    if (!p.net_publish_ports.empty() && p.net != NetMode::Pasta)
+        throw ProfileError(o + ": [network] publish = PORT needs mode = pasta (it forwards host 127.0.0.1:PORT to sandbox 127.0.0.1:PORT only)");
     return p;
 }
 

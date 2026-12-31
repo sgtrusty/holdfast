@@ -41,6 +41,7 @@ holdfast list bundle | fuzzel --dmenu         # only bundle profiles, e.g. for a
 holdfast instances waterfox                   # the identities that already exist: self, fun, work, ...
 holdfast path waterfox@fun                    # its persistent home, for a backup or a look inside
 holdfast doctor                               # what this host can do (optional tools), and where state is kept
+holdfast config gpu                           # list GPUs; set a saved preferred GPU (or `all`/`default`)
 ```
 
 Coding agents run in a private userland (Alpine; Debian for `antigravity`, which needs glibc) with their own persistent
@@ -52,7 +53,7 @@ profile's `$HOME`, so it survives across runs without touching your real config.
 
 ## What it can do
 
-Everything is **off until a profile turns it on**: network, display, sound, camera, clipboard, your SSH key.
+Everything is **off until a profile turns it on**: network, display, sound, camera, GPU, clipboard, your SSH key.
 
 - **Contain what you run.** Editors, git tools, build commands or AI agents see only the project folder you start them in
   (with `.git` read-only unless the profile needs to write it), never your `$HOME`, SSH keys or credentials.
@@ -60,6 +61,12 @@ Everything is **off until a profile turns it on**: network, display, sound, came
   hosts), or everything forced through a WireGuard tunnel with a kill switch (`wireguard`).
 - **Run GUI apps** on your real Wayland/X11 session or in a private nested X server, with opt-in sound, webcam and
   portal screen sharing.
+- **Share prepared data between sandboxes.** `data/artifact` recipes build read-only artifacts (for example an LLM
+  converted from official weights) once in a clean sandbox and mount them at `/artifacts/NAME`; no build tooling is
+  needed on the host. `[gpu] mode = amdgpu` opts into `/dev/kfd` + selected `/dev/dri/renderD*` nodes (with
+  render-group, memlock and sysctl checks) for GPU workloads such as Strata on RDNA3. By default only the highest-GPU
+  is shared, with a warning when others exist; select more with `[gpu] select = ...`, `--gpu=...`, or save a host
+  preference with `holdfast config gpu`.
 - **Keep identities apart.** `claude@work` and `claude@personal` get separate homes and network namespaces.
 - **Hand over only what you decide.** A single SSH key through a private agent (limited to named servers, so it never
   touches the key file), and the clipboard as `none`, `text` (sandbox → host) or `image` (also lets a terminal agent read
@@ -75,6 +82,7 @@ Everything is **off until a profile turns it on**: network, display, sound, came
 | Databases | `dbeaver` (GUI client, with psql, mariadb/mysql, redis-cli and sqlite3) |
 | Browsers | `librewolf-vpn` (amnesic, VPN-only), `waterfox` (per-identity instances), `palemoon` |
 | Media | `freetube`, `pipeline`, `transmission-vpn` (VPN-only torrent client) |
+| Local LLM | `strata-qwen4` (Qwen4-35B-A3B on Strata-rdna3, RDNA3 AMD GPU opt-in, model from official weights via artifact) · `pyroclast-qwen4` / `pyroclast-mistral5` (Pyroclast browser GUI + model GGUF, with the Rust binary and ROCm userland provisioned as artifacts) |
 
 `holdfast list -v` shows them and where they live; `holdfast list host` or `holdfast list bundle` shows just one userland
 kind. To make your own, copy the closest one from `data/profile/`, adjust it and run `holdfast check`; the keys are in

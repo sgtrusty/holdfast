@@ -16,6 +16,7 @@ struct PlanCtx {
     bool mount_cwd = false;
     std::optional<hf::display::Setup> display;   // what the display backend gives the sandbox (X11, Wayland, ...); none = no display
     std::vector<fs::path> cameras;    // device nodes offered to a `camera = v4l2` profile (see find_cameras)
+    std::vector<fs::path> gpu_devices;   // device nodes offered to a `gpu = amdgpu` profile (see find_amd_gpu_devices)
     fs::path portal_bus;              // the filtered session bus of `screencast = portal`; empty = none
     Strings command_override;
     std::vector<fs::path> open_files;  // --open (single-file mode): bound read-write at their own path, canonical, checked again here

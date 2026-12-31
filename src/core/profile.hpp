@@ -19,6 +19,7 @@ enum class DisplayMode { Host, Nested, Auto };
 enum class CwdMode { None, Ask, Yes };
 enum class AudioMode { None, Pulse, Pipewire };   // which host sound server socket the sandbox may reach
 enum class CameraMode { None, V4l2 };             // whether the host's /dev/video* nodes enter the sandbox
+enum class GpuMode { None, Amdgpu };               // opt-in host GPU device nodes (/dev/kfd and /dev/dri/renderD*)
 enum class ScreencastMode { None, Portal };       // may programs ask your desktop's portal to share the screen (Wayland)
 
 struct MountSpec {
@@ -44,6 +45,19 @@ struct DepRecipe {
 
 // data/display/NAME.profile: what a display IS. A sandbox profile only says `[display] use = NAME`; X11 specifics (Xephyr, its
 // size and cookie, the window manager) and Wayland specifics live here, so the sandbox profile does not care which protocol it gets.
+// data/artifact/NAME.profile: a reusable read-only data directory built once in a sandbox and shared by every profile
+// that mounts it (`[artifacts] use = NAME`). The recipe is trusted shell (like a dep recipe): it runs in a clean
+// sandbox of its own userland and writes its outputs under $ARTIFACT_DIR.
+struct ArtifactRecipe {
+    std::string name, description;
+    std::string os;                // the bundle userland the build runs in (must be kind = bundle)
+    NetMode net = NetMode::None;   // [network] mode: none (default) or pasta
+    Strings needs;                 // commands that must already exist in the userland
+    Strings run;                   // shell lines, run once with $ARTIFACT_DIR pointing at the build output dir
+    std::string digest;            // hash of os+net+needs+run: a changed recipe is detected, never silently rebuilt
+    std::string os_spec;           // NOT parsed: bundle_spec() of the build OS, filled by resolve_profile_data()
+};
+
 struct DisplayDef {
     std::string name, description;
     DisplayProtocol protocol = DisplayProtocol::X11;
@@ -101,6 +115,7 @@ struct Profile {
     bool net_internet = true;      // [network] internet (pasta): no = only connect_ports on host 127.0.0.1, no internet/LAN
     std::vector<int> net_ports = {443};   // [network] ports: TCP ports open to the allowed hosts
     std::vector<int> net_connect_ports;   // [network] connect_ports (pasta): outbound TCP ports on host 127.0.0.1 (PORT[:R])
+    std::vector<int> net_publish_ports;   // [network] publish (pasta): host 127.0.0.1:PORT -> sandbox 127.0.0.1:PORT
     std::string wg_conf, ns_name;
     bool net_verify = true;
     int subnet_octet = 0;          // 0 => derived from ns name
@@ -114,11 +129,13 @@ struct Profile {
     bool ssh_allow_key = false;    // [ssh] allow_key: this profile accepts --ssh-key=NAME
     Strings ssh_hosts;             // [ssh] hosts: the only servers a supplied key may sign in to
 
-    // [audio] [camera] [screencast] [clipboard] [git] [fonts]
+    // [audio] [camera] [gpu] [screencast] [clipboard] [git] [fonts]
     AudioMode audio = AudioMode::None;
     CameraMode camera = CameraMode::None;
+    GpuMode gpu = GpuMode::None;
+    Strings gpu_select;            // [gpu] select = default | all | INDEX... (ranked, 0 = highest)
     ScreencastMode screencast = ScreencastMode::None;
-    Strings camera_instances, screencast_instances;   // `instances =`: only these get it; empty = every instance
+    Strings camera_instances, gpu_instances, screencast_instances;   // `instances =`: only these get it; empty = every instance
     bool clipboard_out = false;
     bool clipboard_image = false;     // mode = image: the sandbox may also read an IMAGE (never text) from the host clipboard
     bool clipboard_sanitize = true;   // strip control chars before the text reaches the host clipboard
@@ -136,6 +153,11 @@ struct Profile {
 
     // [deps] use: the data/dep recipes installed into this profile's persistent $HOME (bundle mode only).
     Strings dep_use;
+
+    // [artifacts] use: shared read-only artifact directories (data/artifact/NAME.profile), built once and mounted at
+    // /artifacts/NAME. The recipes are filled by resolve_profile_data() from artifact_use.
+    Strings artifact_use;
+    std::vector<ArtifactRecipe> artifacts;   // in `use` order, deduplicated
 
     // Everything below is NOT parsed from the profile: resolve_profile_data() fills it from the profile's data/os file
     // (bundle kind) and its data/dep recipes, so one OS setup and each install step are declared exactly once.

@@ -55,7 +55,8 @@ The fake home is persistent at `<data>/profiles/<name>/instances/<instance>/home
 The environment is otherwise cleared.
 
 ## [network]
-`mode = none|pasta|host|wireguard` · `lan`, `allow`, `ports`, `internet` and `connect_ports` (pasta) · `wg_conf` (wireguard) · `ns_name` (default `hf-<name>`) · `subnet` (1-254, default derived) · `verify = yes|no`.
+`mode = none|pasta|host|wireguard` · `lan`, `allow`, `ports`, `internet`, `connect_ports` and `publish` (pasta) ·
+`wg_conf` (wireguard) · `ns_name` (default `hf-<name>`) · `subnet` (1-254, default derived) · `verify = yes|no`.
 
 `pasta`: private network namespace with outbound internet via `pasta` (package `passt`). Host loopback services
 (unless listed in `connect_ports`) and inbound ports are unreachable, and host *abstract* unix sockets
@@ -100,6 +101,13 @@ entry is never reused: if the lookup fails, the run fails. A running session kee
 **This restricts addresses, not names.** Another site sharing an address (common behind a CDN) is reachable, and code in
 the sandbox can still upload to its own account on an allowed host. See `docs/DEFERRED.md`, "Network allow list".
 
+`publish = PORT …` (pasta only) exposes a sandbox loopback server to the **host's `127.0.0.1` only**:
+`127.0.0.1:PORT` on the host is forwarded to `127.0.0.1:PORT` inside the private pasta namespace (`pasta -t
+127.0.0.1/PORT:127.0.0.1/PORT`). It never binds `0.0.0.0`, other host addresses or the LAN, and does not share the
+host network namespace or its abstract sockets. Use `internet = no` with it for local-only servers (Pyroclast, Strata).
+It cannot combine with `--net=none|host|wireguard`, and only ports are accepted (no addresses/wildcards). The port has no
+authentication of its own: every local host process that can connect to `127.0.0.1:PORT` can use the service.
+
 Dep recipes get the default (internet, no LAN). Userland setup (rootfs download, `apk`/`apt-get`) is not filtered yet.
 
 ### Default seccomp filter
@@ -139,6 +147,45 @@ every process in the sandbox can record from your microphone.
 `v4l2` binds each `/dev/videoN` that exists at start (character devices of the video4linux driver; nothing else with
 that name). One plugged in later is not seen. `[fs] deny = /dev/video2` holds a particular one back. There is no host
 prompt: the browser's own permission dialog is the only one, and it does not bind a compromised process.
+
+## [gpu]  `mode = none|amdgpu` · `select = default|all|INDEX …` · `instances = NAME …`
+`amdgpu` opts in to AMD GPU compute devices: `/dev/kfd` (the KFD compute device; its kernel-assigned major is checked)
+and the selected `/dev/dri/renderD*` render nodes (DRM char major 226). `/dev/dri/card*` is never bound.
+`[fs] deny = /dev/kfd` (or a render node) holds it back. A node plugged in later is not seen.
+
+**Only the highest-ranked GPU is shared by default** when several exist: holdfast ranks by sysfs VRAM descending
+(discrete cards normally win over integrated ones), with the render-node name as a deterministic tie-break; it does
+not benchmark. When more than one GPU is present it warns that the others are not shared and how to choose them.
+
+Selection:
+- profile key `select` (default `default`): `all`, or one or more ranked indices (`0` = highest; e.g. `select = 0 2`);
+- per run: `--gpu=default|all|INDEX[,INDEX...]` (also accepts a render/PCI id);
+- host preference saved by `holdfast config gpu [INDEX|ID ...|all|default]` in `~/.config/holdfast/config`
+  (`[gpu] preferred = ...`). It is used only when the profile does not explicitly choose GPUs, and is read from the
+  host home — `~/.config/holdfast` is denied to every sandbox, so profiles/instances/artifacts can neither read nor
+  change it.
+
+Selection can **never turn GPU access on**: `select`/`--gpu` without `mode = amdgpu` is an error, and a saved
+preference is ignored by profiles that did not opt in. An explicitly named GPU that is missing, denied or inaccessible
+is an error, not a silent fallback to another card. Use `[fs] deny` to hold a node back if needed; note that
+`/dev/kfd` itself is one shared AMD device for all GPUs, so device-node hiding is not a per-GPU security boundary.
+
+This is hardware access, not a capability drop: every process in the sandbox can use the GPU's memory, compute queues
+and device-wide state, so only opt in for trusted code. On a real run holdfast additionally checks that:
+
+- the invoking user can open the nodes read-write with the user's primary and supplementary groups (normally the
+  `render` group: `sudo usermod -aG render USER`, then log in again); inaccessible GPUs are skipped in the default
+  selection with a warning, and fail when explicitly named;
+- `RLIMIT_MEMLOCK` is unlimited (`ulimit -l unlimited`, or `LimitMEMLOCK=infinity`/`limits.conf`); and
+- `vm.compact_unevictable_allowed = 0` and `vm.compaction_proactiveness = 0` (`sudo sysctl -w
+  vm.compact_unevictable_allowed=0 vm.compaction_proactiveness=0`, persisted in `/etc/sysctl.d/`).
+
+## [artifacts]  `use = NAME …` – shared read-only data directories built by `data/artifact/NAME.profile`.
+Each named artifact is mounted read-only at `/artifacts/NAME`; the first real run of any profile that uses it builds
+it in a clean sandbox if missing (see `docs/DATA.md`), and a dry run fails closed if it is missing or stale. Artifacts
+are shared by every profile/instance under `<data>/artifacts`; `[deps]` and artifacts are separate: deps write into a
+profile's `$HOME`, artifacts are read-only inputs.
+
 ## [screencast]  `mode = none|portal` – let programs ask your desktop to share the screen (Wayland).
 `portal` needs a display that shares your real session (`server = host`, or `server = auto` on Wayland). holdfast runs `xdg-dbus-proxy` on the host and binds only its filtered socket
 as the sandbox's session bus. The filter passes `org.freedesktop.portal.ScreenCast` calls (plus reading properties,
@@ -148,7 +195,7 @@ portal asks what to share and returns a PipeWire connection limited to that. The
 compositor. Some backends can be set up to share without asking. On an X11 session the proxy is not started: capture
 already works through X.
 
-`instances = NAME …` (in `[camera]` and `[screencast]`, each on its own) limits that section to those instances; every
+`instances = NAME …` (in `[camera]`, `[gpu]` and `[screencast]`, each on its own) limits that section to those instances; every
 other one gets `none`. Without the key all instances get it. The plain `run PROFILE` is the instance `default`.
 ## [clipboard]  `mode = none|text|image` (default `none`; `out` still works as the old name of `text`) · `path` (in-sandbox file, default `/tmp/clip_pipe`) · `sanitize = yes|no` (default `yes`: strip control characters, incl. ESC/CR/DEL/C1 and bidi overrides; `\n` and `\t` are kept).
 > **`[clipboard]` is only for programs with no display.** A profile with `[display] use = host` (e.g. waterfox) shares your

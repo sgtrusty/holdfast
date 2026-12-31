@@ -36,11 +36,24 @@ fs::path find_nft() {
 
 std::string pasta_resolv_conf() { return cat("nameserver ", kPastaDns, "\n"); }
 
-Strings pasta_argv(const fs::path& pasta, const Strings& inner, const std::vector<int>& connect_ports) {
-    // -t/-u: no inbound (host -> sandbox) forwarding; -T/-U: sandbox -> host loopback (127.0.0.1) only
-    // for the listed ports. It connects out; it never publishes a port on the host or on 0.0.0.0.
+Strings pasta_argv(const fs::path& pasta, const Strings& inner, const std::vector<int>& connect_ports,
+                   const std::vector<int>& publish_ports) {
+    // -u none: no inbound UDP. -t none: no inbound TCP; publish = PORT opens only host 127.0.0.1:PORT ->
+    // sandbox 127.0.0.1:PORT (pasta forwards local loopback to loopback without exposing the host network namespace).
+    // -T/-U: sandbox -> host loopback (127.0.0.1) only for the listed outbound ports; never 0.0.0.0.
     // --no-map-gw: the gateway address does not reach the host either.
-    Strings v = {pasta.string(), "--config-net", "--no-map-gw", "-t", "none", "-u", "none"};
+    Strings v = {pasta.string(), "--config-net", "--no-map-gw"};
+    if (publish_ports.empty()) {
+        v.insert(v.end(), {"-t", "none"});
+    } else {
+        Strings specs;
+        for (int port : publish_ports) {
+            const std::string p = std::to_string(port);
+            specs.push_back("127.0.0.1/" + p + ":127.0.0.1/" + p);
+        }
+        v.insert(v.end(), {"-t", join(specs, ",")});
+    }
+    v.insert(v.end(), {"-u", "none"});
     if (connect_ports.empty()) {
         v.insert(v.end(), {"-T", "none", "-U", "none"});
     } else {

@@ -11,6 +11,7 @@
 #include <linux/seccomp.h>
 #endif
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -20,6 +21,9 @@
 #include "cli/doctor.hpp"
 #include "util/style.hpp"
 #include "core/desktop.hpp"
+#include "core/artifact.hpp"
+#include "core/config.hpp"
+#include "core/gpu.hpp"
 #include "core/plan.hpp"
 #include "core/session.hpp"
 #include "core/toolimg.hpp"
@@ -616,6 +620,20 @@ int main() {
         THROWS(ProfileError, parse_dep(base + "[network]\nmode = host\n[install]\nrun = a\n", "t", "x"));   // host shares abstract sockets
         THROWS(ProfileError, parse_dep(base + "[network]\nmode = wireguard\n[install]\nrun = a\n", "t", "x"));
         THROWS(ProfileError, parse_dep("[dep]\nos = ../x\n[install]\nrun = a\n", "t", "x"));
+        // artifacts: a read-only shared data directory built once in a bundle sandbox
+        ArtifactRecipe ar = parse_artifact("[artifact]\ndescription = d\nos = alp\nneeds = python3\n[network]\nmode = pasta\n[build]\nrun = a\nrun = b $ARTIFACT_DIR\n", "t", "x");
+        CHECK(ar.os == "alp" && ar.net == NetMode::Pasta && (ar.needs == Strings{"python3"}) && ar.run.size() == 2 && !ar.digest.empty());
+        CHECK(parse_artifact("[artifact]\nos = alp\n[build]\nrun = a\n", "t", "x").digest != parse_artifact("[artifact]\nos = alp\n[build]\nrun = b\n", "t", "x").digest);
+        CHECK(parse_artifact("[artifact]\nos = alp\n[build]\nrun = a\n", "t", "x").digest != parse_artifact("[artifact]\nos = alp\n[network]\nmode = pasta\n[build]\nrun = a\n", "t", "x").digest);
+        CHECK(parse_artifact("[artifact]\nos = alp\n[build]\nrun = a\n", "t", "x").digest != parse_artifact("[artifact]\nos = other\n[build]\nrun = a\n", "t", "x").digest);
+        THROWS(ProfileError, parse_artifact("[artifact]\nos = alp\n", "t", "x"));              // needs a build step
+        THROWS(ProfileError, parse_artifact("[artifact]\n[build]\nrun = a\n", "t", "x"));       // needs an os
+        THROWS(ProfileError, parse_artifact("[artifact]\nos = ../alp\n[build]\nrun = a\n", "t", "x"));
+        THROWS(ProfileError, parse_artifact("[artifact]\nos = alp\n[build]\nrun = a\ntool = x\n", "t", "x"));
+        THROWS(ProfileError, parse_artifact("[artifact]\nos = alp\n[network]\nmode = host\n[build]\nrun = a\n", "t", "x"));
+        THROWS(ProfileError, parse_artifact("[artifact]\nos = alp\n[build]\nrun = a\n[other]\nk = v\n", "t", "x"));
+        THROWS(ProfileError, parse_artifact("[artifact]\nos = alp\n[build]\nrun = \n", "t", "x"));
+        THROWS(ProfileError, parse_artifact("[artifact]\nos = alp\n[build]\nrun = a\nname = other\n", "t", "x"));
         CHECK(is_exact_alpine_release("3.24.3") && is_exact_alpine_release("v3.24.3"));
         CHECK(!is_exact_alpine_release("latest-stable") && !is_exact_alpine_release("v3.24") && !is_exact_alpine_release("edge") && !is_exact_alpine_release(""));
         std::string branch;
@@ -788,13 +806,14 @@ int main() {
             Profile busy = q;
             busy.net = NetMode::Wireguard; busy.cwd = CwdMode::Yes; busy.display = parse_display("[display]\nserver = xephyr\nwm = i3\n", "o", "d"); busy.display_use = "d"; busy.allow_host_display = true; busy.audio = AudioMode::Pulse;
             busy.clipboard_out = true; busy.seccomp = "none"; busy.terminal = TermMode::Passthrough; busy.dep_use = {"hello"};
-            busy.camera = CameraMode::V4l2; busy.screencast = ScreencastMode::Portal;
+            busy.camera = CameraMode::V4l2; busy.gpu = GpuMode::Amdgpu; busy.artifact_use = {"toy"};
+            busy.screencast = ScreencastMode::Portal;
             DepRecipe pasta = q.deps[0];
             pasta.net = NetMode::Pasta;
             Profile dp = dep_profile(busy, pasta);
             CHECK(dp.net == NetMode::Pasta && dp.cwd == CwdMode::None && !dp.display && dp.display_use.empty() && !dp.allow_host_display);
             CHECK(dp.audio == AudioMode::None && !dp.clipboard_out && dp.dep_use.empty() && dp.deps.empty());
-            CHECK(dp.camera == CameraMode::None && dp.screencast == ScreencastMode::None);       // an install sees neither
+            CHECK(dp.camera == CameraMode::None && dp.gpu == GpuMode::None && dp.screencast == ScreencastMode::None && dp.artifact_use.empty());       // an install sees neither
             CHECK(dp.seccomp == "none" && dp.terminal == TermMode::Passthrough);              // inherited from the profile, not forced
             CHECK(dp.name == busy.name && dp.fake_user == busy.fake_user && dp.os == busy.os && dp.bundle_id == busy.bundle_id && dp.root == RootMode::Bundle);
         }
@@ -890,17 +909,22 @@ int main() {
         CHECK(parse_profile(head + "mode=pasta\n", "t").net_internet);
         Profile off = parse_profile(head + "mode=pasta\ninternet = no\nconnect_ports = 55432\n", "t");
         CHECK(!off.net_internet && off.net_connect_ports == std::vector<int>{55432});
+        Profile pub = parse_profile(head + "mode=pasta\ninternet = no\npublish = 8090 8090 8080\n", "t");
+        CHECK((pub.net_publish_ports == std::vector<int>{8090, 8080}) && pub.net_connect_ports.empty());
         for (const char* bad : {"allow=*.github.com", "allow=10.0.0.1", "allow=github.com:22", "allow=localhost", "allow=any", "lan=maybe", "allow=github.com\nlan=yes", "ports=22",
                                 "ports=0", "ports=65536", "ports=https", "ports=", "connect_ports=", "connect_ports=0", "connect_ports=65536",
                                 "connect_ports=postgres", "connect_ports=:R", "connect_ports=55432:", "connect_ports=55432:W",
                                 "connect_ports=55432:RW", "connect_ports=55432:x", "connect_ports=55432:R:R",
+                                "publish=", "publish=0", "publish=65536", "publish=8080:8080", "publish=127.0.0.1:8080",
                                 "internet=maybe", "internet=no\nlan=yes", "internet=no\nallow=github.com"})
             THROWS(ProfileError, parse_profile(head + "mode=pasta\n" + bad + "\n", "t"));
         THROWS(ProfileError, parse_profile(head + "mode=host\nallow=github.com\n", "t"));
         THROWS(ProfileError, parse_profile(head + "mode=host\nconnect_ports=55432\n", "t"));
         THROWS(ProfileError, parse_profile(head + "mode=host\ninternet=no\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "mode=host\npublish=8090\n", "t"));
         THROWS(ProfileError, parse_profile(head + "mode=wireguard\nconnect_ports=55432\nwg_conf=/x\n", "t"));
         THROWS(ProfileError, parse_profile(head + "mode=wireguard\ninternet=no\nwg_conf=/x\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "mode=wireguard\npublish=8090\nwg_conf=/x\n", "t"));
         CHECK((*parse_args("run", {"--allow=github.com,gitlab.com", "p"}).run.allow == Strings{"github.com", "gitlab.com"}));
         THROWS(Error, parse_args("run", {"--allow=", "p"}));
         THROWS(Error, parse_args("run", {"--allow=any", "p"}));
@@ -908,9 +932,10 @@ int main() {
         p.net_lan = true;
         p.net_internet = false;
         p.net_connect_ports = {55432};
+        p.net_publish_ports = {8090};
         DepRecipe dep = parse_dep("[dep]\nos = alpine-x\n[network]\nmode = pasta\n[install]\nrun = a\n", "t", "x");
         CHECK(dep_profile(p, dep).net_allow.empty() && !dep_profile(p, dep).net_lan && dep_profile(p, dep).net_internet &&
-              dep_profile(p, dep).net_connect_ports.empty());   // install steps: internet, no LAN/host loopback
+              dep_profile(p, dep).net_connect_ports.empty() && dep_profile(p, dep).net_publish_ports.empty());   // install steps: internet, no LAN/host loopback/publish
         dep.net = NetMode::None;
         CHECK(dep_profile(p, dep).net_allow.empty());
         if (fs::is_directory("data/profile")) {
@@ -1071,6 +1096,10 @@ int main() {
     test("cli: option parsing", [] {
         Cli c = parse_args("run", {"-y", "--net=pasta", "--cwd=/proj", "prof", "--", "sh", "-c", "echo --net=host -y"});
         CHECK(c.cmd == "run" && c.yes && c.run.yes);
+        CHECK((parse_args("run", {"--gpu=0,1", "p"}).run.gpu == Strings{"0", "1"}));
+        CHECK((parse_args("run", {"--gpu=all", "p"}).run.gpu == Strings{"all"}));
+        THROWS(Error, parse_args("run", {"--gpu=all,0", "p"}));
+        THROWS(Error, parse_args("run", {"--gpu=", "p"}));
         CHECK(c.run.net == NetMode::Pasta && c.run.cwd == fs::path("/proj"));
         CHECK((c.pos == Strings{"prof"}));
         CHECK((c.run.command == Strings{"sh", "-c", "echo --net=host -y"}));        // after `--` nothing is interpreted
@@ -1303,6 +1332,7 @@ int main() {
         each("data/os", [](const std::string& t, const std::string& o, const std::string& n) { parse_os(t, o, n); });
         each("data/dep", [](const std::string& t, const std::string& o, const std::string& n) { parse_dep(t, o, n); });
         each("data/display", [](const std::string& t, const std::string& o, const std::string& n) { parse_display(t, o, n); });
+        each("data/artifact", [](const std::string& t, const std::string& o, const std::string& n) { parse_artifact(t, o, n); });
         for (const auto& e : fs::directory_iterator("data/profile")) {                    // every `use =` names a file that ships
             if (e.path().extension() != ".profile") continue;
             Profile q = parse_profile(read_file(e.path()), e.path().string());
@@ -1317,6 +1347,10 @@ int main() {
         }
         Profile lw = parse_profile(read_file("data/profile/librewolf-vpn.profile"), "librewolf-vpn");
         CHECK(lw.disable_userns);                                                         // the browser never gets nested user namespaces
+        Profile sq = parse_profile(read_file("data/profile/strata-qwen4.profile"), "strata-qwen4");
+        resolve_profile_data(sq, {"data"});                                               // resolves its artifact recipe + debian-13-python
+        validate_profile(sq, false);
+        CHECK(sq.gpu == GpuMode::Amdgpu && sq.artifacts.size() == 1 && sq.artifacts[0].name == "qwen4-35b-a3b");
     });
 
     test("doctor: feature evaluation", [] {
@@ -1609,6 +1643,9 @@ int main() {
         Strings ph = pasta_argv("/usr/bin/pasta", {"sh", "-c", "x"}, {55432, 5432});
         CHECK(has_seq(ph, {"-t", "none", "-u", "none"}) && has_seq(ph, {"-T", "55432,5432", "-U", "none"}));
         CHECK(!has_seq(ph, {"-T", "none"}) && has_seq(ph, {"--no-map-gw"}));
+        Strings pp = pasta_argv("/usr/bin/pasta", {"sh", "-c", "x"}, {}, {8090, 8080});
+        CHECK(has_seq(pp, {"-t", "127.0.0.1/8090:127.0.0.1/8090,127.0.0.1/8080:127.0.0.1/8080", "-u", "none"}));
+        CHECK(!has_seq(pp, {"-t", "none"}) && has_seq(pp, {"-T", "none", "-U", "none"}));
         fs::remove_all(d);
     });
 
@@ -1783,6 +1820,170 @@ int main() {
         const Strings h = build_plan(on, c).b.args();
         CHECK(has_seq(h, {"--dev-bind", cam0.string(), cam0.string()}) && !has_seq(h, {"--dev-bind", cam1.string(), cam1.string()}));
         fs::remove_all(d);
+    });
+
+    test("profile: GPU access is opt-in, strict, and can be limited to instances", [] {
+        const std::string head = "[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n";
+        Profile off = parse_profile(head, "t");
+        CHECK(off.gpu == GpuMode::None);
+        Profile on = parse_profile(head + "[gpu]\nmode = amdgpu\n", "t");
+        CHECK(on.gpu == GpuMode::Amdgpu && on.gpu_select.empty());
+        Profile all = parse_profile(head + "[gpu]\nmode = amdgpu\nselect = all\n", "t");
+        CHECK((all.gpu_select == Strings{"all"}));
+        Profile some = parse_profile(head + "[gpu]\nmode = amdgpu\nselect = 0 2\n", "t");
+        CHECK((some.gpu_select == Strings{"0", "2"}));
+        CHECK((some.gpu_select == Strings{"0", "2"}));
+        THROWS(ProfileError, parse_profile(head + "[gpu]\nmode = cuda\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[gpu]\ndevices = /dev/kfd\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[gpu]\nmode = amdgpu\nselect = all 0\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[gpu]\nmode = amdgpu\nselect = renderD128\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[gpu]\nselect = 0\n", "t"));              // selection never enables GPU access
+        THROWS(ProfileError, parse_profile(head + "[gpu]\nmode = amdgpu\nselect =\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "[gpu]\ninstances =\n", "t"));
+        const std::string limited = head + "[gpu]\nmode = amdgpu\ninstances = work\n";
+        Profile work = parse_profile(limited, "t"), home = parse_profile(limited, "t");
+        RunOptions ow; ow.instance = "work";
+        apply_instance(work, ow);
+        apply_instance(home, RunOptions{});
+        CHECK(work.gpu == GpuMode::Amdgpu && home.gpu == GpuMode::None);
+        User u = fake_user();
+        CHECK(gpu_host_limit_problem(static_cast<unsigned long long>(RLIM_INFINITY), static_cast<unsigned long long>(RLIM_INFINITY), "0\n", "0\n").empty());
+        CHECK(gpu_host_limit_problem(8u << 20, static_cast<unsigned long long>(RLIM_INFINITY), "0\n", "0\n").find("ulimit -l unlimited") != std::string::npos);
+        CHECK(gpu_host_limit_problem(static_cast<unsigned long long>(RLIM_INFINITY), static_cast<unsigned long long>(RLIM_INFINITY), "1\n", "0\n").find("compact_unevictable_allowed=0") != std::string::npos);
+        char tmpl[] = "/tmp/hf-gpu-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        write_file(d + "/notadev", "", 0600);
+        CHECK(!device_accessible_by(u, d + "/notadev"));                              // regular files are never device nodes
+        CHECK(find_amd_gpu_devices(d).empty());
+        fs::remove_all(d);
+    });
+
+    test("gpu: ranking, default-single selection, explicit lists and host config", [] {
+        GpuInfo a{"/dev/dri/renderD128", "renderD128", "0000:03:00.0", 24ull << 30};
+        GpuInfo b{"/dev/dri/renderD129", "renderD129", "0000:0a:00.0", 1ull << 30};
+        GpuInfo c{"/dev/dri/renderD130", "renderD130", "0000:04:00.0", 24ull << 30};
+        const auto ranked = rank_amd_gpus({b, a, c});
+        CHECK(ranked.size() == 3 && ranked[0].render == "renderD128" && ranked[1].render == "renderD130" && ranked[2].render == "renderD129");
+        GpuSelection s; std::string err;
+        CHECK(select_amd_gpus(ranked, {}, {}, s, err) && s.gpus.size() == 1 && s.gpus[0].render == "renderD128" && s.automatic);
+        CHECK(select_amd_gpus(ranked, {"default"}, {}, s, err) && s.gpus.size() == 1 && s.automatic);
+        CHECK(select_amd_gpus(ranked, {"all"}, {}, s, err) && s.gpus.size() == 3 && !s.automatic);
+        CHECK(select_amd_gpus(ranked, {"2", "0"}, {}, s, err) && s.gpus.size() == 2 && s.gpus[0].render == "renderD128" && s.gpus[1].render == "renderD129");
+        CHECK(select_amd_gpus(ranked, {"renderD130"}, {}, s, err) && s.gpus.size() == 1 && s.gpus[0].render == "renderD130");
+        CHECK(select_amd_gpus(ranked, {"0000:0a:00.0"}, {}, s, err) && s.gpus.size() == 1 && s.gpus[0].render == "renderD129");
+        CHECK(select_amd_gpus(ranked, {"default"}, {"renderD130"}, s, err) && s.gpus.size() == 1 && s.used_preference && !s.automatic);
+        CHECK(select_amd_gpus(ranked, {"default"}, {"all"}, s, err) && s.gpus.size() == 3);
+        CHECK(!select_amd_gpus(ranked, {"99"}, {}, s, err) && err.find("not available") != std::string::npos);
+        CHECK(!select_amd_gpus(ranked, {"all", "0"}, {}, s, err));
+        CHECK(!select_amd_gpus(ranked, {"default"}, {"missing-gpu"}, s, err));               // explicit preference fails closed
+        CHECK(select_amd_gpus({}, {}, {}, s, err) && s.gpus.empty());
+
+        char tmpl[] = "/tmp/hf-cfg-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.home = d;
+        CHECK(load_host_config(u.home).gpu_preferred.empty());                                // missing config = defaults
+        HostConfig cfg; cfg.gpu_preferred = {"0000:0a:00.0", "renderD128"};
+        save_host_config(u, cfg);
+        CHECK(host_config_path(u.home).string() == d + "/.config/holdfast/config");
+        CHECK((load_host_config(u.home).gpu_preferred == cfg.gpu_preferred));
+        struct stat st{};
+        CHECK(::stat(host_config_path(u.home).c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
+        write_file(host_config_path(u.home), "[gpu]\npreferred = all renderD128\n", 0600);
+        THROWS(ProfileError, load_host_config(u.home));
+        write_file(host_config_path(u.home), "[gpu]\nbogus = 1\n", 0600);
+        THROWS(ProfileError, load_host_config(u.home));
+        write_file(host_config_path(u.home), "[other]\nx = y\n", 0600);
+        THROWS(ProfileError, load_host_config(u.home));
+        save_host_config(u, HostConfig{});
+        CHECK(load_host_config(u.home).gpu_preferred.empty());
+        fs::remove_all(d);
+    });
+
+    test("plan: GPU device nodes enter only when the profile opts in", [] {
+        char tmpl[] = "/tmp/hf-plan-gpu-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.home = d + "/home"; fs::create_directories(u.home);
+        u.runtime_dir = d + "/run";
+        const fs::path kfd = d + "/dev/kfd", render = d + "/dev/dri/renderD128", card = d + "/dev/dri/card0";
+        fs::create_directories(d + "/dev/dri");
+        write_file(kfd, "", 0600); write_file(render, "", 0600); write_file(card, "", 0600);
+        const std::string head = "[profile]\nname=t\ncommand=sh\n[bin]\nallow = sh\n[fs]\nlibs=full\n";
+        Policy pol(u, {});
+        PlanCtx c; c.user = u; c.paths = make_paths(u, "t"); c.paths.data = d + "/data"; c.paths.home = d + "/data/home";
+        c.policy = &pol; c.session = d + "/sess"; fs::create_directories(c.session);
+        c.gpu_devices = {kfd, render};
+        const Strings off = build_plan(parse_profile(head, "t"), c).b.args();
+        CHECK(std::count(off.begin(), off.end(), "--dev-bind") == 0);
+        const Plan on = build_plan(parse_profile(head + "[gpu]\nmode = amdgpu\n", "t"), c);
+        const Strings& a = on.b.args();
+        CHECK(has_seq(a, {"--dev-bind", kfd.string(), kfd.string()}));
+        CHECK(has_seq(a, {"--dev-bind", render.string(), render.string()}));
+        CHECK(!has_seq(a, {"--dev-bind", card.string(), card.string()}));             // never a DRM card node
+        CHECK(has_seq(a, {"--dir", (d + "/dev/dri")}));
+        const auto at = [&](const std::string& w) { return std::find(a.begin(), a.end(), w) - a.begin(); };
+        CHECK(at("--dev") < at("--dev-bind") && at("--dir") < at("--dev-bind"));
+        CHECK(on.b.pretty().find("--dev-bind " + render.string()) != std::string::npos);
+        Policy held(u, {render.string()});                                             // [fs] deny holds one node back
+        c.policy = &held;
+        const Strings h = build_plan(parse_profile(head + "[gpu]\nmode = amdgpu\n", "t"), c).b.args();
+        CHECK(has_seq(h, {"--dev-bind", kfd.string(), kfd.string()}) && !has_seq(h, {"--dev-bind", render.string(), render.string()}));
+        fs::remove_all(d);
+    });
+
+    test("artifacts: resolved once, mounted read-only, dry-run fails closed on missing or stale", [] {
+        DataRoot r;
+        fs::create_directories(r.d + "/artifact");
+        write_file(r.d + "/artifact/toy.profile",
+                   "[artifact]\ndescription = toy data\nos = alpine-x\n[build]\nrun = mkdir -p \"$ARTIFACT_DIR\" && echo hi > \"$ARTIFACT_DIR/x\"\n", 0644);
+        write_file(r.d + "/artifact/wrongos.profile", "[artifact]\nos = alpine-x\n[build]\nrun = true\n", 0644);
+        Profile p = parse_profile("[profile]\nname=t\nmode=bundle\nos=alpine-x\ncommand=sh\n[artifacts]\nuse = toy toy\n", "t");
+        resolve_profile_data(p, {r.d});
+        CHECK(p.artifacts.size() == 1 && p.artifacts[0].name == "toy" && p.artifacts[0].os == "alpine-x");
+        Profile host = parse_profile("[profile]\nname=h\ncommand=sh\n[artifacts]\nuse = toy\n", "t");
+        resolve_profile_data(host, {r.d});                                             // read-only artifact usable in host mode too
+        CHECK(host.artifacts.size() == 1);
+        Profile missing = parse_profile("[profile]\nname=t\nmode=bundle\nos=alpine-x\ncommand=sh\n[artifacts]\nuse = nope\n", "t");
+        THROWS(ProfileError, resolve_profile_data(missing, {r.d}));
+        Profile hostos = parse_profile("[profile]\nname=t\nmode=bundle\nos=alpine-x\ncommand=sh\n[artifacts]\nuse = wrongos\n", "t");
+        resolve_profile_data(hostos, {r.d});
+        // artifact builds need a bundle OS even if the recipe names a host one
+        write_file(r.d + "/artifact/bados.profile", "[artifact]\nos = fakeos-1\n[build]\nrun = true\n", 0644);
+        Profile bad = parse_profile("[profile]\nname=t\nmode=bundle\nos=alpine-x\ncommand=sh\n[artifacts]\nuse = bados\n", "t");
+        THROWS(ProfileError, resolve_profile_data(bad, {r.d}));
+
+        User u = fake_user();
+        u.home = r.d + "/home"; fs::create_directories(u.home / ".local/share/holdfast");
+        Paths pa = make_paths(u, "t", "alpine-x");
+        const OsDef o = load_os("alpine-x", {r.d});
+        CHECK(artifact_stamp(p.artifacts[0], o) == artifact_stamp(p.artifacts[0], o));
+        OsDef o2 = o; o2.packages.push_back("extra");
+        CHECK(artifact_stamp(p.artifacts[0], o) != artifact_stamp(p.artifacts[0], o2));   // OS package change invalidates it
+        // artifact_ensure loads the OS through the normal data search path
+        const char* old = std::getenv("HOLDFAST_DATA");
+        const std::string saved = old ? old : "";
+        ::setenv("HOLDFAST_DATA", r.d.c_str(), 1);
+        THROWS(Error, artifact_ensure(p, u, pa, false, true));                          // missing: print/check fail closed
+        make_private_dir(artifact_dir(pa, "toy"));
+        THROWS(Error, artifact_ensure(p, u, pa, false, true));                          // no stamp: not built by holdfast
+        write_file(artifact_dir(pa, "toy") / kArtifactStamp, artifact_stamp(p.artifacts[0], o) + "\n", 0600);
+        artifact_ensure(p, u, pa, false, true);                                         // dry passes with matching stamp
+        write_file(artifact_dir(pa, "toy") / kArtifactStamp, "stale\n", 0600);
+        THROWS(Error, artifact_ensure(p, u, pa, false, true));
+        if (old) ::setenv("HOLDFAST_DATA", saved.c_str(), 1); else ::unsetenv("HOLDFAST_DATA");
+
+        // plan mounts the artifact read-only at /artifacts/NAME after policy allows only the generated store
+        write_file(artifact_dir(pa, "toy") / kArtifactStamp, artifact_stamp(p.artifacts[0], o) + "\n", 0600);
+        fs::create_directories(pa.rootfs / "usr/bin");
+        fs::create_directories(pa.rootfs / "etc/ssl");
+        Policy pol(u, {});
+        pol.allow_ro(pa.data / "artifacts");
+        PlanCtx c; c.user = u; c.paths = pa; c.policy = &pol; c.session = r.d + "/sess"; fs::create_directories(c.session);
+        const Strings a = build_plan(p, c).b.args();
+        CHECK(has_seq(a, {"--ro-bind", fs::canonical(artifact_dir(pa, "toy")).string(), "/artifacts/toy"}));
+        const auto at = [&](const std::string& w) { return std::find(a.begin(), a.end(), w) - a.begin(); };
+        CHECK(at("--dir") < at("--ro-bind"));
+        const std::string plan_txt = build_plan(p, c).b.pretty();
+        CHECK(plan_txt.find("--ro-bind " + fs::canonical(artifact_dir(pa, "toy")).string() + " /artifacts/toy") != std::string::npos);
     });
 
     test("plan: --open binds a single file at its own path and appends it to the command", [] {

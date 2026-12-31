@@ -2,6 +2,7 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -13,8 +14,11 @@
 #include <cstring>
 #include <regex>
 
+#include "core/artifact.hpp"
 #include "core/bundle.hpp"
+#include "core/config.hpp"
 #include "core/datadefs.hpp"
+#include "core/gpu.hpp"
 #include "core/launch.hpp"
 #include "core/seccomp.hpp"
 #include "core/toolimg.hpp"
@@ -111,12 +115,13 @@ private:
 // A new instance starts with empty writable state: its config/history belong to itself, never copied from another
 // identity. The tool comes from the shared squashfs image when this build packs one (toolimg), otherwise each
 // instance installs its own deps on its first run.
-Prepared prepare(const Profile& p) {
+Prepared prepare(const Profile& p, const RunOptions& o) {
     Prepared r;
     r.user = resolve_user();
-    r.paths = make_paths(r.user, p.name, p.bundle_id, p.instance);
+    r.paths = o.paths ? *o.paths : make_paths(r.user, p.name, p.bundle_id, p.instance);
     r.policy = std::make_unique<Policy>(r.user, expanded_denies(p));
     r.policy->allow_ro(r.paths.state / "deps");                    // the generated package layer (see Policy::allow_ro)
+    r.policy->allow_ro(r.paths.data / "artifacts");               // shared read-only artifacts (data/artifacts/<name>)
     r.bwrap = find_bwrap();
     r.ver = bwrap_version(r.bwrap);
     require_bwrap(r.ver);
@@ -152,6 +157,7 @@ void apply_instance(Profile& p, const RunOptions& o) {
     // Also without o.instance: `default` gets a restricted device only if it is listed.
     auto excluded = [&](const Strings& only) { return !only.empty() && std::find(only.begin(), only.end(), p.instance) == only.end(); };
     if (excluded(p.camera_instances)) p.camera = CameraMode::None;
+    if (excluded(p.gpu_instances)) p.gpu = GpuMode::None;
     if (excluded(p.screencast_instances)) p.screencast = ScreencastMode::None;
 }
 
@@ -171,6 +177,8 @@ void validate_profile(const Profile& p, bool has_cmd) {
         if (!p.bins.empty()) log::warn("[bin] is ignored in bundle mode (the bundle is the whole userland)");
         if (p.bundle_id.empty()) throw ProfileError("bundle profile without a resolved os: set [profile] os = NAME (data/os/NAME.os, kind = bundle)");
     }
+    if (p.gpu != GpuMode::Amdgpu && !p.gpu_select.empty())
+        throw ProfileError("[gpu] select needs mode = amdgpu (selection never turns GPU access on by itself)");
     if (p.net == NetMode::Wireguard && p.wg_conf.empty()) throw ProfileError("[network] mode=wireguard needs wg_conf = /path/to/wireguard.conf");
     display::validate(p);                              // consent for host displays, X11-only keys, unimplemented combinations
     // The portal shares your REAL screen: beside a nested (private) display, or none, that would defeat the isolation.
@@ -237,6 +245,8 @@ Strings debug_shell(const Profile& p) {
 int run_profile(Profile p, RunOptions o) {
     apply_instance(p, o);
     if (o.net) p.net = *o.net;
+    if (!p.net_publish_ports.empty() && p.net != NetMode::Pasta)
+        throw Error("--net=... contradicts [network] publish = ... (publish only works with mode = pasta)");
     if (o.wg_conf) p.wg_conf = *o.wg_conf;
     if (o.lan) {
         if (p.net != NetMode::Pasta) throw Error("--lan needs pasta networking: add --net=pasta");
@@ -256,8 +266,11 @@ int run_profile(Profile p, RunOptions o) {
     if (o.ssh_key && o.no_ssh_key) throw Error("--ssh-key and --no-ssh-key contradict each other");
     if (o.ssh_key && !p.ssh_allow_key)
         throw Error(cat("profile '", p.name, "' does not take an ssh key: add `[ssh] allow_key = yes` to it"));
+    if (o.gpu && p.gpu != GpuMode::Amdgpu)
+        throw Error(cat("--gpu needs [gpu] mode = amdgpu in profile '", p.name, "' (selection never turns GPU access on by itself; "
+                        "or this instance is excluded by [gpu] instances)"));
     validate_profile(p, !o.command.empty());
-    Prepared pr = prepare(p);
+    Prepared pr = prepare(p, o);
 
     // One writer per home. A new instance starts with empty writable state (its tool comes from the shared squashfs
     // image, or is installed per instance when built without it); nothing is ever copied from another identity.
@@ -280,6 +293,9 @@ int run_profile(Profile p, RunOptions o) {
         if (p.concurrent && !o.dry) setup = std::make_unique<SetupLock>(pr.paths.state);
         bundle_ensure(p, pr.user, pr.paths, o.refresh, o.dry);   // first run builds it, in sandboxes
     }
+    // Shared artifacts are built once under <data>/artifacts and mounted read-only; a dry run fails closed when absent
+    // or stale, a real run builds a missing one in a clean sandbox of the recipe's own OS.
+    artifact_ensure(p, pr.user, pr.paths, o.refresh, o.dry);
 
     // -- working tree ------------------------------------------------------------
     const OpenPlan op = resolve_opens(p, o.opens, *pr.policy);
@@ -362,6 +378,97 @@ int run_profile(Profile p, RunOptions o) {
     if (disp) c.display = disp->setup();
 
     if (p.camera == CameraMode::V4l2) c.cameras = find_cameras();
+    if (p.gpu == GpuMode::Amdgpu) {
+        const std::vector<GpuInfo> all = rank_amd_gpus(discover_amd_gpus());
+        std::vector<GpuInfo> available;
+        for (const auto& g : all) {
+            if (!device_accessible_by(pr.user, g.node)) {
+                log::warn(cat("GPU device skipped: user '", pr.user.name, "' cannot open ", g.node.string(),
+                               " read-write (add the user to the device's group, usually `render`, then log in again)"));
+                continue;
+            }
+            try { pr.policy->check_bind(g.node, false); }
+            catch (const PolicyError& e) { log::warn(cat("GPU device skipped: ", e.what())); continue; }
+            available.push_back(g);
+        }
+        const fs::path kfd = find_amd_kfd();
+        bool kfd_ok = !kfd.empty() && device_accessible_by(pr.user, kfd);
+        if (kfd_ok) {
+            try { pr.policy->check_bind(kfd, false); }
+            catch (const PolicyError&) { kfd_ok = false; }
+        }
+        if (!kfd.empty() && !kfd_ok)
+            log::warn(cat("GPU device skipped: user '", pr.user.name, "' cannot open ", kfd.string(), " read-write or policy denies it"));
+        const Strings spec = o.gpu ? *o.gpu : p.gpu_select;
+        const Strings preferred = load_host_config(pr.user.home).gpu_preferred;
+        const bool default_spec = spec.empty() || (spec.size() == 1 && lower(spec[0]) == "default");
+        GpuSelection sel;
+        std::string serr;
+        const bool ok = (default_spec && preferred.empty())
+            ? select_amd_gpus(available, spec, {}, sel, serr)
+            : select_amd_gpus(all, spec, preferred, sel, serr);
+        if (!ok)
+            throw Error(cat("GPU selection: ", serr, "\n  See `holdfast config gpu` for the available GPUs and the saved preference."));
+        if (!default_spec || !preferred.empty()) {
+            // Explicit choices (profile/--gpu/config) fail closed when the named GPU is missing, denied or inaccessible.
+            for (const auto& g : sel.gpus) {
+                const bool acc = device_accessible_by(pr.user, g.node);
+                bool denied = false;
+                std::string why;
+                try { pr.policy->check_bind(g.node, false); }
+                catch (const PolicyError& e) { denied = true; why = e.what(); }
+                if (!acc || denied) {
+                    Strings names;
+                    for (const auto& a : all) names.push_back(a.render);
+                    throw Error(cat("GPU selection names '", g.render, "' (", g.id, "), but it is ",
+                                    denied ? std::string("denied by policy: ") + why : std::string("not accessible to user '") + pr.user.name + "'",
+                                    "\n  Available GPUs: ", names.empty() ? "none" : join(names, " ")));
+                }
+            }
+        }
+        if (sel.gpus.empty()) {
+            Strings found;
+            for (const auto& g : all) found.push_back(g.render);
+            if (!o.dry)
+                throw Error(cat("[gpu] mode = amdgpu needs usable /dev/kfd and /dev/dri/renderD* device nodes",
+                                "\n  Found: ", found.empty() ? "none" : join(found, " "),
+                                "\n  Install the amdgpu/ROCm kernel driver and make sure user '", pr.user.name,
+                                "' is in the render group (`sudo usermod -aG render ", pr.user.name, "`, then log in again)."));
+            log::warn("[gpu] mode = amdgpu requested but there is no usable /dev/kfd or /dev/dri/renderD* device in this sandbox");
+        } else if (!kfd_ok && !o.dry) {
+            throw Error(cat("[gpu] mode = amdgpu needs usable ", kfd.empty() ? "/dev/kfd" : kfd.string(),
+                            " (missing or not accessible to user '", pr.user.name,
+                            "'); install the amdgpu/ROCm kernel driver and join the render group."));
+        }
+        if (sel.automatic)
+            log::warn(cat("gpu=amdgpu: exposing only the highest-ranked GPU ", sel.gpus.front().render,
+                          " of ", std::to_string(all.size()), " AMD GPU(s); the others are not shared. Choose with --gpu=... ",
+                          "or [gpu] select = all|INDEX..., or save a host default with `holdfast config gpu`."));
+        else if (!sel.gpus.empty() && sel.gpus.size() < all.size()) {
+            Strings chosen;
+            for (const auto& g : sel.gpus) chosen.push_back(g.render);
+            log::info(cat("gpu=amdgpu: exposing ", std::to_string(sel.gpus.size()), " of ", std::to_string(all.size()),
+                          " AMD GPU(s): ", join(chosen, " ")));
+        }
+        struct rlimit rl{};
+        const bool have_rl = ::getrlimit(RLIMIT_MEMLOCK, &rl) == 0;
+        auto sysctl = [](const char* path) {
+            try { return trim(read_file(path)); } catch (...) { return std::string(); }
+        };
+        const std::string problem = gpu_host_limit_problem(
+            have_rl ? static_cast<unsigned long long>(rl.rlim_cur) : 0,
+            have_rl ? static_cast<unsigned long long>(rl.rlim_max) : 0,
+            sysctl("/proc/sys/vm/compact_unevictable_allowed"),
+            sysctl("/proc/sys/vm/compaction_proactiveness"));
+        if (!problem.empty()) {
+            if (!o.dry) throw Error(problem);
+            log::warn(problem);
+        }
+        if (!sel.gpus.empty()) {
+            if ((kfd_ok || o.dry) && !kfd.empty()) c.gpu_devices.push_back(kfd);
+            for (const auto& g : sel.gpus) c.gpu_devices.push_back(g.node);
+        }   // otherwise leave empty: plan warns; print never falls back to "all GPUs"
+    }
     std::unique_ptr<portal::ScreenCastProxy> cast;
     if (p.screencast == ScreencastMode::Portal) {
         if (display::effective_protocol(*p.display) == DisplayProtocol::X11) {
@@ -416,7 +523,7 @@ int run_profile(Profile p, RunOptions o) {
             p.clipboard_image ? std::optional<ImageServe>(ImageServe{sd.path / "clipreq", sd.path / "clipimg"}) : std::nullopt);
 
     Strings launch = launcher_argv(pr.bwrap, sd.path, plan.b, plan.seccomp, nft, rules);
-    if (c.pasta) launch = pasta_argv(pasta, launch, p.net_connect_ports);
+    if (c.pasta) launch = pasta_argv(pasta, launch, p.net_connect_ports, p.net_publish_ports);
     Strings full = ns ? ns->wrap(launch, c.pty_proxy) : as_user(pr.user, launch);
     log::info(cat("starting '", state_label(p), "' (", p.root == RootMode::Host ? "host-whitelist" : "bundle", " userland, net=",
                   p.net == NetMode::None ? "none" : p.net == NetMode::Host ? "host" : p.net == NetMode::Pasta ? "pasta" : "wireguard", ")"));
@@ -431,7 +538,7 @@ int net_test(Profile p, const RunOptions& o) {
     apply_instance(p, o);
     p.net = NetMode::Wireguard;
     if (o.wg_conf) p.wg_conf = *o.wg_conf;
-    Prepared pr = prepare(p);
+    Prepared pr = prepare(p, o);
     SessionDir sd; sd.path = make_session_dir(pr.user, pr.paths, state_label(p));
     VarCtx vc; vc.user = &pr.user; vc.paths = &pr.paths;
     NetNs ns(pr.user, netns_cfg(p, pr, sd.path, vc));

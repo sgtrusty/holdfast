@@ -59,6 +59,14 @@ OsDef parse_os(const std::string& text, const std::string& origin, const std::st
 // The recipe is trusted code (like any profile's shell lines): read it before you use it.
 DepRecipe parse_dep(const std::string& text, const std::string& origin, const std::string& name);
 
+// data/artifact/NAME.profile: a reusable read-only data directory (e.g. a converted LLM model) built once in a
+// sandbox and shared by every profile that lists it under [artifacts] use. The recipe is trusted shell and writes
+// its outputs under $ARTIFACT_DIR (mounted read-only at /artifacts/NAME in consumers):
+//   [artifact] description · os (required bundle userland) · needs (commands that must exist in it)
+//   [network]  mode = none (default) | pasta
+//   [build]    run = <shell line>, repeatable, in order
+ArtifactRecipe parse_artifact(const std::string& text, const std::string& origin, const std::string& name);
+
 // data/display/NAME.profile: what a display is, so a sandbox profile can just say `[display] use = NAME`.
 //   [display] description · server = xephyr|host|auto  (xephyr = private X11 server; host = your session, Wayland if WAYLAND_DISPLAY is set, else X11;
 //                                                      auto = same choice as host, but a private Xephyr on the X11 branch)
@@ -66,11 +74,12 @@ DepRecipe parse_dep(const std::string& text, const std::string& origin, const st
 // Keys that do not apply are errors. Consent for a host session stays in the SANDBOX profile (`allow_host = yes`).
 DisplayDef parse_display(const std::string& text, const std::string& origin, const std::string& name);
 
-std::optional<fs::path> find_data(const Strings& roots, const std::string& kind, const std::string& name);   // kind: "lib"|"os"|"dep"|"display"|"profile"
+std::optional<fs::path> find_data(const Strings& roots, const std::string& kind, const std::string& name);   // kind: "lib"|"os"|"dep"|"display"|"artifact"|"profile"
 LibDef load_lib(const std::string& name, const Strings& roots);
 OsDef load_os(const std::string& name, const Strings& roots);
 DepRecipe load_dep(const std::string& name, const Strings& roots);
 DisplayDef load_display(const std::string& name, const Strings& roots);
+ArtifactRecipe load_artifact(const std::string& name, const Strings& roots);
 Strings list_data(const Strings& roots, const std::string& kind);   // names, first root wins, sorted
 
 HostId read_host_id(const fs::path& os_release = "/etc/os-release");

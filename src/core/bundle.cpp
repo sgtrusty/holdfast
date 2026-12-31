@@ -47,6 +47,12 @@ std::string bundle_spec(const Profile& p) {
     return sha256_str(cat(source, "|", join(p.os_packages, " ")));
 }
 
+std::string bundle_spec(const OsDef& o) {
+    const std::string source = o.distro == Distro::Debian ? cat("debian|", o.debian_url, "|", o.debian_sha256)
+                                                          : cat(o.alpine_version, "|", o.alpine_mirror, "|", o.alpine_sha256);
+    return sha256_str(cat(source, "|", join(o.packages, " ")));
+}
+
 UserlandTarball userland_tarball(const Profile& p) {
     if (p.distro == Distro::Debian) {
         // A pinned tarball is one architecture's. Elsewhere the install would only fail later with "Exec format error".
@@ -407,18 +413,23 @@ Profile dep_profile(const Profile& p, const DepRecipe& d) {
     r.net_lan = false;
     r.net_internet = true;    // the recipe [network] mode controls internet; profiles may not make installs offline
     r.net_connect_ports.clear(); // nor from the host's loopback services
+    r.net_publish_ports.clear(); // nor a published host port
     r.cwd = CwdMode::None;
     r.display.reset();
     r.display_use.clear();
     r.allow_host_display = false;
     r.audio = AudioMode::None;
     r.camera = CameraMode::None;
+    r.gpu = GpuMode::None;
+    r.gpu_select.clear();
     r.screencast = ScreencastMode::None;
     r.clipboard_out = false;
     r.clipboard_image = false;
     r.ssh_allow_key = false;
     r.dep_use.clear();
     r.deps.clear();
+    r.artifact_use.clear();
+    r.artifacts.clear();
     return r;
 }
 

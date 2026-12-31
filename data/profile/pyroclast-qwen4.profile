@@ -1,0 +1,39 @@
+# Pyroclast browser GUI with Qwen4-35B-A3B (Unsloth UD-Q4_K_XL GGUF), in a private Debian userland.
+#
+# The Pyroclast binary (built from Rust in a sandbox), its ROCm userland libraries, Pillow and the model GGUF are
+# provisioned as artifacts; the host only needs the amdgpu/amdkfd kernel driver and the opt-in [gpu] devices.
+# The first run builds the artifacts; then open http://127.0.0.1:8090 on the host (the page is not opened in the
+# sandbox). The page and the model server run on 127.0.0.1; network = host is needed so your host browser can reach
+# the page (holdfast warns about host abstract sockets; use --net=none for a strictly offline run of another command).
+[profile]
+name        = pyroclast-qwen4
+description = Pyroclast browser GUI + Qwen4-35B-A3B GGUF (AMD RDNA3 opt-in, sandboxed binary/ROCm)
+mode        = bundle
+os          = debian-13-python
+command     = /artifacts/pyroclast/launch ui --port 8090 --browser off
+cwd         = none
+
+[artifacts]
+use = pyroclast pyroclast-qwen4
+
+[home]
+user = sandbox
+dirs = .local/share/pyroclast
+
+[env]
+set = PYROCLAST_ROCM=/artifacts/pyroclast/rocm
+set = PYTHONPATH=/artifacts/pyroclast/pylib
+set = LD_LIBRARY_PATH=/artifacts/pyroclast/rocm/lib:/artifacts/pyroclast/rocm/lib/rocm_sysdeps
+# Pyroclast chooses the discrete card over the integrated one, then the largest VRAM card (lowest index on ties).
+# The page has no GPU picker; to force one, set HIP_VISIBLE_DEVICES=<HIP index> here (or pass --gpu N to `serve`).
+
+[gpu]
+mode = amdgpu
+
+[network]
+# The page and model server listen on 127.0.0.1:8090 inside a private pasta namespace; only that one loopback
+# port is forwarded to the host's 127.0.0.1:8090. No internet/LAN access and no host network namespace/abstract
+# sockets are shared. The model is pre-provisioned by the artifact, so the page needs no downloads.
+mode = pasta
+internet = no
+publish = 8090

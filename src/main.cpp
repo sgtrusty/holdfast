@@ -8,7 +8,9 @@
 #include "cli/args.hpp"
 #include "cli/doctor.hpp"
 #include "core/bundle.hpp"
+#include "core/config.hpp"
 #include "core/datadefs.hpp"
+#include "core/gpu.hpp"
 #include "core/desktop.hpp"
 #include "core/libs_cmd.hpp"
 #include "core/session.hpp"
@@ -43,7 +45,7 @@ static int cmd_list(const Strings& a, bool verbose) {
     std::string home;
     try { home = resolve_user().home.string(); } catch (...) {}
     const Strings roots = data_roots(home);
-    if (a.size() > 1) throw Error("usage: holdfast list [host|bundle|libs|os|deps|displays] [-v]");
+    if (a.size() > 1) throw Error("usage: holdfast list [host|bundle|libs|os|deps|displays|artifacts] [-v]");
     // Piped output stays plain, headerless and one entry per line; on a terminal there is a header and colour.
     const Style st = style_for(stdout);
     bool header_done = false;
@@ -57,13 +59,14 @@ static int cmd_list(const Strings& a, bool verbose) {
         if (verbose) std::printf("  %s[%s]%s", st.c, file.c_str(), st.r);
         std::printf("\n");
     };
-    if (!a.empty() && (a[0] == "libs" || a[0] == "os" || a[0] == "deps" || a[0] == "displays")) {
+    if (!a.empty() && (a[0] == "libs" || a[0] == "os" || a[0] == "deps" || a[0] == "displays" || a[0] == "artifacts")) {
         const std::string which = a[0];
-        const std::string kind = which == "libs" ? "lib" : which == "deps" ? "dep" : which == "displays" ? "display" : "os";
+        const std::string kind = which == "libs" ? "lib" : which == "deps" ? "dep" : which == "displays" ? "display" : which == "artifacts" ? "artifact" : "os";
         for (const auto& n : list_data(roots, kind)) {
             try {
                 if (which == "libs") { LibDef d = load_lib(n, roots); line(n, "lib", d.description, d.file); }
                 else if (which == "deps") { DepRecipe d = load_dep(n, roots); line(n, "dep", d.description, find_data(roots, "dep", n).value_or("")); }
+                else if (which == "artifacts") { ArtifactRecipe d = load_artifact(n, roots); line(n, "artifact", d.description, find_data(roots, "artifact", n).value_or("")); }
                 else if (which == "displays") { DisplayDef d = load_display(n, roots); line(n, d.mode == DisplayMode::Nested ? "xephyr" : d.mode == DisplayMode::Host ? "host" : "auto", d.description, find_data(roots, "display", n).value_or("")); }
                 else { OsDef o = load_os(n, roots); line(n, o.kind == OsKind::Host ? "host" : "bundle", o.description, o.file); }
             } catch (const Error& ex) { line(n, "INVALID", ex.what(), ""); }
@@ -76,7 +79,7 @@ static int cmd_list(const Strings& a, bool verbose) {
     if (!a.empty()) {
         if (a[0] == "host") only = RootMode::Host;
         else if (a[0] == "bundle") only = RootMode::Bundle;
-        else throw Error("usage: holdfast list [host|bundle|libs|os|deps|displays] [-v]");
+        else throw Error("usage: holdfast list [host|bundle|libs|os|deps|displays|artifacts] [-v]");
         filter = true;
     }
     const Strings dirs = profile_dirs(home);
@@ -123,6 +126,48 @@ static int cmd_path(const std::string& name, const RunOptions& o) {
     return 0;
 }
 
+// Host preferences in ~/.config/holdfast/config (never inside a sandbox home). Currently: the GPU preference.
+static int cmd_config(const Strings& a, bool verbose) {
+    if (!a.empty() && a[0] != "gpu") throw Error("usage: holdfast config [gpu [INDEX|ID...|all|default]]");
+    const User u = resolve_user();
+    const fs::path file = host_config_path(u.home);
+    HostConfig cfg = load_host_config(u.home);
+    const std::vector<GpuInfo> all = rank_amd_gpus(discover_amd_gpus());
+    const Strings set = a.size() > 1 ? Strings(a.begin() + 1, a.end()) : Strings{};
+    bool changed = false;
+    if (!set.empty()) {
+        HostConfig next;
+        const std::string first = lower(set[0]);
+        if (set.size() == 1 && (first == "default" || first == "reset" || first == "clear")) {
+            // clear the preference
+        } else if (set.size() == 1 && first == "all") {
+            next.gpu_preferred = {"all"};
+        } else {
+            GpuSelection sel;
+            std::string err;
+            if (!select_amd_gpus(all, set, {}, sel, err))
+                throw Error(cat("config gpu: ", err));
+            for (const auto& g : sel.gpus)
+                if (std::find(next.gpu_preferred.begin(), next.gpu_preferred.end(), g.id) == next.gpu_preferred.end())
+                    next.gpu_preferred.push_back(g.id);
+        }
+        save_host_config(u, next);
+        cfg = next;
+        changed = true;
+    }
+    for (size_t i = 0; i < all.size(); ++i) {
+        const GpuInfo& g = all[i];
+        const double gib = static_cast<double>(g.vram_bytes) / (1024.0 * 1024.0 * 1024.0);
+        std::printf("%zu\t%s\t%s\t%.1f GiB%s\n", i, g.render.c_str(), g.id.c_str(), gib,
+                    verbose ? cat("\t", g.node.string()).c_str() : "");
+    }
+    if (all.empty()) std::printf("(no AMD render nodes found)\n");
+    std::printf("# config: %s\n", file.c_str());
+    std::printf("# preferred: %s\n", cfg.gpu_preferred.empty() ? "default (highest single GPU)" : join(cfg.gpu_preferred, " ").c_str());
+    if (changed) std::printf("# saved\n");
+    return 0;
+}
+
 int main(int argc, char** argv) {
     std::signal(SIGPIPE, SIG_IGN);
     Strings args(argv + 1, argv + argc);
@@ -146,6 +191,7 @@ int main(int argc, char** argv) {
         if (cmd == "list") return cmd_list(pos, cli.verbose);
         if (cmd == "instances") return cmd_instances(pos, cli.verbose);
         if (cmd == "desktop") return cmd_desktop(pos);
+        if (cmd == "config") return cmd_config(pos, cli.verbose);
 
         if (cmd == "libs") {
             if (pos.size() > 1 || (cli.check && cli.refresh)) throw Error("usage: holdfast libs [--check|--refresh] [OS]");

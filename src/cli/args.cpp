@@ -52,7 +52,7 @@ void print_usage(FILE* f) {
     row("check PROFILE", "validate a profile");
 
     head("PROFILES AND DATA");
-    row("list [host|bundle|libs|os|deps|displays]", "list profiles (optionally only host or bundle ones) or data files");
+    row("list [host|bundle|libs|os|deps|displays|artifacts]", "list profiles (optionally only host or bundle ones) or data files");
     row("instances PROFILE", "list the profile's existing instances (default, work, ...)");
     row("path PROFILE[@INSTANCE]", "print its persistent home directory");
     row("libs [OS]", "scan this host, print its library file list");
@@ -63,6 +63,7 @@ void print_usage(FILE* f) {
     row("net-cleanup NAME", "remove a stale namespace");
 
     head("OTHER");
+    row("config [gpu [INDEX|ID...|all|default]]", "show/save host preferences (GPU selection)");
     row("doctor", "check prerequisites; show where state lives");
     row("help, version", "this text / the version");
 
@@ -72,6 +73,7 @@ void print_usage(FILE* f) {
     row("--open=PATH", "run: mount that file (or directory) read-write, pass its path to the command");
     row("--instance=NAME", "use this profile's NAME state dir, e.g. claude@work");
     row("--net=none|pasta|host|wireguard", "override the profile's network mode");
+    row("--gpu=default|all|INDEX[,ID...]", "gpu=amdgpu: choose GPU(s) for this run only");
     row("--allow=HOST,...", "pasta: reach only these hosts");
     row("--lan", "pasta: also reach your local network");
     row("--ssh-key=NAME|PATH", "use that private key via an agent on the host");
@@ -131,6 +133,22 @@ Cli parse_args(const std::string& cmd, const Strings& rest) {
 #endif
         }
         else if (a.rfind("--wg=", 0) == 0) c.run.wg_conf = a.substr(5);
+        else if (a.rfind("--gpu=", 0) == 0) {
+            if (c.run.gpu) throw Error("give --gpu once");
+            std::string v = a.substr(6);
+            std::replace(v.begin(), v.end(), ',', ' ');
+            Strings words = split_ws(v);
+            for (const auto& w : words) {
+                const std::string x = lower(w);
+                if (x == "default" || x == "all") {
+                    if (words.size() != 1) throw Error("--gpu: default|all cannot be combined with other selections");
+                } else if (w.empty()) {
+                    throw Error("--gpu expects default|all, GPU indices, or ids");
+                }
+            }
+            if (words.empty()) throw Error("--gpu expects default|all, GPU indices, or ids");
+            c.run.gpu = words;
+        }
         else if (a.rfind("--cwd=", 0) == 0) c.run.cwd = a.substr(6);
         else if (a.rfind("--open=", 0) == 0) {
             // `--open=` alone is what a desktop entry's `--open=%f` becomes when no file was opened: nothing to mount.

@@ -8,6 +8,7 @@
 #include <set>
 #include <vector>
 
+#include "core/artifact.hpp"
 #include "core/launch.hpp"
 #include "core/seccomp.hpp"
 #include "ui/clipboard.hpp"
@@ -477,7 +478,22 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
                       " does not exist");
         }
     }
-    // -- camera / screen sharing -----------------------------------------------
+    // -- artifacts ---------------------------------------------------------------
+    // Shared read-only data built by data/artifact recipes; generated under the data dir, so policy lets only this
+    // directory through (never the rest of the data dir / another profile's state).
+    if (!p.artifacts.empty()) {
+        b.dir("/artifacts");
+        for (const auto& a : p.artifacts) {
+            const fs::path dir = artifact_dir(c.paths, a.name);
+            if (fs::symlink_status(dir).type() != fs::file_type::directory)
+                throw Error(cat("artifact '", a.name, "' is not built yet: ", dir.string(),
+                                "\n  Run the profile once (it is built in a sandbox) or use a profile that builds it."));
+            c.policy->check_bind(dir, false);
+            b.ro_bind(canon(dir), fs::path("/artifacts") / a.name);
+        }
+    }
+
+    // -- camera / GPU / screen sharing ------------------------------------------
     if (p.camera == CameraMode::V4l2) {
         Strings bound;
         for (const auto& dev : c.cameras) {
@@ -492,6 +508,26 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
         else
             log::warn(cat("camera=v4l2: every process in the sandbox can switch on ", join(bound, " "),
                           " (the browser's permission prompt does not protect you from a compromised process)."));
+    }
+    if (p.gpu == GpuMode::Amdgpu) {
+        std::vector<fs::path> allowed;
+        std::set<fs::path> dirs;
+        for (const auto& dev : c.gpu_devices) {
+            try { c.policy->check_bind(dev, false); }
+            catch (const PolicyError& e) { log::warn(std::string("GPU device skipped: ") + e.what()); continue; }
+            if (dev.parent_path() != "/dev") dirs.insert(dev.parent_path());
+            allowed.push_back(dev);
+        }
+        // Create parent dirs (e.g. /dev/dri) before binding nodes into them.
+        for (const auto& d : dirs) b.dir(d);
+        for (const auto& dev : allowed) b.dev_bind(dev, dev);
+        Strings bound;
+        for (const auto& dev : allowed) bound.push_back(dev.string());
+        if (bound.empty())
+            log::warn("gpu=amdgpu requested but there is no usable /dev/kfd or /dev/dri/renderD* device");
+        else
+            log::warn(cat("gpu=amdgpu: every process in the sandbox can use the AMD GPU(s) ", join(bound, " "),
+                          " (GPU memory, compute queues and device-wide reset/state are shared; only opt in for trusted code)"));
     }
     if (p.screencast == ScreencastMode::Portal && !c.portal_bus.empty()) {
         const fs::path in_box = fs::path("/run/user") / uid / "bus";

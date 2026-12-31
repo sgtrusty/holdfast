@@ -1,7 +1,8 @@
-# Data files: `data/profile`, `data/lib`, `data/os`, `data/dep`, `data/display`
+# Data files: `data/profile`, `data/lib`, `data/os`, `data/dep`, `data/display`, `data/artifact`
 
-Profiles say **what** a sandbox needs. Three other kinds of file say **where** it lives, **what an OS setup is** and **how
-an extra tool gets installed**, so that nothing host-specific is copied into profiles and nothing is declared twice.
+Profiles say **what** a sandbox needs. Other kinds of file say **where** it lives, **what an OS setup is**, **how an
+extra tool gets installed** or **what shared data can be built once**, so that nothing host-specific is copied into
+profiles and nothing is declared twice.
 
 ```
 data/
@@ -10,6 +11,7 @@ data/
   os/NAME.profile        one OS setup: a bundle's pinned Alpine or Debian + packages, or a host distro's resolved library files
   dep/NAME.profile       one install step for a bundle profile (build or fetch a tool into its $HOME)
   display/NAME.profile   one kind of display: a private Xephyr (+ window manager) or your real session
+  artifact/NAME.profile  one reusable read-only data directory (e.g. a converted LLM model), built once in a sandbox
   icon/NAME.png          an application-menu icon a profile names with `[desktop] icon = NAME` (.svg also works)
 ```
 
@@ -195,6 +197,57 @@ files that changed** as the dep's artifact:
 the whole userland, so that sandbox is deliberately different: the rootfs is writable, `--uid 0` makes it userns-root (your
 uid mapped to 0, no real privilege), and the network is pasta's. holdfast says so when it runs; it lives in
 `install_os_packages()` in `src/core/bundle.cpp`.
+
+## `data/artifact/NAME.profile`
+
+A reusable **read-only data directory** shared between profiles: for example a converted LLM model that one sandbox
+prepares once and several sandboxed applications mount. The recipe is trusted shell, like a dep, but runs in its own
+clean sandbox and its output is mounted, never copied into any profile home.
+
+```ini
+[artifact]
+description = Qwen4-35B-A3B model for Strata
+os = debian-13-python              # the bundle userland the build runs in (kind = bundle; required)
+needs = python3 curl tar           # commands that must exist in that userland
+[network]
+mode = pasta                       # none (the default) | pasta
+[build]
+run = python3 -m venv "$HOME/venv"
+run = ...                          # shell lines in order; write outputs under $ARTIFACT_DIR
+```
+
+A profile opts in with `[artifacts] use = qwen4-35b-a3b` (repeatable; host and bundle profiles may both use artifacts).
+On its first real run, holdfast builds the artifact in a clean sandbox of the recipe's OS:
+
+- the userland is the recipe's `os`, read-only; identity, seccomp and terminal filter are the normal bundle settings;
+- the sandbox gets a temporary writable `$HOME` (scratch; removed when the build finishes) and `$ARTIFACT_DIR`
+  (`$HOME/artifact`). The consumer's `[env]`, mounts, home binds, display, clipboard, GPU and network settings are
+  never inherited: only the recipe's `[network] mode` applies;
+- `needs` is checked inside the userland first; the recipe's `run` lines then execute in order. They are shell, so
+  `$ARTIFACT_DIR`, `$HOME` and `$ver` belong to that shell, not holdfast's `$VAR` expansion;
+- when the recipe finishes, $ARTIFACT_DIR (and only that directory) is published atomically under
+  `<data>/artifacts/<name>/` together with a stamp covering the recipe and its build OS definition (release, URL,
+  sha256, packages). Consumers mount it **read-only at `/artifacts/<name>`**;
+- an edited recipe or build OS is refused on later runs until `holdfast run --refresh PROFILE`; `--refresh` rebuilds
+  the artifact (and any changed build userland) and reuses the same shared directory for every profile;
+- `print`/`check`/dry-run never build and fail closed when the artifact is missing or its stamp is stale;
+- builds are serialized per artifact with a lock, so two profiles cannot build the same one at once.
+
+`holdfast list artifacts` shows the available recipes. Shipped examples:
+
+- `qwen4-35b-a3b`: official `Qwen/Qwen4-35B-A3B` BF16 -> Q8_0 GGUF, PLE-free trunk, Strata pack/tokenizer, 40x256 expert
+  profile and config (uses `data/os/debian-13-python.profile`; needs roughly 250 GiB of scratch space during the build).
+- `pyroclast`: Pyroclast 0.7.4 (Rust + HIP browser GUI/server, gfx1100) built inside the sandbox, plus the ROCm 7.10
+  userspace runtime libraries and Pillow. No Rust or ROCm userland is needed on the host; only the `amdgpu`/`amdkfd`
+  kernel driver and the opt-in `[gpu]` device nodes.
+- `pyroclast-qwen4`: Unsloth `Qwen4-35B-A3B-GGUF` `UD-Q4_K_XL` + `mmproj-BF16.gguf` in Pyroclast's folder layout.
+- `mistral5-nano-gguf`: Mistral 5 Nano / NemoChonk Nano 95B A7B `MXFP4` GGUF + MTP draft + Q8_0 picture reader from
+  the original `ggml-org` files in Pyroclast's folder layout.
+
+**ROCm is two things:** the kernel driver (`amdgpu`/`amdkfd`, exposing `/dev/kfd` and `/dev/dri/renderD*`) comes from
+the host kernel and is only passed through by holdfast's `[gpu] mode = amdgpu`. The HIP/ROCm **userspace** libraries
+(`libamdhip64.so`, HSA runtime, comgr, ...) are ordinary userland libraries and are provisioned inside the `pyroclast`
+artifact, together with the compiler/bitcode used to build Pyroclast's GPU kernels at artifact-build time.
 
 ## `data/display/NAME.profile`
 

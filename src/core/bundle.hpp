@@ -10,8 +10,11 @@
 
 namespace hf {
 
+struct OsDef;
+
 std::string alpine_arch();
 std::string bundle_spec(const Profile& p);   // what must match for profiles that share an os: release or URL, sha256, packages
+std::string bundle_spec(const OsDef& o);     // the same, from a data/os definition (for artifact stamps)
 
 struct UserlandTarball { std::string url, name, sha256, cache_dir; };   // name: the file under <data>/cache/<cache_dir>/<arch>/
 UserlandTarball userland_tarball(const Profile& p);                      // throws on a definition that cannot be fetched

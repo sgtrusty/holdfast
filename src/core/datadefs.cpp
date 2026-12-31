@@ -5,6 +5,7 @@
 #include <regex>
 #include <set>
 
+#include "core/bundle.hpp"
 #include "core/ini.hpp"
 #include "util/log.hpp"
 #include "util/sys.hpp"
@@ -228,6 +229,49 @@ DepRecipe parse_dep(const std::string& text, const std::string& origin, const st
     return d;
 }
 
+ArtifactRecipe parse_artifact(const std::string& text, const std::string& origin, const std::string& name) {
+    ArtifactRecipe a;
+    a.name = name;
+    for (const IniLine& l : parse_ini(text, origin)) {
+        if (l.section == "artifact") {
+            if (l.key == "name") {
+                if (l.value != name) bad(l, origin, "must match the file name (" + name + ")");
+            } else if (l.key == "description") {
+                a.description = l.value;
+            } else if (l.key == "os") {
+                if (!valid_data_name(l.value)) bad(l, origin, "expected an os name (data/os/NAME.profile)");
+                a.os = l.value;
+            } else if (l.key == "needs") {
+                Strings v; words(v, l.value);
+                for (auto& c : v) if (c.find('/') != std::string::npos || c.empty()) bad(l, origin, "command names have no '/': " + c);
+                a.needs.insert(a.needs.end(), v.begin(), v.end());
+            } else {
+                bad(l, origin, "unknown key");
+            }
+        } else if (l.section == "network") {
+            if (l.key != "mode") bad(l, origin, "unknown key (expected mode)");
+            const std::string m = lower(l.value);
+            if (m == "none") a.net = NetMode::None;
+            else if (m == "pasta") a.net = NetMode::Pasta;
+            else bad(l, origin, "an artifact build may use none or pasta (host would share abstract sockets, wireguard needs root)");
+        } else if (l.section == "build") {
+            if (l.key == "run") {
+                if (l.value.empty()) bad(l, origin, "empty command");
+                a.run.push_back(l.value);
+            } else {
+                bad(l, origin, "unknown key (expected run)");
+            }
+        } else {
+            throw ProfileError(cat(origin, ":", l.no, ": unknown section [", l.section, "]"));
+        }
+    }
+    if (a.os.empty()) throw ProfileError(origin + ": [artifact] os = NAME is required: an artifact is built in one bundle userland");
+    if (a.run.empty()) throw ProfileError(origin + ": [artifact] needs at least one [build] run = ... line");
+    a.digest = sha256_str(cat("artifact-v1|", a.os, "|", a.net == NetMode::Pasta ? "pasta" : "none", "|",
+                              join(a.needs, " "), "|", join(a.run, "\n")));
+    return a;
+}
+
 DisplayDef parse_display(const std::string& text, const std::string& origin, const std::string& name) {
     DisplayDef d;
     d.name = name;
@@ -300,6 +344,12 @@ DisplayDef load_display(const std::string& name, const Strings& roots) {
     auto f = find_data(roots, "display", name);
     if (!f) throw ProfileError(cat("display '", name, "' not found; create data/display/", name, ".profile (searched: ", join(roots, ", "), ")"));
     return parse_display(read_file(*f), f->string(), name);
+}
+
+ArtifactRecipe load_artifact(const std::string& name, const Strings& roots) {
+    auto f = find_data(roots, "artifact", name);
+    if (!f) throw ProfileError(cat("artifact '", name, "' not found; create data/artifact/", name, ".profile (searched: ", join(roots, ", "), ")"));
+    return parse_artifact(read_file(*f), f->string(), name);
 }
 
 OsDef load_os(const std::string& name, const Strings& roots) {
@@ -402,10 +452,25 @@ void resolve_profile_data(Profile& p, const Strings& roots) {
                 throw ProfileError(cat("dep '", n, "' is built for os '", p.deps.back().os, "' but profile '", p.name, "' uses os '", p.os,
                                        "'; use a dep for '", p.os, "' or change the profile's os"));
         }
-        return;
-    }
-    if (!p.dep_use.empty())
+    } else if (!p.dep_use.empty()) {
         throw ProfileError(cat("[deps] use needs mode = bundle: a host-mode profile has no writable userland to install into (profile '", p.name, "')"));
+    }
+    // Artifacts are read-only shared data, so both host and bundle profiles may consume them. The build userland must
+    // exist and be a bundle definition; fail closed here so a typo is caught by `check`, not after a long download.
+    {
+        std::set<std::string> seen_art;
+        p.artifacts.clear();
+        for (const auto& n : p.artifact_use) {
+            if (!seen_art.insert(n).second) continue;
+            ArtifactRecipe a = load_artifact(n, roots);
+            const OsDef o = load_os(a.os, roots);
+            if (o.kind != OsKind::Bundle)
+                throw ProfileError(cat("artifact '", n, "' builds in os '", a.os, "', which is a host OS definition; artifacts need kind = bundle"));
+            a.os_spec = bundle_spec(o);
+            p.artifacts.push_back(std::move(a));
+        }
+    }
+    if (p.root == RootMode::Bundle) return;
     if (p.clipboard_image) {
         // The stand-ins are sh scripts, so the mode brings what they run on (data/lib/clip-image: sh cat date sleep) instead
         // of making every profile list it. Opt-in by the mode itself; the profile's own lists are only ever extended.

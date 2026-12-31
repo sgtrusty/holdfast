@@ -20,9 +20,11 @@ struct RunOptions {
     std::optional<Strings> allow;       // --allow: replaces [network] allow for this run
     bool lan = false;                   // --lan: as [network] lan = yes
     std::optional<std::string> wg_conf;
+    std::optional<Strings> gpu;         // --gpu=default|all|INDEX[,INDEX...]|ID: GPU selection for this run only
     std::optional<std::string> instance;   // --instance=NAME / PROFILE@NAME: a named state dir ("default" when unset)
     Strings opens;                      // --open=PATH (file or directory): mounted read-write at its own path, its path appended to the command
     Strings command;                    // overrides [profile] command
+    std::optional<Paths> paths;         // internal: artifact builds use a scratch home/state instead of the profile's
 };
 
 // Profile sanity checks that don't need root or a display. Throws ProfileError.
