@@ -39,19 +39,19 @@ std::string pasta_resolv_conf() { return cat("nameserver ", kPastaDns, "\n"); }
 Strings pasta_argv(const fs::path& pasta, const Strings& inner, const std::vector<int>& connect_ports,
                    const std::vector<int>& publish_ports) {
     // -u none: no inbound UDP. -t none: no inbound TCP; publish = PORT opens only host 127.0.0.1:PORT ->
-    // sandbox 127.0.0.1:PORT (pasta forwards local loopback to loopback without exposing the host network namespace).
+    // sandbox 127.0.0.1:PORT. The -t spec must NOT name a target address: pasta only uses its socket-splice
+    // path (which bypasses the tap and works with --no-map-gw) when the target address is unspecified; naming
+    // 127.0.0.1 forces the tap path, where --no-map-gw drops loopback traffic (host hangs/resets).
+    // --host-lo-to-ns-lo then makes the spliced connection target the namespace's loopback address.
     // -T/-U: sandbox -> host loopback (127.0.0.1) only for the listed outbound ports; never 0.0.0.0.
     // --no-map-gw: the gateway address does not reach the host either.
     Strings v = {pasta.string(), "--config-net", "--no-map-gw"};
     if (publish_ports.empty()) {
         v.insert(v.end(), {"-t", "none"});
     } else {
-        Strings specs;
-        for (int port : publish_ports) {
-            const std::string p = std::to_string(port);
-            specs.push_back("127.0.0.1/" + p + ":127.0.0.1/" + p);
-        }
-        v.insert(v.end(), {"-t", join(specs, ",")});
+        Strings ports;
+        for (int port : publish_ports) ports.push_back(std::to_string(port));
+        v.insert(v.end(), {"--host-lo-to-ns-lo", "-t", "127.0.0.1/" + join(ports, ",")});
     }
     v.insert(v.end(), {"-u", "none"});
     if (connect_ports.empty()) {

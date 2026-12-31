@@ -102,11 +102,14 @@ entry is never reused: if the lookup fails, the run fails. A running session kee
 the sandbox can still upload to its own account on an allowed host. See `docs/DEFERRED.md`, "Network allow list".
 
 `publish = PORT …` (pasta only) exposes a sandbox loopback server to the **host's `127.0.0.1` only**:
-`127.0.0.1:PORT` on the host is forwarded to `127.0.0.1:PORT` inside the private pasta namespace (`pasta -t
-127.0.0.1/PORT:127.0.0.1/PORT`). It never binds `0.0.0.0`, other host addresses or the LAN, and does not share the
-host network namespace or its abstract sockets. Use `internet = no` with it for local-only servers (Pyroclast, Strata).
-It cannot combine with `--net=none|host|wireguard`, and only ports are accepted (no addresses/wildcards). The port has no
-authentication of its own: every local host process that can connect to `127.0.0.1:PORT` can use the service.
+`127.0.0.1:PORT` on the host is forwarded to `127.0.0.1:PORT` inside the private pasta namespace (`pasta
+--host-lo-to-ns-lo -t 127.0.0.1/PORT`). Two details matter: `--host-lo-to-ns-lo` keeps the target on the sandbox's
+loopback, and the `-t` spec must omit a target address so pasta uses its socket-splice path (naming `127.0.0.1` as
+the target forces the tap path, which `--no-map-gw` drops). It never binds `0.0.0.0`, other host addresses or the LAN,
+and does not share the host network namespace or its abstract sockets. Use `internet = no` with it for local-only
+servers (Pyroclast, Strata). It cannot combine with `--net=none|host|wireguard`, and only ports are accepted (no
+addresses/wildcards). The port has no authentication of its own: every local host process that can connect to
+`127.0.0.1:PORT` can use the service.
 
 Dep recipes get the default (internet, no LAN). Userland setup (rootfs download, `apk`/`apt-get`) is not filtered yet.
 
@@ -217,9 +220,20 @@ A profile may narrow a configured host default or declare a finite requirement, 
 default (fail closed). If only the host config or only the profile sets a value, that value is selected (and still
 checked against the host hard limit). If neither sets a value, no memlock requirement is imposed and the host
 `RLIMIT_MEMLOCK` is left as inherited; GPU profiles that need pinned memory should declare `[limits] memlock = SIZE`
-(for example 64G, tuned to VRAM/host RAM). Raise the host hard limit with PAM/`limits.conf` (the `memlock` value is in
-KiB: 64 GiB = 67108864) or your service manager's `LimitMEMLOCK=`, then log in again / restart the service.
-`holdfast config gpu` rewrites the host config and preserves the `[limits]` section.
+(for example 64G, tuned to VRAM/host RAM). Raise only the host **hard** limit with PAM `/etc/security/limits.d/`
+(e.g. `USER hard memlock 67108864` — the `memlock` value is in KiB: 64 GiB = 67108864; the session soft limit can
+stay low because holdfast sets the child's soft+hard) or your service manager's `LimitMEMLOCK=`, then log in again /
+restart the service. dinit's native `rlimit-*` options do not include memlock. `holdfast config gpu` rewrites the host
+config and preserves the `[limits]` section.
+
+On a real interactive `holdfast run` where the selected `[limits] memlock` exceeds the current hard limit, holdfast
+prints the permanent setup guidance and offers a **one-run fallback**: answer `y` to invoke `sudo prlimit
+--memlock=BYTES:BYTES -- setpriv --reuid=USER … --` around only that sandbox. It only raises the child process tree's
+`RLIMIT_MEMLOCK`, drops back to your user before the sandbox starts (never root), and revokes the sudo ticket it asked
+for when done; the rest of your login session stays unchanged. `print`/`check`, non-interactive runs, and `-y` do not
+auto-answer this prompt: they fail closed unless a persistent PAM/service-manager hard limit is configured. The fallback
+needs `sudo`, `prlimit` and `setpriv` (util-linux), and still requires the host hard limit policy to be finite and
+selected by profile/host config.
 
 There is deliberately no `vram`/GPU-memory limit key: Linux has no standard enforced cgroup controller for DRM VRAM,
 and an unenforced profile option would be misleading. Use a microVM/VFIO profile (see `plans/enhanced-security.md`) if

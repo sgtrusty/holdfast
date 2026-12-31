@@ -30,8 +30,13 @@ std::string describe_limits(const ResourceLimits& limits);
 unsigned long long select_memlock(unsigned long long host_default, unsigned long long profile_value);
 
 // Empty when `required` is 0/unset or the current host RLIMIT_MEMLOCK hard limit can satisfy it. Otherwise an
-// actionable message (PAM/limits.conf/service manager; never suggests raising a finite hard limit via ulimit).
+// actionable message (PAM/limits.d/service manager; never suggests raising a finite hard limit via ulimit).
 std::string memlock_host_problem(unsigned long long required, unsigned long long soft, unsigned long long hard);
+
+// argv fragments for the per-run privileged fallback: set soft+hard RLIMIT_MEMLOCK for one sandbox only, then drop
+// back to the target user before exec (the sandbox itself never runs as root).
+Strings prlimit_memlock_prefix(unsigned long long bytes);   // prlimit --memlock=BYTES:BYTES --
+Strings memlock_sudo_fallback_argv(const User& user, unsigned long long bytes, bool new_ctty, const Strings& inner);
 
 Strings required_controllers(const ResourceLimits& limits);
 

@@ -28,6 +28,11 @@ The sandbox process should inherit its resource limits from its parent and never
   (soft and hard) to the selected <= host-hard value. The sandbox is never run as root; privilege drop stays in
   `setpriv`. If the host hard limit is below the selected value, fail before starting the sandbox with exact
   instructions for raising the hard limit (PAM/`limits.conf`/service manager), not `ulimit -l unlimited`.
+- **Per-run fallback (decided):** on a real interactive `holdfast run`, when the host hard limit is too low, print the
+  permanent guidance and ask a y/N to use `sudo prlimit --memlock=BYTES:BYTES -- setpriv --reuid=...` around only that
+  sandbox. This sets the child soft+hard, drops to the user before exec (never root), revokes the sudo ticket when done,
+  and leaves the rest of the login session unchanged. `print`/`check`, non-interactive runs, and `-y` do not auto-answer;
+  they fail closed. Requires `sudo`, `prlimit`, and `setpriv`.
 - **No silent unlimited default:** when neither host config nor profile sets a value, do not demand infinity. GPU
   profiles that need pinned memory should declare a finite value (and the docs should show a sensible example, e.g.
   64 GiB, to tune to VRAM/host RAM). `doctor` should report the host hard limit and whether the policy is satisfied.
@@ -52,7 +57,8 @@ The sandbox process should inherit its resource limits from its parent and never
   and document `[limits] memlock`, host default, and PAM/service-manager setup.
 - `tests/test_main.cpp`: parse/reject sizes and duplicates, host-config round-trip (0600), profile vs host precedence
   and fail-closed above host default, child rlimit applied while parent unchanged, error text no longer suggests
-  `ulimit -l unlimited` when hard is finite.
+  `ulimit -l unlimited` when hard is finite, plus the privileged fallback argv builders (sudo/prlimit/setpriv and
+  netns ordering).
 
 ## Acceptance
 

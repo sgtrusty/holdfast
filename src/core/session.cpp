@@ -282,6 +282,40 @@ int run_profile(Profile p, RunOptions o) {
     ResourceLimits effective_limits = p.limits;
     effective_limits.memlock_bytes = select_memlock(host_cfg.memlock_bytes, p.limits.memlock_bytes);
 
+    // Resolve the memlock policy once: use the inherited hard limit when it suffices, fail closed on print/check or
+    // non-interactive runs, and on a real interactive run offer a one-launch sudo/prlimit fallback (never a global
+    // PAM/session change, and the sandbox still drops back to the user via setpriv before exec).
+    enum class MemlockMode { None, Child, Escalated };
+    MemlockMode memlock_mode = MemlockMode::None;
+    if (effective_limits.memlock_bytes) {
+        struct rlimit rl{};
+        const bool have_rl = ::getrlimit(RLIMIT_MEMLOCK, &rl) == 0;
+        const unsigned long long soft = have_rl ? static_cast<unsigned long long>(rl.rlim_cur) : 0;
+        const unsigned long long hard = have_rl ? static_cast<unsigned long long>(rl.rlim_max) : 0;
+        const std::string mproblem = memlock_host_problem(effective_limits.memlock_bytes, soft, hard);
+        if (mproblem.empty()) {
+            memlock_mode = MemlockMode::Child;
+        } else if (o.dry) {
+            throw Error(mproblem);
+        } else {
+            log::warn(mproblem);
+            log::warn(cat("For this run only, holdfast can ask sudo to set RLIMIT_MEMLOCK=",
+                          format_limit_bytes(effective_limits.memlock_bytes),
+                          " with prlimit and drop back to user '", pr.user.name, "' with setpriv before the sandbox starts."));
+            if (!confirm_tty("Apply the memlock limit for this run only via sudo/prlimit?"))
+                throw Error("memlock fallback declined; no sandbox started (configure the finite PAM/service-manager limit shown above for permanent setup)");
+            if (!which("prlimit"))
+                throw Error("prlimit not found; install util-linux for the per-run memlock fallback, or configure the PAM hard limit shown above");
+            if (!which("setpriv"))
+                throw Error("setpriv not found; install util-linux for the per-run memlock fallback, or configure the PAM hard limit shown above");
+            if (!which("setsid"))
+                throw Error("setsid not found; install util-linux for the per-run memlock fallback, or configure the PAM hard limit shown above");
+            if (!is_root() && !which("sudo"))
+                throw Error("sudo not found; install sudo for the per-run memlock fallback, or configure the PAM hard limit shown above");
+            memlock_mode = MemlockMode::Escalated;
+        }
+    }
+
     // One writer per home. A new instance starts with empty writable state (its tool comes from the shared squashfs
     // image, or is installed per instance when built without it); nothing is ever copied from another identity.
     // `print`/dry-run must not create anything, so neither happens there. A dep install is a *nested* run of the same
@@ -460,15 +494,13 @@ int run_profile(Profile p, RunOptions o) {
             log::info(cat("gpu=amdgpu: exposing ", std::to_string(sel.gpus.size()), " of ", std::to_string(all.size()),
                           " AMD GPU(s): ", join(chosen, " ")));
         }
-        struct rlimit rl{};
-        const bool have_rl = ::getrlimit(RLIMIT_MEMLOCK, &rl) == 0;
         auto sysctl = [](const char* path) {
             try { return trim(read_file(path)); } catch (...) { return std::string(); }
         };
+        // Memlock policy is validated above (including the optional per-run sudo/prlimit fallback); here only the
+        // RDNA3 compaction sysctls remain as a hard preflight requirement.
         const std::string problem = gpu_host_limit_problem(
-            effective_limits.memlock_bytes,
-            have_rl ? static_cast<unsigned long long>(rl.rlim_cur) : 0,
-            have_rl ? static_cast<unsigned long long>(rl.rlim_max) : 0,
+            0, 0, 0,
             sysctl("/proc/sys/vm/compact_unevictable_allowed"),
             sysctl("/proc/sys/vm/compaction_proactiveness"));
         if (!problem.empty()) {
@@ -547,14 +579,43 @@ int run_profile(Profile p, RunOptions o) {
 
     Strings launch = launcher_argv(pr.bwrap, sd.path, plan.b, plan.seccomp, nft, rules);
     if (c.pasta) launch = pasta_argv(pasta, launch, p.net_connect_ports, p.net_publish_ports);
-    Strings full = ns ? ns->wrap(launch, c.pty_proxy) : as_user(pr.user, launch);
-    LimitLaunch limited = apply_resource_limits(effective_limits, pr.user, full, false);
+    const bool escalated = memlock_mode == MemlockMode::Escalated;
+    const bool sudo_escalated = escalated && !is_root();
+    Strings full;
+    if (ns) {
+        full = ns->wrap(launch, c.pty_proxy, escalated ? effective_limits.memlock_bytes : 0);
+    } else if (sudo_escalated) {
+        full = memlock_sudo_fallback_argv(pr.user, effective_limits.memlock_bytes, c.pty_proxy, launch);
+    } else {
+        full = as_user(pr.user, launch);
+        if (escalated) {
+            Strings pre = prlimit_memlock_prefix(effective_limits.memlock_bytes);
+            pre.insert(pre.end(), full.begin(), full.end());
+            full = std::move(pre);
+        }
+    }
+    ResourceLimits apply_limits = effective_limits;
+    if (escalated) {
+        apply_limits.memlock_bytes = 0;        // prlimit inside the wrapper sets the child limit instead
+        log::info(cat("limits: RLIMIT_MEMLOCK=", format_limit_bytes(effective_limits.memlock_bytes),
+                      is_root() ? " via prlimit for this run only" : " via sudo/prlimit for this run only",
+                      " (sandbox still runs as user '", pr.user.name, "')"));
+    }
+    LimitLaunch limited = apply_resource_limits(apply_limits, pr.user, full, false);
     full = std::move(limited.argv);
+    struct SudoMemlockStop {
+        bool active = false;
+        ~SudoMemlockStop() { if (active) sudo_keepalive_stop(); }
+    } sudo_memlock_stop;
+    if (sudo_escalated) {
+        sudo_acquire("the memlock limit");
+        if (!ns) sudo_memlock_stop.active = true;   // wireguard's NetNs teardown owns the ticket lifecycle
+    }
     log::info(cat("starting '", state_label(p), "' (", p.root == RootMode::Host ? "host-whitelist" : "bundle", " userland, net=",
                   p.net == NetMode::None ? "none" : p.net == NetMode::Host ? "host" : p.net == NetMode::Pasta ? "pasta" : "wireguard", ")"));
     std::function<void(const std::string&)> on_copy;
     if (cb) on_copy = [&](const std::string& raw) { cb->offer(raw); };
-    int rc = run_sandbox(full, p.terminal == TermMode::Filter, ns && c.pty_proxy, on_copy,
+    int rc = run_sandbox(full, p.terminal == TermMode::Filter, c.pty_proxy && (ns || sudo_escalated), on_copy,
                          limited.scope ? limited.scope->procs() : fs::path(), limited.memlock_bytes);
     if (rc != 0) log::info(cat("sandbox exited with code ", rc));
     return rc;    // destructors: screencast proxy -> clipboard -> display backend (e.g. Xephyr) -> netns -> session dir

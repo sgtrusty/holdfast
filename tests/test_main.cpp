@@ -1646,8 +1646,9 @@ int main() {
         CHECK(has_seq(ph, {"-t", "none", "-u", "none"}) && has_seq(ph, {"-T", "55432,5432", "-U", "none"}));
         CHECK(!has_seq(ph, {"-T", "none"}) && has_seq(ph, {"--no-map-gw"}));
         Strings pp = pasta_argv("/usr/bin/pasta", {"sh", "-c", "x"}, {}, {8090, 8080});
-        CHECK(has_seq(pp, {"-t", "127.0.0.1/8090:127.0.0.1/8090,127.0.0.1/8080:127.0.0.1/8080", "-u", "none"}));
+        CHECK(has_seq(pp, {"--host-lo-to-ns-lo", "-t", "127.0.0.1/8090,8080", "-u", "none"}));
         CHECK(!has_seq(pp, {"-t", "none"}) && has_seq(pp, {"-T", "none", "-U", "none"}));
+        CHECK(!has_seq(pa, {"--host-lo-to-ns-lo"}) && !has_seq(ph, {"--host-lo-to-ns-lo"}));
         fs::remove_all(d);
     });
 
@@ -1858,7 +1859,7 @@ int main() {
         const unsigned long long g64 = 64ull * 1024 * 1024 * 1024;
         CHECK(gpu_host_limit_problem(0, inf, inf, "0\n", "0\n").empty());                 // no memlock policy configured
         CHECK(gpu_host_limit_problem(g64, inf, inf, "0\n", "0\n").empty());               // finite policy below unlimited hard
-        CHECK(gpu_host_limit_problem(g64, 8u << 20, 8u << 20, "0\n", "0\n").find("limits.conf") != std::string::npos);
+        CHECK(gpu_host_limit_problem(g64, 8u << 20, 8u << 20, "0\n", "0\n").find("limits.d") != std::string::npos);
         const std::string mmsg = gpu_host_limit_problem(g64, 8u << 20, 8u << 20, "0\n", "0\n");
         CHECK(mmsg.find("ulimit -l unlimited") == std::string::npos);
         CHECK(gpu_host_limit_problem(0, inf, inf, "1\n", "0\n").find("compact_unevictable_allowed=0") != std::string::npos);
@@ -1986,7 +1987,21 @@ int main() {
         CHECK(memlock_host_problem(g64, m8, inf).empty());
         CHECK(memlock_host_problem(g64, m8, g64).empty());
         const std::string mhp = memlock_host_problem(g64, m8, m8);
-        CHECK(mhp.find("limits.conf") != std::string::npos && mhp.find("ulimit -l unlimited") == std::string::npos);
+        CHECK(mhp.find("limits.d") != std::string::npos && mhp.find("ulimit -l unlimited") == std::string::npos);
+        CHECK((prlimit_memlock_prefix(g64) == Strings{"prlimit", "--memlock=68719476736:68719476736", "--"}));
+        const Strings fb = memlock_sudo_fallback_argv(fake_user(), g64, false, {"bwrap", "--", "sh"});
+        CHECK(has_seq(fb, {"sudo", "prlimit", "--memlock=68719476736:68719476736", "--", "setpriv", "--reuid=1000",
+                           "--regid=1000", "--init-groups", "--", "bwrap", "--", "sh"}));
+        const Strings fbt = memlock_sudo_fallback_argv(fake_user(), g64, true, {"bwrap", "--", "sh"});
+        CHECK(has_seq(fbt, {"--init-groups", "--", "setsid", "-w", "-c", "--", "bwrap", "--", "sh"}));
+        {
+            NetnsConfig nc;
+            nc.ns_name = "hf-wrap-test";
+            NetNs nn(fake_user(), nc);
+            const Strings nw = nn.wrap({"bwrap"}, true, g64);
+            CHECK(has_seq(nw, {"prlimit", "--memlock=68719476736:68719476736", "--", "setpriv", "--reuid=1000",
+                               "--regid=1000", "--init-groups", "--", "setsid", "-w", "-c", "--", "bwrap"}));
+        }
         {
             struct rlimit before{};
             if (::getrlimit(RLIMIT_MEMLOCK, &before) == 0) {

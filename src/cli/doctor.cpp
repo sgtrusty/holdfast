@@ -195,7 +195,10 @@ int doctor() {
                                                         format_limit_bytes(memlock_policy)));
             else
                 row(" -- ", st.y, "memlock RLIMIT", cat("host hard=", format_limit_bytes(hard), " < configured ",
-                                                        format_limit_bytes(memlock_policy), " (raise PAM/limits.conf or service manager)"));
+                                                        format_limit_bytes(memlock_policy),
+                                                        which("sudo") && which("prlimit") && which("setpriv")
+                                                            ? " (raise PAM/limits.conf or service manager; `run` can offer one-run sudo/prlimit)"
+                                                            : " (raise PAM/limits.conf or service manager)"));
             try {
                 const User u = resolve_user();
                 for (const auto& d : devs) {

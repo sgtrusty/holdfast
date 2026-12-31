@@ -23,7 +23,9 @@ gaps in `docs/DEFERRED.md`. The things most worth knowing before you rely on it:
   by cgroups, and a malicious workload can exhaust VRAM or hang the selected GPU. `[limits] memory/cpus/pids` caps the
   host CPU/RAM/process count through cgroup v2; `[limits] memlock = SIZE` (or the host config default) applies a finite
   `RLIMIT_MEMLOCK` to the sandbox child and requires the host hard limit to be at least that value (PAM/`limits.conf`
-  or service manager; never "unlimited" by default, and `ulimit -l` cannot raise a finite hard limit). `print`/`check`/`run`
+  or service manager; never "unlimited" by default, and `ulimit -l` cannot raise a finite hard limit). On a real
+  interactive run below that hard limit, holdfast can offer a one-run `sudo prlimit`/`setpriv` fallback that changes
+  only the sandbox process tree and revokes the sudo ticket; non-interactive runs still fail closed. `print`/`check`/`run`
   fail closed if cgroup limits are requested and neither a delegated cgroup v2 tree nor `systemd-run --user` is
   available. Full GPU isolation needs a microVM/VFIO profile (planned).
 - Profiles and `data/dep` recipes are trusted code: `wm` lines and recipe `run` lines are shell run for you. Never use one you did not read.

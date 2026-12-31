@@ -52,8 +52,8 @@ Strings as_user(const User& u, Strings argv);   // setpriv drop when root
 // Makes sure sudo works for the rest of this run (one password prompt at most) and keeps the ticket fresh in the
 // background, because cleanup at exit needs it. If holdfast had to ask for the password, sudo_keepalive_stop() REVOKES
 // the ticket again (`sudo -k`) so nothing else of yours can use it after holdfast is done. A ticket you already had
-// before running holdfast is never touched. No-op as root.
-void sudo_acquire();
+// before running holdfast is never touched. No-op as root; idempotent when already acquired for this run.
+void sudo_acquire(const std::string& reason = "the network setup");
 void sudo_keepalive_start();                    // refresh sudo ticket in background
 void sudo_keepalive_stop();
 

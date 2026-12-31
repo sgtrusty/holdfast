@@ -7,6 +7,7 @@
 #include <regex>
 #include <thread>
 
+#include "core/limits.hpp"
 #include "util/log.hpp"
 
 namespace hf {
@@ -358,13 +359,19 @@ bool NetNs::selftest() {
     return ok;
 }
 
-Strings NetNs::wrap(Strings inner, bool new_ctty) const {
-    Strings w = in_ns({"setpriv", cat("--reuid=", user_.uid), cat("--regid=", user_.gid), "--init-groups", "--"});
+Strings NetNs::wrap(Strings inner, bool new_ctty, unsigned long long memlock_bytes) const {
+    Strings w = {"setpriv", cat("--reuid=", user_.uid), cat("--regid=", user_.gid), "--init-groups", "--"};
+    if (memlock_bytes) {
+        Strings pre = prlimit_memlock_prefix(memlock_bytes);
+        pre.insert(pre.end(), w.begin(), w.end());
+        w = std::move(pre);
+    }
+    Strings x = in_ns(std::move(w));
     // With the pty proxy, make the pty (our stdin) the controlling terminal of a NEW session here, after sudo and setpriv:
     // sudo itself stays in your session and keeps recognising its ticket.
-    if (new_ctty) w.insert(w.end(), {"setsid", "-w", "-c", "--"});
-    w.insert(w.end(), inner.begin(), inner.end());
-    return w;
+    if (new_ctty) x.insert(x.end(), {"setsid", "-w", "-c", "--"});
+    x.insert(x.end(), inner.begin(), inner.end());
+    return x;
 }
 
 void NetNs::teardown(bool quiet) noexcept {

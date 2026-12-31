@@ -68,8 +68,9 @@ public:
     void up();                          // throws Error; leaves nothing behind on failure
     void down() noexcept;               // idempotent
     bool selftest();                    // destructive kill-switch test (net-test)
-    // ip netns exec NS setpriv ... [setsid -w -c --] inner     (new_ctty: the pty proxy's terminal becomes inner's controlling tty)
-    Strings wrap(Strings inner, bool new_ctty = false) const;
+    // ip netns exec NS prlimit --memlock=BYTES:BYTES -- setpriv ... [setsid -w -c --] inner
+    // (new_ctty: the pty proxy's terminal becomes inner's controlling tty; memlock_bytes: per-run fallback).
+    Strings wrap(Strings inner, bool new_ctty = false, unsigned long long memlock_bytes = 0) const;
     const std::string& name() const { return cfg_.ns_name; }
 
     static void cleanup_stale(const User& u, const std::string& ns_name, const fs::path& lock_dir);

@@ -138,9 +138,25 @@ std::string memlock_host_problem(unsigned long long required, unsigned long long
     const unsigned long long kib = required / 1024 + (required % 1024 != 0 ? 1 : 0);
     return cat("RLIMIT_MEMLOCK host hard limit is ", format_limit_bytes(hard), " (soft ", format_limit_bytes(soft),
                "), below the configured [limits] memlock requirement of ", format_limit_bytes(required),
-               ". An unprivileged launcher cannot raise a hard limit: set a finite memlock limit in PAM /etc/security/limits.conf "
-               "(value is in KiB, e.g. `* - memlock ", kib, "`), or in your service manager (systemd: LimitMEMLOCK=", required,
+               ". An unprivileged launcher cannot raise a hard limit: set a finite hard limit in PAM limits.d "
+               "(value is in KiB, e.g. /etc/security/limits.d/90-holdfast-memlock.conf: `USER hard memlock ", kib, "`), "
+               "or in your service manager (systemd: LimitMEMLOCK=", required,
                "), then log in again / restart the service. A shell builtin cannot raise a finite hard limit.");
+}
+
+Strings prlimit_memlock_prefix(unsigned long long bytes) {
+    const std::string n = std::to_string(bytes);
+    return {"prlimit", "--memlock=" + n + ":" + n, "--"};
+}
+
+Strings memlock_sudo_fallback_argv(const User& user, unsigned long long bytes, bool new_ctty, const Strings& inner) {
+    Strings v = {"sudo"};
+    const Strings pre = prlimit_memlock_prefix(bytes);
+    v.insert(v.end(), pre.begin(), pre.end());
+    v.insert(v.end(), {"setpriv", cat("--reuid=", user.uid), cat("--regid=", user.gid), "--init-groups", "--"});
+    if (new_ctty) v.insert(v.end(), {"setsid", "-w", "-c", "--"});
+    v.insert(v.end(), inner.begin(), inner.end());
+    return v;
 }
 
 Strings required_controllers(const ResourceLimits& l) {

@@ -199,11 +199,12 @@ static bool g_ka_stop = false;
 
 static bool g_ticket_ours = false;   // we asked for the password, so we revoke the ticket when done
 
-void sudo_acquire() {
+void sudo_acquire(const std::string& reason) {
     if (is_root()) return;
+    if (g_ka.joinable()) return;                                       // already acquired for this run
     const bool had_ticket = run({"sudo", "-n", "-v"}, true).ok();      // valid before we started: not ours to revoke
     if (!had_ticket) {
-        log::info("sudo is needed for the network setup (asked once, revoked again afterwards)");
+        log::info(cat("sudo is needed for ", reason, " (asked once, revoked again afterwards)"));
         if (!run({"sudo", "-v"}).ok()) throw Error("sudo authentication failed");
     }
     g_ticket_ours = !had_ticket;
