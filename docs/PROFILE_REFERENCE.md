@@ -262,7 +262,7 @@ and `setpriv` (util-linux), and still requires the host hard limit policy to be 
 config.
 
 There is deliberately no `vram`/GPU-memory limit key: Linux has no standard enforced cgroup controller for DRM VRAM,
-and an unenforced profile option would be misleading. Use a microVM/VFIO profile (see `plans/enhanced-security.md`) if
+and an unenforced profile option would be misleading. Use a microVM/VFIO profile (see `plans/microvm-gpu.md`) if
 the workload's GPU access itself must be contained.
 
 ## [recipes]  `use = NAME …` – data/recipe recipes for this profile.

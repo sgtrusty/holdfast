@@ -1,29 +1,11 @@
-# Plan: enhanced security for network-published and GPU workloads
+# Plan: microVM + VFIO GPU isolation
 
-Status: **Phase 1 (network leak), Phase 2 (same-host GPU hardening) and the Phase 3 loopback-only service
-publishing are implemented. Phase 3's optional Unix-socket publishing is not started (not needed by the current
-server profiles). Phase 4 (microVM/VFIO) is still a design plan, nothing started.**
+Status: **Design only; nothing started.** Loopback-only service publishing and same-host GPU hardening
+(`[gpu] mode = amdgpu`) are already implemented. This plan covers the remaining design that removes the host's
+`amdgpu`/`amdkfd` kernel from the untrusted GPU workload's trust boundary.
 
-Phase 2 added `[limits] memory/cpus/pids` (cgroup v2 direct-delegation or `systemd-run --user --scope`, fail closed),
-the `[gpu] allow_host_network` requirement, expanded `doctor` GPU checks, and trusted-code/VRAM warnings. This does not
-create a kernel boundary; Phase 4 remains the only design that does.
-
-The goal is to stop treating a sandbox that receives `/dev/kfd` (and a browser-reachable server) as if it were still
-as isolated as a normal holdfast profile, and to give high-risk workloads a real kernel boundary instead of only
-user-namespace/seccomp isolation.
-
-## What is already true / already fixed
-
-- GPU access is opt-in per profile (`[gpu] mode = amdgpu`) and never auto-enabled by config or `--gpu`.
-- Only selected render nodes + `/dev/kfd` are bound; never `/dev/dri/card*` or `/sys`.
-- Default selection exposes only one GPU; rank by sysfs VRAM, tie-break by render node; explicit selection fails
-  closed; host preference lives in `~/.config/holdfast/config` (host-only, 0600, denied to sandboxes).
-- **Network leak fixed (this change):** `network = host` is gone from the Pyroclast and Strata profiles. They now use
-  `mode = pasta`, `internet = no`, and the new `[network] publish = PORT`, which maps **host `127.0.0.1:PORT` ->
-  sandbox `127.0.0.1:PORT`** through pasta (`-t 127.0.0.1/PORT:127.0.0.1/PORT`) without sharing the host network
-  namespace or host abstract sockets (X11, D-Bus, etc.). `--net=host` cannot be combined with `publish`.
-
-This does **not** make GPU sharing safe against a GPU-driver/kernel exploit. That is Phase 4 (microVM/VFIO).
+The direct `[gpu]` path stays available as the explicit fast path for trusted workloads. It does not protect the host
+kernel from a GPU-driver/kernel exploit; this VM/VFIO path is the only design that does.
 
 ## Threat model
 
@@ -32,69 +14,14 @@ This does **not** make GPU sharing safe against a GPU-driver/kernel exploit. Tha
 | Host files/process isolation | namespaces + mounts + policy | same | guest kernel + VM boundary |
 | Host kernel compromised by GPU driver bug | no GPU exposed | **yes** (trusted code only) | guest kernel compromised; host VMM/IOMMU only |
 | GPU DoS / VRAM exhaustion / reset | none | yes; needs resource limits | contained in VM |
-| Host abstract sockets via network | `none`/`pasta` isolated | fixed by no `network = host` | guest has no host network |
+| Host abstract sockets via network | `none`/`pasta` isolated | loopback-only publishing | guest has no host network |
 | Side channels between GPU clients | n/a | possible | separate card or VM isolation |
 | Pyroclast/model parser exploit | still sandboxed outside GPU | host GPU stack + host kernel reachable | contained in guest |
 
 Non-goal: making direct `/dev/kfd` access safe for hostile code on the host kernel. There is no user-space sandbox
 that can mediate the kernel driver safely.
 
-## Phase 1 — Fix network exposure (done here)
-
-1. Add `[network] publish = PORT ...` (pasta only, 1..65535, no address/wildcard syntax). Each entry becomes
-   `-t 127.0.0.1/PORT:127.0.0.1/PORT`; default remains `-t none`; UDP remains `-u none`.
-2. Keep `internet = no` on the server profiles (their models are pre-provisioned artifacts, so the page does not need
-   to reach Hugging Face).
-3. Remove `[network] mode = host` from `strata-qwen4`, `pyroclast-qwen4`, `pyroclast-mistral5`.
-4. Tests: parse/reject `publish`, check pasta argv contains only loopback-forward specs, check dep_profile clears
-   publish ports, shipped profiles resolve.
-5. Docs: profile reference and README describe the loopback-only forward and the no-host-network default.
-
-Residual risk: the page itself has no authentication; every local process on the host that can connect to
-`127.0.0.1:PORT` can use it (same as any loopback service). If needed, a later option can bind a Unix socket or a
-random loopback port, but it must not weaken to `0.0.0.0` by default.
-
-## Phase 2 — Same-host GPU hardening (`[gpu]` mode, best effort) — implemented
-
-These reduce accidental exposure and DoS; they are not a kernel boundary.
-
-1. **Resource caps** around the sandbox process (implemented as `[limits]`):
-   - `memory = SIZE`, `cpus = N`, `pids = N` are applied to the whole launch in a host-side cgroup v2 scope: a
-     directly delegated child cgroup when the current cgroup exposes the needed controllers, otherwise
-     `systemd-run --user --scope` with `MemoryMax=`/`CPUQuota=`/`TasksMax=`. If neither backend is available,
-     `run`/`print`/`check` fail closed. Dep/artifact builds do not inherit the consumer's limits.
-   - **VRAM check result:** standard kernels expose no usable DRM/VRAM cgroup controller; no fake `vram` profile key
-     was added. Every GPU run warns that VRAM/device reset cannot be bounded and that a malicious workload can
-     exhaust VRAM or hang the selected GPU; `doctor` reports this too.
-   - GPU profiles warn when `[limits]` is empty, and document that host RAM/CPU/pids are then uncapped.
-2. **GPU-only minimisation**:
-   - `/sys`, `/dev/dri/card*`, display devices are not bound (covered by tests);
-   - `[gpu] select` stays a narrowing choice and explicit selections fail closed; `/dev/kfd` access is verified with
-     the user's primary/supplementary groups;
-   - network defaults remain `none`; `pasta` + `publish = PORT` is the loopback path;
-   - `[gpu] mode = amdgpu` + `[network] mode = host` is now a profile/validation error unless
-     `[gpu] allow_host_network = yes` is explicitly set.
-3. **Same-host profile defaults**:
-   - `seccomp = default`, `disable_userns = yes`, `--cap-drop ALL` unchanged;
-   - every GPU run warns trusted-code-only + unbounded VRAM; a host display alongside GPU also gets a warning;
-   - shipped GPU profiles keep display/clipboard/SSH off and use pasta loopback publishing.
-4. **Host prerequisites**: `doctor` now reports amdgpu driver / `/dev/kfd` / amdkfd visibility, per-device render-group
-   access, memlock + compaction sysctls, IOMMU status (informational for future VFIO), cgroup-limit backend availability
-   and the VRAM-limit limitation. Kernel/firmware/IOMMU update guidance is in `docs/PROFILE_REFERENCE.md` and
-   `docs/SAFETY.md`.
-
-Leave this mode available for trusted local use; it is the default fast path for Pyroclast/Strata because it avoids
-a VM.
-
-## Phase 3 — Narrow service exposure (done for loopback; Unix socket optional)
-
-- Current `publish` only binds loopback; no host network namespace.
-- Optional future: `publish = unix:/path` (or a session socket) for services that can speak HTTP over a Unix socket;
-  requires a small in-sandbox proxy because Pyroclast/Strata listen on TCP. Not needed for the current fix.
-- Never add `0.0.0.0`/LAN publishing implicitly; non-loopback publishing must be a separate explicit option with a
-  warning and authentication guidance.
-
-## Phase 4 — Real GPU isolation: microVM + VFIO passthrough
+## Goal: microVM + VFIO passthrough
 
 **This is the only design that removes the host's amdgpu/amdkfd kernel from the untrusted GPU workload's trust
 boundary.** Consumer RX 7900 XTX has no usable SR-IOV, so the entire card is passed through. Host desktop stays on
@@ -151,7 +78,7 @@ VFIO setup needs host root, but only for a narrow, explicit step:
   a shared filesystem implementation; safer is a read-only virtio-blk image or copied model files. No host home,
   no writeable host shares.
 - Guest networking: none by default. The model server listens on guest loopback; expose it only through a virtual
-  serial/vsock/Unix-socket bridge that holdfast starts and forwards to host `127.0.0.1` (reuse the Phase 1
+  serial/vsock/Unix-socket bridge that holdfast starts and forwards to host `127.0.0.1` (reuse the existing
   loopback-only policy; never host networking).
 
 ### VM profile / implementation shape
@@ -267,7 +194,7 @@ rolling/musl/glibc, kernel/module packaging and ROCm compatibility would add pin
   in the boundary; full IOMMU-group isolation is mandatory. Virtio-fs (if ever enabled) would add host `virtiofsd`
   parsing guest requests and is therefore opt-in, not the default.
 
-### Steps to implement Phase 4 (recorded; not started)
+### Steps to implement (not started)
 
 1. Add pinned Cloud Hypervisor artifact recipe (`data/recipe/cloud-hypervisor.profile`, SHA-256 verified, no
    unverified fallback) and the minimal Debian guest base artifact (kernel/initramfs/base rootfs/firmware).
@@ -283,10 +210,8 @@ rolling/musl/glibc, kernel/module packaging and ROCm compatibility would add pin
    function, no host `/dev/kfd`/network, loopback publish, kill/reset cleanup), docs/migration; keep direct `[gpu]`
    profiles as the explicit trusted fast path.
 
-## Suggested order
+### Suggested order
 
-1. Phase 1 network leak fix (done) + docs/tests.
-2. Phase 2 same-host hardening and clear warnings; keep trusted direct-GPU profiles (done).
-3. Build `cloud-hypervisor` pinned artifact and guest kernel/rootfs artifact; prove boot + VFIO passthrough on a
+1. Build `cloud-hypervisor` pinned artifact and guest kernel/rootfs artifact; prove boot + VFIO passthrough on a
    dedicated 7900 XTX with iGPU desktop.
-4. Add `mode = vm` profile path, loopback/vsock bridge, doctor checks, e2e; then document migration.
+2. Add `mode = vm` profile path, loopback/vsock bridge, doctor checks, e2e; then document migration.

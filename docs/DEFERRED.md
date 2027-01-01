@@ -66,7 +66,7 @@ checks (resize, Ctrl-C, mouse, exit) with `lazyvim` and `lazygit-dev`. Specific 
   every process in the sandbox can use GPU memory/queues, exhaust VRAM, or hang the selected GPU (and the host
   amdgpu/amdkfd kernel driver remains in the trust boundary). `[limits]` caps host memory/CPU/pids only; there is no
   portable cgroup VRAM controller, so holdfast does not offer a fake `vram` key. Use a dedicated card or the planned
-  microVM/VFIO path (`plans/enhanced-security.md`) if GPU access must be contained.
+  microVM/VFIO path (`plans/microvm-gpu.md`) if GPU access must be contained.
 - **Whitelisted binaries are a PATH allowlist, not an exec allowlist.** With `libs = full`, anything executable under
   `/usr/lib` can still be run by absolute path. `libs = minimal` narrows this; it does not prevent running a bound
   library directory's executables.

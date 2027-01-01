@@ -90,7 +90,8 @@ state temp files.
 
 ### 9. Stale data-layout references (Low) — fixed
 
-- `plans/enhanced-security.md`: `data/artifact/...` → `data/recipe/...`.
+- `plans/microvm-gpu.md` (split from `plans/enhanced-security.md`): completed phases removed and stale
+  `data/artifact/...` references changed to `data/recipe/...`.
 - `AGENTS.md`: old `data/dep`/`[deps]` guidance → `data/recipe`/`[recipes]`.
 - `src/cli/doctor.cpp`: data-root help now says `recipe/`.
 - `tests/test_main.cpp`: renamed stale `data/dep` test title to recipe-layer wording.
