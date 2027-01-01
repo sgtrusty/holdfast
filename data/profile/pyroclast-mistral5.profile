@@ -50,12 +50,13 @@ memlock = 64G
 
 [network]
 # The page (8090) and the model server's OpenAI API (8083, /v1) listen on 127.0.0.1 inside a private pasta namespace.
-# publish forwards the page to the host's 127.0.0.1:8090 and the API to 127.0.0.1:8083; expose = 8083 lets another
-# sandbox reach the API with `holdfast run opencode --bridge pyroclast-mistral5:8083` (only while this profile is
-# running). Do not point programs at 8090: that is the page server, which refuses non-page requests (HTTP 403).
+# publish forwards only the page to the host's 127.0.0.1:8090; expose = 8083 lets another sandbox reach the API with
+# `holdfast run opencode --bridge pyroclast-mistral5:8083` (only while this profile is running) without exposing the
+# API to host processes. Add 8083 to publish if you explicitly want host access to the API.
+# Do not point programs at 8090: that is the page server, which refuses non-page requests (HTTP 403).
 # No internet/LAN access and no host network namespace/abstract sockets are shared. The model is pre-provisioned by the
-# artifact, so the page needs no downloads. Start the model from the page first.
+# recipe artifact, so the page needs no downloads. Start the model from the page first.
 mode = pasta
 internet = no
-publish = 8090 8083
+publish = 8090
 expose = 8083

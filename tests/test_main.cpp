@@ -10,12 +10,20 @@
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #endif
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <thread>
 
 #include "cli/args.hpp"
 #include "cli/doctor.hpp"
@@ -64,6 +72,42 @@ static bool has_seq(const Strings& v, std::initializer_list<std::string> seq) {
         if (ok) return true;
     }
     return false;
+}
+
+static int bind_test_listener(int port) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    const int one = 1;
+    (void)::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(static_cast<uint16_t>(port));
+    if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 || ::listen(fd, 4) != 0) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int connect_test_loopback(int port) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(static_cast<uint16_t>(port));
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static std::string recv_some(int fd) {
+    char buf[64];
+    const ssize_t n = ::recv(fd, buf, sizeof buf, 0);
+    return n > 0 ? std::string(buf, static_cast<size_t>(n)) : std::string();
 }
 
 int main() {
@@ -179,6 +223,32 @@ int main() {
         THROWS(PolicyError, p.check_bind(u.home / ".local/share/holdfast/profiles", true));
         THROWS(PolicyError, p.check_bind("/usr/lib/x", true));                 // generated roots never allow system paths
         fs::remove_all(d);
+    });
+
+    test("policy: overridden HOLDFAST_HOME data/state roots are denied", [] {
+        char tmpl[] = "/tmp/hf-pol-home-XXXXXX";
+        std::string d = mkdtemp(tmpl);
+        const char* old_home = std::getenv("HOLDFAST_HOME");
+        const std::string keep_home = old_home ? old_home : "";
+        const bool had_home = old_home != nullptr;
+        setenv("HOLDFAST_HOME", (d + "/custom-state").c_str(), 1);
+        User u = fake_user(); u.home = d + "/home";
+        const Paths pth = make_paths(u, "t");
+        CHECK(canon(pth.data) == canon(d + "/custom-state"));
+        Policy p(u, {});
+        THROWS(PolicyError, p.check_bind(pth.state, true));                   // $STATE writable would let a sandbox forge bridge.live
+        THROWS(PolicyError, p.check_bind(pth.state / "bridge.live", true));
+        THROWS(PolicyError, p.check_bind(pth.state / "bridge.live", false));
+        THROWS(PolicyError, p.check_bind(pth.data / "profiles", false));
+        THROWS(PolicyError, p.check_bind(pth.run_root, false));
+        p.allow_ro(pth.state / "deps");
+        p.check_bind(pth.state / "deps/pkg/root", false);                     // generated read-only layer exception
+        THROWS(PolicyError, p.check_bind(pth.state / "deps/pkg/root", true));
+        p.allow_ro(pth.data / "artifacts");
+        p.check_bind(pth.data / "artifacts/tool", false);
+        if (had_home) setenv("HOLDFAST_HOME", keep_home.c_str(), 1); else unsetenv("HOLDFAST_HOME");
+        std::error_code ec;
+        fs::remove_all(d, ec);
     });
 
     test("policy: ancestor exposure is refused only when the denied path exists", [] {
@@ -753,7 +823,7 @@ int main() {
         fs::remove_all(d);
     });
 
-    test("data/dep: packages layer (diff over the userland)", [] {
+    test("recipe layer: packages layer (diff over the userland)", [] {
         char tmpl[] = "/tmp/hf-delta-XXXXXX";
         std::string d = mkdtemp(tmpl);
         const fs::path base = d + "/base", inst = d + "/inst", delta = d + "/delta";
@@ -950,7 +1020,7 @@ int main() {
         THROWS(ProfileError, resolve_profile_data(unlocked, {r.d}));
     });
 
-    test("bridge: expose live state, resolve only expose, fail closed, clean up", [] {
+    test("bridge: expose live state, guarded forwarding, fail closed, clean up", [] {
         char tmpl[] = "/tmp/hf-bridge-XXXXXX";
         CHECK(::mkdtemp(tmpl) != nullptr);
         const std::string d = tmpl;
@@ -963,32 +1033,104 @@ int main() {
         setenv("HOLDFAST_PROFILES", (d + "/profiles").c_str(), 1);
         User u = fake_user(); u.home = d + "/home"; u.runtime_dir = d + "/run";
         fs::create_directories(u.home);
+        fs::create_directories(d + "/profiles");
         write_file(d + "/profiles/target.profile",
                    "[profile]\nname=target\ncommand=sh\n[network]\nmode=pasta\nexpose = 8090 8080\n", 0644);
         Profile tp = load_profile_file(d + "/profiles/target.profile");
         Paths paths = make_paths(u, tp.name, "", "default");
         Profile src = parse_profile("[profile]\nname=src\ncommand=sh\n[network]\nmode=pasta\n", "src");
+        int target_host_port = 0;
+        std::unique_ptr<BridgeGuards> guards;
         {
             BridgeExpose ex(paths, tp);
             CHECK(ex.mappings().size() == 2 && ex.mappings()[0].second == 8090 && ex.mappings()[1].second == 8080);
             CHECK(ex.mappings()[0].first != ex.mappings()[0].second && ex.mappings()[0].first != ex.mappings()[1].first);
-            CHECK(fs::exists(bridge_live_path(paths)));
+            target_host_port = ex.mappings()[0].first;
+            // Stand in for pasta's target-side listeners; the state is published only once both are listening and
+            // owned by this process tree.
+            const int l0 = bind_test_listener(ex.mappings()[0].first);
+            const int l1 = bind_test_listener(ex.mappings()[1].first);
+            CHECK(l0 >= 0 && l1 >= 0);
+            bool published = false;
+            for (int i = 0; i < 200 && !published; ++i) {
+                published = fs::exists(bridge_live_path(paths));
+                if (!published) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            CHECK(published);
             bool second_refused = false;
             try { BridgeExpose dup(paths, tp); } catch (const Error&) { second_refused = true; }
             CHECK(second_refused);                                                    // one live expose owner per instance
-            const auto m = resolve_bridges({"target:8090"}, u, src);
-            CHECK(m.size() == 1 && m[0].first == 8090 && m[0].second == ex.mappings()[0].first);
-            THROWS(Error, resolve_bridges({"target:9999"}, u, src));                   // not exposed -> fail closed
+            guards = std::make_unique<BridgeGuards>(Strings{"target:8090"}, u, src);
+            const auto& m = guards->mappings();
+            CHECK(m.size() == 1 && m[0].first == 8090 && m[0].second != target_host_port);
+            THROWS(Error, BridgeGuards({"target:9999"}, u, src));                      // not exposed -> fail closed
             Profile conflict = parse_profile("[profile]\nname=src\ncommand=sh\n[network]\nmode=pasta\nconnect_ports=8090\n", "src");
-            THROWS(Error, resolve_bridges({"target:8090"}, u, conflict));              // source port conflict
-            THROWS(Error, resolve_bridges({"target:8090", "target:8090"}, u, src));    // duplicate bridge local port
+            THROWS(Error, BridgeGuards({"target:8090"}, u, conflict));                 // source port conflict
+            THROWS(Error, BridgeGuards({"target:8090", "target:8090"}, u, src));       // duplicate bridge local port
+            std::atomic<bool> echoed{false};
+            std::thread echo([l0, &echoed] {
+                pollfd pf{l0, POLLIN, 0};
+                if (::poll(&pf, 1, 2000) > 0) {
+                    const int c = ::accept(l0, nullptr, nullptr);
+                    if (c >= 0) {
+                        char buf[64];
+                        const ssize_t n = ::recv(c, buf, sizeof buf, 0);
+                        if (n == 4 && std::string(buf, 4) == "ping") {
+                            (void)::send(c, "pong", 4, MSG_NOSIGNAL);
+                            echoed.store(true);
+                        }
+                        ::close(c);
+                    }
+                }
+            });
+            const int cfd = connect_test_loopback(m[0].second);
+            CHECK(cfd >= 0);
+            if (cfd >= 0) {
+                CHECK(::send(cfd, "ping", 4, MSG_NOSIGNAL) == 4);
+                CHECK(recv_some(cfd) == "pong");
+                ::close(cfd);
+            }
+            echo.join();
+            CHECK(echoed.load());
+            ::close(l0);
+            ::close(l1);
         }
         CHECK(!fs::exists(bridge_live_path(paths)));                                   // RAII removed it
-        THROWS(Error, resolve_bridges({"target:8090"}, u, src));                       // target gone
-        // A stale file without the live lock must never grant access.
+        CHECK(fs::exists(paths.state / "bridge.lock"));                                // persistent owner lock stays
+        CHECK(guards != nullptr);                                                      // source guard outlives target
+        // Rebind the old target port to an unrelated service. The still-running source guard must reject instead of
+        // forwarding to the reused port (its own host listener stays bound for the whole source run).
+        const int evil = bind_test_listener(target_host_port);
+        CHECK(evil >= 0);
+        std::atomic<bool> evil_accepted{false};
+        std::thread evil_th([evil, &evil_accepted] {
+            pollfd pf{evil, POLLIN, 0};
+            if (evil > 0 && ::poll(&pf, 1, 1500) > 0) {
+                const int c = ::accept(evil, nullptr, nullptr);
+                if (c >= 0) {
+                    evil_accepted.store(true);
+                    (void)::send(c, "evil", 4, MSG_NOSIGNAL);
+                    ::close(c);
+                }
+            }
+        });
+        const int guarded_port = guards->mappings()[0].second;
+        const int cfd = connect_test_loopback(guarded_port);
+        if (cfd >= 0) {
+            CHECK(recv_some(cfd).empty());                                              // closed, never "evil"
+            ::close(cfd);
+        }
+        evil_th.join();
+        CHECK(!evil_accepted.load());
+        if (evil >= 0) ::close(evil);
+        guards.reset();
+        CHECK(connect_test_loopback(guarded_port) < 0);                                 // guard listener gone too
+        THROWS(Error, BridgeGuards({"target:8090"}, u, src));                          // target gone
+        // A stale file without the live owner lock must never grant access.
         write_file(bridge_live_path(paths),
-                   "holdfast-bridge-v1\nprofile=target\ninstance=default\npid=1\nport=8090 12345\n", 0600);
-        THROWS(Error, resolve_bridges({"target:8090"}, u, src));
+                   "holdfast-bridge-v2\nprofile=target\ninstance=default\npid=1\ngeneration=0123456789abcdef\n"
+                   "port=8090 12345 1\n", 0600);
+        THROWS(Error, BridgeGuards({"target:8090"}, u, src));
         if (had_home) setenv("HOLDFAST_HOME", keep_home.c_str(), 1); else unsetenv("HOLDFAST_HOME");
         if (had_profiles) setenv("HOLDFAST_PROFILES", keep_profiles.c_str(), 1); else unsetenv("HOLDFAST_PROFILES");
         std::error_code ec;
@@ -1012,12 +1154,15 @@ int main() {
         CHECK((pub.net_publish_ports == std::vector<int>{8090, 8080}) && pub.net_connect_ports.empty());
         Profile ex = parse_profile(head + "mode=pasta\ninternet = no\nexpose = 8090 8090 8080\n", "t");
         CHECK((ex.net_expose_ports == std::vector<int>{8090, 8080}) && ex.net_publish_ports.empty());
+        Profile pubex = parse_profile(head + "mode=pasta\npublish=8090\nexpose=8090\n", "t");
+        CHECK((pubex.net_publish_ports == std::vector<int>{8090}) && (pubex.net_expose_ports == std::vector<int>{8090}));
         for (const char* bad : {"allow=*.github.com", "allow=10.0.0.1", "allow=github.com:22", "allow=localhost", "allow=any", "lan=maybe", "allow=github.com\nlan=yes", "ports=22",
                                 "ports=0", "ports=65536", "ports=https", "ports=", "connect_ports=", "connect_ports=0", "connect_ports=65536",
                                 "connect_ports=postgres", "connect_ports=:R", "connect_ports=55432:", "connect_ports=55432:W",
                                 "connect_ports=55432:RW", "connect_ports=55432:x", "connect_ports=55432:R:R",
                                 "publish=", "publish=0", "publish=65536", "publish=8080:8080", "publish=127.0.0.1:8080",
                                 "expose=", "expose=0", "expose=65536", "expose=8080:8080", "expose=127.0.0.1:8080",
+                                "connect_ports=8090\npublish=8090", "connect_ports=8090\nexpose=8090",
                                 "internet=maybe", "internet=no\nlan=yes", "internet=no\nallow=github.com"})
             THROWS(ProfileError, parse_profile(head + "mode=pasta\n" + bad + "\n", "t"));
         THROWS(ProfileError, parse_profile(head + "mode=host\nallow=github.com\n", "t"));

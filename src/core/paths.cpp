@@ -182,6 +182,11 @@ Policy::Policy(const User& u, const Strings& extra) : user_(u) {
         ".config/keepassxc", ".config/doctl", ".bash_history", ".zsh_history",
     };
     for (auto r : home_rel) deny_.push_back(canon(h / r));
+    // HOLDFAST_HOME can move the data/state tree anywhere; deny the resolved roots, not only the default home path.
+    // Generated deps/artifacts are still readable through allow_ro() (explicit, internal-only exemptions).
+    const Paths layout = make_paths(u, "x");
+    deny_.push_back(canon(layout.data));
+    deny_.push_back(canon(layout.run_root));
     const char* abs[] = {
         "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d", "/etc/ssh",
         "/root", "/boot", "/var/run/docker.sock", "/run/docker.sock",

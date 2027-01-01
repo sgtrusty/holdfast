@@ -296,7 +296,7 @@ int run_profile(Profile p, RunOptions o) {
                         "or this instance is excluded by [gpu] instances)"));
     validate_profile(p, !o.command.empty());
     Prepared pr = prepare(p, o);
-    const std::vector<std::pair<int, int>> bridge_map = resolve_bridges(o.bridges, pr.user, p);
+    BridgeGuards bridge_guards(o.bridges, pr.user, p);
     const HostConfig host_cfg = load_host_config(pr.user.home);
     ResourceLimits effective_limits = p.limits;
     // Internal artifact/dep builds are not the profile's sandbox and must never prompt or require memlock.
@@ -600,14 +600,15 @@ int run_profile(Profile p, RunOptions o) {
         bridge_expose = std::make_unique<BridgeExpose>(pr.paths, p);
         expose_map = bridge_expose->mappings();
         for (const auto& [host_port, target_port] : expose_map)
-            log::info(cat("net: expose ", target_port, " for bridges at host 127.0.0.1:", host_port));
+            log::info(cat("net: expose ", target_port, " for bridges at host 127.0.0.1:", host_port,
+                          " (published once the sandbox listener is ready)"));
     }
     if (p.clipboard_out)
         cb = std::make_unique<ClipboardBridge>(pr.user, sd.path / "clip", p.clipboard_sanitize,
             p.clipboard_image ? std::optional<ImageServe>(ImageServe{sd.path / "clipreq", sd.path / "clipimg"}) : std::nullopt);
 
     Strings launch = launcher_argv(pr.bwrap, sd.path, plan.b, plan.seccomp, nft, rules);
-    if (c.pasta) launch = pasta_argv(pasta, launch, p.net_connect_ports, p.net_publish_ports, bridge_map, expose_map);
+    if (c.pasta) launch = pasta_argv(pasta, launch, p.net_connect_ports, p.net_publish_ports, bridge_guards.mappings(), expose_map);
     const bool escalated = memlock_mode == MemlockMode::Escalated;
     const bool sudo_escalated = escalated && !is_root();
     Strings full;

@@ -110,7 +110,7 @@ int doctor() {
             std::printf("  %-24s %s%s%s\n", first ? "data files (first wins)" : "", exists ? "" : st.y, r.c_str(), exists ? "" : st.r);
             first = false;
         }
-        std::printf("  %-24s %s(yellow = not there; put your own profile/, lib/, os/, dep/ in any of them)%s\n", "", st.y, st.r);
+        std::printf("  %-24s %s(yellow = not there; put your own profile/, lib/, os/, recipe/ in any of them)%s\n", "", st.y, st.r);
     } catch (const Error&) {}
 
     head("REQUIRED");

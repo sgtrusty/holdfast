@@ -114,14 +114,21 @@ addresses/wildcards). The port has no authentication of its own: every local hos
 
 `expose = PORT …` (pasta only) opts the sandbox in to **bridge** access from another holdfast sandbox:
 `holdfast run SOURCE --bridge TARGET[@INSTANCE]:PORT` lets SOURCE reach `127.0.0.1:PORT` inside TARGET on the same
-port. While TARGET runs, each exposed port is forwarded to a random host-loopback endpoint recorded in its private
-`<state>/bridge.live` file (locked for the target's lifetime); SOURCE's pasta gets `-T PORT:HOSTPORT` and nothing is
-published from SOURCE. Only `expose` grants bridge access — `publish` remains host-facing and does **not** allow a
-bridge. The target must be running and still exposing that port; otherwise `--bridge` fails closed (stale state or an
-unrelated host service on the same port is never used). Both ends disappear with their processes and the lock file is
-removed by RAII. Residual risk: the random host-loopback endpoint is still reachable by other processes of the same
-user while the target runs (like `publish`); it is not a hard host boundary. `--bridge` needs pasta networking on the
-source and cannot combine with a conflicting source `connect_ports`/`publish`/`expose` port.
+port. TARGET holds a persistent owner lock for its lifetime and publishes `<state>/bridge.live` atomically only after
+each exposed host-loopback endpoint is a listening socket owned by its process tree. State carries a random generation
+token tied to a generation-specific lease file and the verified listener inode. SOURCE's `--bridge` keeps a source-side
+guard listener bound for its whole run and only proxies to the target endpoint while that exact generation lease and
+listener inode still match; when TARGET exits, the guard keeps its own host port and rejects further connections, so a
+reused target port can never reach another service. Only `expose` grants bridge access — `publish` remains host-facing
+and does **not** allow a bridge. A stale state file, a restarting target, or a port grabbed by another process never
+grants access. TARGET's live state and generation lease are removed by RAII; the persistent lock file itself stays and
+is never unlinked. Residual risk: while TARGET runs, its random host-loopback endpoint, and while SOURCE runs its
+random guard listener, are unauthenticated TCP listeners reachable by **any local process** that can guess/observe the
+port (not only processes of the same user), so they are not a hard host boundary. `--bridge` needs pasta networking on
+the source and cannot combine with a conflicting
+source `connect_ports`/`publish`/`expose` port. `connect_ports` on TARGET also cannot share a port with `publish` or
+`expose` (pasta's namespace-side `-T` forward would collide with the sandbox listener); `publish` + `expose` on the
+same port is allowed when both paths are intended.
 
 Dep recipes get the default (internet, no LAN). Userland setup (rootfs download, `apk`/`apt-get`) is not filtered yet.
 

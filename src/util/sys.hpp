@@ -61,6 +61,9 @@ void sudo_keepalive_stop();
 std::optional<fs::path> which(const std::string& name, const std::string& path_env = "");
 std::string read_file(const fs::path& p, size_t max_bytes = 1u << 20);
 void write_file(const fs::path& p, const std::string& data, mode_t mode = 0600);
+// Give a file created while running as root on behalf of SUDO_USER to that user. No-op for normal users; throws on
+// ownership failure so callers never silently leave a file unreadable by the sandbox user.
+void own_fd(int fd);
 void make_private_dir(const fs::path& p);       // mkdir -p, 0700 on created leaves
 // Like make_private_dir, but for dirs holding launcher input (bwrap.args): the leaf must be a real
 // directory (not a symlink) owned by us / the sudo user, and is forced to 0700, else throws.

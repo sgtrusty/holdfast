@@ -411,6 +411,16 @@ Profile parse_profile(const std::string& text, const std::string& o) {
         throw ProfileError(o + ": [network] publish = PORT needs mode = pasta (it forwards host 127.0.0.1:PORT to sandbox 127.0.0.1:PORT only)");
     if (!p.net_expose_ports.empty() && p.net != NetMode::Pasta)
         throw ProfileError(o + ": [network] expose = PORT needs mode = pasta (bridge endpoints use private pasta loopback forwards)");
+    // Pasta -T installs a namespace-side TCP forward on the same port; combining it with a host->sandbox forward on
+    // that port makes the sandbox server and the bridge/publish listener collide while still advertising the port.
+    for (int port : p.net_connect_ports) {
+        if (std::find(p.net_publish_ports.begin(), p.net_publish_ports.end(), port) != p.net_publish_ports.end())
+            throw ProfileError(o + ": [network] connect_ports = " + std::to_string(port) +
+                               " conflicts with publish = " + std::to_string(port) + " (same sandbox loopback port)");
+        if (std::find(p.net_expose_ports.begin(), p.net_expose_ports.end(), port) != p.net_expose_ports.end())
+            throw ProfileError(o + ": [network] connect_ports = " + std::to_string(port) +
+                               " conflicts with expose = " + std::to_string(port) + " (same sandbox loopback port)");
+    }
     return p;
 }
 

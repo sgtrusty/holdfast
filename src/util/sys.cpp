@@ -266,6 +266,12 @@ std::string read_file(const fs::path& p, size_t max_bytes) {
     return out;
 }
 
+void own_fd(int fd) {
+    if (geteuid() != 0 || g_own_uid == static_cast<uid_t>(-1)) return;
+    if (::fchown(fd, g_own_uid, g_own_gid) != 0)
+        throw Error(cat("cannot give file to user ", g_own_uid, ": ", std::strerror(errno)));
+}
+
 void write_file(const fs::path& p, const std::string& data, mode_t mode) {
     int fd = open(p.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, mode);
     if (fd < 0) throw Error(cat("cannot write ", p.string(), ": ", std::strerror(errno)));

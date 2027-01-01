@@ -113,7 +113,7 @@ Evaluated options (Linux x86_64, KVM, VFIO GPU):
 | gVisor/user-space kernel | Apache-2.0 | no GPU driver support | syscall shim does not isolate host amdgpu | Reject |
 
 Recommendation: **vendor Cloud Hypervisor as a pinned static artifact, not as source in git and not as a committed
-binary**. Add `data/artifact/cloud-hypervisor.profile` that downloads the pinned release binary, verifies a pinned
+binary**. Add `data/recipe/cloud-hypervisor.profile` that downloads the pinned release binary, verifies a pinned
 SHA-256, and publishes it under `<data>/artifacts/cloud-hypervisor/`. Reasons:
 
 - Cloud Hypervisor is permissively licensed and the x86_64 static binary is only ~7.7 MB; source contains many Rust
@@ -144,7 +144,7 @@ VFIO setup needs host root, but only for a narrow, explicit step:
 
 ### Guest image and artifacts
 
-- `data/artifact/guest-linux-...`: guest kernel + initramfs/minimal rootfs with the needed AMD firmware, `amdgpu`/
+- `data/recipe/guest-linux-...profile`: guest kernel + initramfs/minimal rootfs with the needed AMD firmware, `amdgpu`/
   `amdkfd`, ROCm userspace, and the workload (Pyroclast or Strata). Built in a sandbox from pinned sources/packages;
   no host Python/Rust/ROCm build tooling.
 - Model files: mounted read-only into the guest as a block device or virtio-fs/9p **only** if the threat model accepts
@@ -163,7 +163,7 @@ Proposed schema (names to settle during implementation):
 mode = vm                     # or [gpu] isolation = vm; VM profiles are their own launch path
 command = ...                 # command inside the guest (or artifact-defined service)
 [artifact]
-# guest kernel/rootfs and workload image (data/artifact/...)
+# guest kernel/rootfs and workload image (data/recipe/...)
 [gpu]
 mode = amdgpu                 # selects the host PCI function(s) to pass through
 # maybe pci = 0000:03:00.0  or use host GPU preference/select
@@ -269,7 +269,7 @@ rolling/musl/glibc, kernel/module packaging and ROCm compatibility would add pin
 
 ### Steps to implement Phase 4 (recorded; not started)
 
-1. Add pinned Cloud Hypervisor artifact recipe (`data/artifact/cloud-hypervisor.profile`, SHA-256 verified, no
+1. Add pinned Cloud Hypervisor artifact recipe (`data/recipe/cloud-hypervisor.profile`, SHA-256 verified, no
    unverified fallback) and the minimal Debian guest base artifact (kernel/initramfs/base rootfs/firmware).
 2. Add guest payload image build (runtime/ROCm squashfs/EROFS + model image) in the read-only `/artifacts/...` layout;
    prove a headless guest boots with no GPU passed through and only read-only payload inputs.
