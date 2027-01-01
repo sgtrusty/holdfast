@@ -1361,9 +1361,10 @@ int main() {
             if (child == 0) {                                                         // as pasta: bind, then go non-dumpable
                 (void)::prctl(PR_SET_DUMPABLE, 0);
                 const int fd = bind_test_listener(ex.mappings()[0].first);
-                (void)!::write(ready[1], fd >= 0 ? "y" : "n", 1);
+                if (fd < 0 || ::write(ready[1], "y", 1) != 1) ::_exit(1);
                 for (;;) ::pause();
             }
+            ::close(ready[1]);                                                        // a failed child reads as EOF
             char ok = 'n';
             CHECK(::read(ready[0], &ok, 1) == 1 && ok == 'y');
             bool published = false;
@@ -1373,7 +1374,7 @@ int main() {
             }
             ::kill(child, SIGKILL);
             ::waitpid(child, nullptr, 0);
-            ::close(ready[0]); ::close(ready[1]);
+            ::close(ready[0]);
             return published;
         };
         CHECK(publishes(::getuid(), 300));

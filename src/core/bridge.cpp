@@ -169,7 +169,7 @@ int pick_guard_listener(std::set<int>& exclude) {
         }
         const int port = static_cast<int>(ntohs(a.sin_port));
         if (port >= 1 && exclude.find(port) == exclude.end()) {
-            if (::listen(fd, 16) != 0) {
+            if (::listen(fd, SOMAXCONN) != 0) {
                 const int e = errno;
                 ::close(fd);
                 throw Error(cat("cannot listen on the bridge guard endpoint: ", std::strerror(e)));
@@ -413,15 +413,6 @@ public:
         std::set<int> local_exclude = exclude;
         listen_fd_ = pick_guard_listener(local_exclude);
         for (int p : local_exclude) exclude.insert(p);
-        int pfd[2] = {-1, -1};
-        if (::pipe2(pfd, O_CLOEXEC | O_NONBLOCK) != 0) {
-            const int e = errno;
-            ::close(listen_fd_);
-            listen_fd_ = -1;
-            throw Error(cat("cannot create the bridge guard wake pipe: ", std::strerror(e)));
-        }
-        wake_r_ = pfd[0];
-        wake_w_ = pfd[1];
         sockaddr_in a{};
         a.sin_family = AF_INET;
         a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -442,13 +433,10 @@ public:
 
     ~GuardEndpoint() {
         stop_.store(true);
-        if (wake_w_ >= 0) {
-            const char byte = 1;
-            (void)::write(wake_w_, &byte, 1);
-        }
+        ::shutdown(listen_fd_, SHUT_RDWR);        // wakes the accept thread's poll(), which then sees stop_
         if (accept_thread_.joinable()) accept_thread_.join();
         for (auto& w : workers_) if (w.thread.joinable()) w.thread.join();
-        for (int fd : {listen_fd_, wake_r_, wake_w_, lease_fd_})
+        for (int fd : {listen_fd_, lease_fd_})
             if (fd >= 0) ::close(fd);
     }
 
@@ -459,9 +447,8 @@ public:
 private:
     void cleanup() {
         // The lease fd stays with the caller until construction succeeds; it owns and closes it on failure.
-        for (int fd : {listen_fd_, wake_r_, wake_w_})
-            if (fd >= 0) ::close(fd);
-        listen_fd_ = wake_r_ = wake_w_ = -1;
+        if (listen_fd_ >= 0) ::close(listen_fd_);
+        listen_fd_ = -1;
         port_ = 0;
     }
 
@@ -508,14 +495,14 @@ private:
 
     void accept_loop() {
         while (!stop_.load()) {
-            pollfd fds[2] = {{listen_fd_, POLLIN, 0}, {wake_r_, POLLIN, 0}};
-            const int n = ::poll(fds, 2, -1);
+            pollfd pf{listen_fd_, POLLIN, 0};
+            const int n = ::poll(&pf, 1, -1);
             if (n < 0) {
                 if (errno == EINTR) continue;
                 break;
             }
-            if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) break;
-            if (fds[0].revents & (POLLIN | POLLERR | POLLHUP)) {
+            if (stop_.load()) break;
+            if (pf.revents & (POLLIN | POLLERR | POLLHUP)) {
                 const int cfd = ::accept4(listen_fd_, nullptr, nullptr, SOCK_CLOEXEC);
                 if (cfd < 0) {
                     if (errno == EMFILE || errno == ENFILE) std::this_thread::sleep_for(std::chrono::milliseconds(50));   // it stays pending: no busy loop
@@ -611,8 +598,6 @@ private:
     int target_host_port_ = 0;
     unsigned long long target_inode_ = 0;
     int listen_fd_ = -1;
-    int wake_r_ = -1;
-    int wake_w_ = -1;
     int port_ = 0;
     std::atomic<bool> stop_{false};
     std::mutex lease_mu_;
