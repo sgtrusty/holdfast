@@ -79,10 +79,15 @@ bool BwrapVersion::at_least(int a, int b, int c) const {
     return patch >= c;
 }
 
+std::string to_string(const BwrapVersion& v) { return cat(v.major, ".", v.minor, ".", v.patch); }
+
+bool bwrap_supported(const BwrapVersion& v) { return v.at_least(kMinBwrap.major, kMinBwrap.minor, kMinBwrap.patch); }
+
 void require_bwrap(const BwrapVersion& v) {
-    if (!v.at_least(0, 11, 0))
-        throw Error(cat("holdfast needs bubblewrap 0.11.0 or newer, found ", v.major, ".", v.minor, ".", v.patch,
-                        ": upgrade the bubblewrap package"));
+    if (!bwrap_supported(v))
+        throw Error(cat("holdfast needs bubblewrap ", to_string(kMinBwrap), " or newer, found ", to_string(v),
+                        ": older versions can follow a symlink out of the sandbox while setting it up (GHSA-pxhw-h44j-8pfx). "
+                        "Upgrade the bubblewrap package"));
 }
 
 BwrapVersion bwrap_version(const fs::path& bwrap) {

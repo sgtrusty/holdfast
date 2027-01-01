@@ -184,7 +184,7 @@ The last rows are the complete list of differences (`local_recipe_profile()` in 
   userns-root, pasta; never host root or the shared rootfs), then keeps only what changed as an overlayfs upper layer
   under `<data>/profiles/<name>/instances/<instance>/deps/<recipe>/root/` (new/changed entries plus whiteouts for
   removals). It is stacked read-only over the shared userland with `bwrap --ro-overlay`; several layers stack in
-  `[recipes] use` order, later ones winning. This needs bubblewrap 0.11.0+ and Linux 5.11+. The stamp also covers the OS
+  `[recipes] use` order, later ones winning. This needs Linux 5.11+. The stamp also covers the OS
   spec and layer format. `packages = ...` and `[build] run = ...` are mutually exclusive, and `packages` requires
   `[network] mode = pasta`. Special files and changes outside `bin sbin lib lib64 usr etc var opt srv` are refused;
   put those packages in `data/os` instead.

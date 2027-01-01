@@ -27,7 +27,9 @@ Terminal and end-to-end checks: `sh tests/e2e.sh ./bin/holdfast`, `sh tests/e2e_
 ## Requirements
 
 - Linux, a C++20 compiler, `premake5` (any recent 5.x), `make`, `predep`.
-- `bwrap` 0.11.0 or newer, not installed setuid (`packages` deps are stacked with overlayfs).
+- `bwrap` 0.12.0 or newer. Older versions can follow a symlink out of the sandbox while setting it up
+  ([GHSA-pxhw-h44j-8pfx](https://github.com/containers/bubblewrap/security/advisories/GHSA-pxhw-h44j-8pfx)), so holdfast
+  refuses them. If your distribution ships an older one, install a newer bubblewrap first.
 - `libseccomp` headers (`libseccomp-dev` / `libseccomp-devel`) for the default seccomp filter. `HOLDFAST_SECCOMP=OFF`
   builds without it; profiles must then say `seccomp = none`.
 - No other third-party C++ libraries.

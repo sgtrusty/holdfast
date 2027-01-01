@@ -15,6 +15,9 @@ checks (resize, Ctrl-C, mouse, exit) with `lazyvim` and `lazygit-dev`. Specific 
 - seccomp: example profiles that use a browser (`librewolf-vpn`) have not been checked against the default denylist.
 - the terminal filter may drop a sequence some program legitimately needs; widen the allowlist in `src/ui/termfilter.cpp`
   only after checking the reply/side effects of that sequence.
+- `--bridge` / `expose` against a real pasta: the tests stand in for it with a listener that hides itself the same way.
+- `predep install` putting the man page and shell completions under `/usr/local/share`, and `predep uninstall` removing them.
+- a rebuild of the three pyroclast recipes with their pinned hashes, and `--gpu` on a real card.
 
 ## Terminal
 
@@ -151,7 +154,15 @@ joined later with public addresses is not covered. Userland setup (rootfs downlo
 Untested: the nft filter has only been unit-tested as text. It still needs a real run with `pasta` and `bwrap`,
 including that pasta's child may load nftables rules on the host kernel (it fails closed if not).
 
+## Recipes: what is not pinned
+
+- `qwen4-35b-a3b` (Strata) installs unpinned Python packages (torch, transformers, ...), so a rebuild can bring in code nobody
+  checked. Pinning needs one `pip-compile --generate-hashes` run on a machine with Python.
+- The ROCm wheel hashes in `data/recipe/pyroclast/rocm-requirements.txt` were computed by us, because AMD publishes none: they
+  prove "unchanged since 2027-01-01", not origin.
+- `opencode` follows the latest release on purpose: a forced rebuild is how it is upgraded.
+
 ## Roadmap items still open
 
 nftables backend, Wayland socket passthrough with security-context, TOML profiles,
-overlayfs bundles (bwrap >= 0.11), a CI pipeline that runs `predep check` / `predep e2e` (those stages are commented out in `predep.toml` for now).
+overlayfs bundles, a CI pipeline that runs `predep check` / `predep e2e` (those stages are commented out in `predep.toml` for now).

@@ -10,7 +10,12 @@ namespace hf {
 fs::path find_bwrap();                       // throws if missing
 struct BwrapVersion { int major = 0, minor = 0, patch = 0; bool at_least(int a, int b, int c) const; };
 BwrapVersion bwrap_version(const fs::path& bwrap);
-void require_bwrap(const BwrapVersion& v);   // throws below the minimum (0.11.0: overlayfs for package layers)
+// 0.12.0 looks symlinks in mount points up inside the new sandbox (GHSA-pxhw-h44j-8pfx). Before it, a symlink that another
+// run of the same instance put in the shared $HOME at the right moment could make bwrap create files on the host.
+inline constexpr BwrapVersion kMinBwrap{0, 12, 0};
+std::string to_string(const BwrapVersion& v);
+bool bwrap_supported(const BwrapVersion& v);
+void require_bwrap(const BwrapVersion& v);   // throws below kMinBwrap
 
 // Writes the NUL-separated args file (0600, in the private session dir) and returns the
 // argv of a tiny fixed trampoline that opens it as fd 3 (and seccomp as fd 4) and execs

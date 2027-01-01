@@ -877,10 +877,11 @@ int main() {
         fs::remove_all(d);
     });
 
-    test("bwrap: the minimum version is 0.11.0", [] {
-        THROWS(Error, require_bwrap(BwrapVersion{0, 9, 0}));
+    test("bwrap: the minimum version is 0.12.0", [] {
+        THROWS(Error, require_bwrap(BwrapVersion{0, 11, 2}));                  // follows symlinks out of the sandbox
         THROWS(Error, require_bwrap(BwrapVersion{}));                          // unparsable: fail closed
-        require_bwrap(BwrapVersion{0, 11, 0});
+        require_bwrap(BwrapVersion{0, 12, 0});
+        require_bwrap(BwrapVersion{0, 13, 1});
     });
 
     test("data files: host detection and OS matching", [] {

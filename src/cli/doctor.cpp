@@ -120,9 +120,9 @@ int doctor() {
         ++bad;
     } else {
         const BwrapVersion v = bwrap_version(*bw);
-        const std::string found = cat(v.major, ".", v.minor, ".", v.patch, "  ", bw->string());
-        if (v.at_least(0, 11, 0)) row(" ok ", st.g, "bwrap", found);
-        else { row("FAIL", st.x, "bwrap", found + ": holdfast needs 0.11.0 or newer"); ++bad; }
+        const std::string found = cat(to_string(v), "  ", bw->string());
+        if (bwrap_supported(v)) row(" ok ", st.g, "bwrap", found);
+        else { row("FAIL", st.x, "bwrap", cat(found, ": holdfast needs ", to_string(kMinBwrap), " or newer")); ++bad; }
         const auto r = run({bw->string(), "--unshare-user", "--ro-bind", "/", "/", "true"}, true);
         if (r.ok()) {
             row(" ok ", st.g, "user namespaces", "unprivileged");
