@@ -214,6 +214,17 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                         p.net_publish_ports.push_back(port);
                 }
             }
+            else if (k == "expose") {
+                const Strings words = split_ws(v);
+                if (words.empty()) bad(l, o, "expected at least one TCP port (bridge access to sandbox 127.0.0.1:PORT)");
+                for (const auto& w : words) {
+                    if (w.size() > 5 || w.find_first_not_of("0123456789") != std::string::npos || std::stoi(w) < 1 || std::stoi(w) > 65535)
+                        bad(l, o, "expected TCP ports 1..65535");
+                    const int port = std::stoi(w);
+                    if (std::find(p.net_expose_ports.begin(), p.net_expose_ports.end(), port) == p.net_expose_ports.end())
+                        p.net_expose_ports.push_back(port);
+                }
+            }
             else if (k == "wg_conf") p.wg_conf = v;
             else if (k == "ns_name") p.ns_name = v;
             else if (k == "verify") p.net_verify = as_bool(l, o);
@@ -398,6 +409,8 @@ Profile parse_profile(const std::string& text, const std::string& o) {
         throw ProfileError(o + ": [network] connect_ports only works with mode = pasta (or none, for --net=pasta)");
     if (!p.net_publish_ports.empty() && p.net != NetMode::Pasta)
         throw ProfileError(o + ": [network] publish = PORT needs mode = pasta (it forwards host 127.0.0.1:PORT to sandbox 127.0.0.1:PORT only)");
+    if (!p.net_expose_ports.empty() && p.net != NetMode::Pasta)
+        throw ProfileError(o + ": [network] expose = PORT needs mode = pasta (bridge endpoints use private pasta loopback forwards)");
     return p;
 }
 

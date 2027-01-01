@@ -113,6 +113,7 @@ struct Profile {
     std::vector<int> net_ports = {443};   // [network] ports: TCP ports open to the allowed hosts
     std::vector<int> net_connect_ports;   // [network] connect_ports (pasta): outbound TCP ports on host 127.0.0.1 (PORT[:R])
     std::vector<int> net_publish_ports;   // [network] publish (pasta): host 127.0.0.1:PORT -> sandbox 127.0.0.1:PORT
+    std::vector<int> net_expose_ports;    // [network] expose (pasta): loopback ports other sandboxes may reach via --bridge
     std::string wg_conf, ns_name;
     bool net_verify = true;
     int subnet_octet = 0;          // 0 => derived from ns name

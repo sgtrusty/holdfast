@@ -22,6 +22,7 @@
 #include "util/style.hpp"
 #include "core/desktop.hpp"
 #include "core/artifact.hpp"
+#include "core/bridge.hpp"
 #include "core/config.hpp"
 #include "core/gpu.hpp"
 #include "core/plan.hpp"
@@ -949,6 +950,51 @@ int main() {
         THROWS(ProfileError, resolve_profile_data(unlocked, {r.d}));
     });
 
+    test("bridge: expose live state, resolve only expose, fail closed, clean up", [] {
+        char tmpl[] = "/tmp/hf-bridge-XXXXXX";
+        CHECK(::mkdtemp(tmpl) != nullptr);
+        const std::string d = tmpl;
+        const char* old_home = std::getenv("HOLDFAST_HOME");
+        const char* old_profiles = std::getenv("HOLDFAST_PROFILES");
+        const std::string keep_home = old_home ? old_home : "";
+        const std::string keep_profiles = old_profiles ? old_profiles : "";
+        const bool had_home = old_home != nullptr, had_profiles = old_profiles != nullptr;
+        setenv("HOLDFAST_HOME", (d + "/data").c_str(), 1);
+        setenv("HOLDFAST_PROFILES", (d + "/profiles").c_str(), 1);
+        User u = fake_user(); u.home = d + "/home"; u.runtime_dir = d + "/run";
+        fs::create_directories(u.home);
+        write_file(d + "/profiles/target.profile",
+                   "[profile]\nname=target\ncommand=sh\n[network]\nmode=pasta\nexpose = 8090 8080\n", 0644);
+        Profile tp = load_profile_file(d + "/profiles/target.profile");
+        Paths paths = make_paths(u, tp.name, "", "default");
+        Profile src = parse_profile("[profile]\nname=src\ncommand=sh\n[network]\nmode=pasta\n", "src");
+        {
+            BridgeExpose ex(paths, tp);
+            CHECK(ex.mappings().size() == 2 && ex.mappings()[0].second == 8090 && ex.mappings()[1].second == 8080);
+            CHECK(ex.mappings()[0].first != ex.mappings()[0].second && ex.mappings()[0].first != ex.mappings()[1].first);
+            CHECK(fs::exists(bridge_live_path(paths)));
+            bool second_refused = false;
+            try { BridgeExpose dup(paths, tp); } catch (const Error&) { second_refused = true; }
+            CHECK(second_refused);                                                    // one live expose owner per instance
+            const auto m = resolve_bridges({"target:8090"}, u, src);
+            CHECK(m.size() == 1 && m[0].first == 8090 && m[0].second == ex.mappings()[0].first);
+            THROWS(Error, resolve_bridges({"target:9999"}, u, src));                   // not exposed -> fail closed
+            Profile conflict = parse_profile("[profile]\nname=src\ncommand=sh\n[network]\nmode=pasta\nconnect_ports=8090\n", "src");
+            THROWS(Error, resolve_bridges({"target:8090"}, u, conflict));              // source port conflict
+            THROWS(Error, resolve_bridges({"target:8090", "target:8090"}, u, src));    // duplicate bridge local port
+        }
+        CHECK(!fs::exists(bridge_live_path(paths)));                                   // RAII removed it
+        THROWS(Error, resolve_bridges({"target:8090"}, u, src));                       // target gone
+        // A stale file without the live lock must never grant access.
+        write_file(bridge_live_path(paths),
+                   "holdfast-bridge-v1\nprofile=target\ninstance=default\npid=1\nport=8090 12345\n", 0600);
+        THROWS(Error, resolve_bridges({"target:8090"}, u, src));
+        if (had_home) setenv("HOLDFAST_HOME", keep_home.c_str(), 1); else unsetenv("HOLDFAST_HOME");
+        if (had_profiles) setenv("HOLDFAST_PROFILES", keep_profiles.c_str(), 1); else unsetenv("HOLDFAST_PROFILES");
+        std::error_code ec;
+        fs::remove_all(d, ec);
+    });
+
     test("net allow: profile keys and --allow", [] {
         const std::string head = "[profile]\nname=t\ncommand=sh\n[network]\n";
         Profile d = parse_profile(head + "mode=pasta\n", "t");
@@ -964,20 +1010,25 @@ int main() {
         CHECK(!off.net_internet && off.net_connect_ports == std::vector<int>{55432});
         Profile pub = parse_profile(head + "mode=pasta\ninternet = no\npublish = 8090 8090 8080\n", "t");
         CHECK((pub.net_publish_ports == std::vector<int>{8090, 8080}) && pub.net_connect_ports.empty());
+        Profile ex = parse_profile(head + "mode=pasta\ninternet = no\nexpose = 8090 8090 8080\n", "t");
+        CHECK((ex.net_expose_ports == std::vector<int>{8090, 8080}) && ex.net_publish_ports.empty());
         for (const char* bad : {"allow=*.github.com", "allow=10.0.0.1", "allow=github.com:22", "allow=localhost", "allow=any", "lan=maybe", "allow=github.com\nlan=yes", "ports=22",
                                 "ports=0", "ports=65536", "ports=https", "ports=", "connect_ports=", "connect_ports=0", "connect_ports=65536",
                                 "connect_ports=postgres", "connect_ports=:R", "connect_ports=55432:", "connect_ports=55432:W",
                                 "connect_ports=55432:RW", "connect_ports=55432:x", "connect_ports=55432:R:R",
                                 "publish=", "publish=0", "publish=65536", "publish=8080:8080", "publish=127.0.0.1:8080",
+                                "expose=", "expose=0", "expose=65536", "expose=8080:8080", "expose=127.0.0.1:8080",
                                 "internet=maybe", "internet=no\nlan=yes", "internet=no\nallow=github.com"})
             THROWS(ProfileError, parse_profile(head + "mode=pasta\n" + bad + "\n", "t"));
         THROWS(ProfileError, parse_profile(head + "mode=host\nallow=github.com\n", "t"));
         THROWS(ProfileError, parse_profile(head + "mode=host\nconnect_ports=55432\n", "t"));
         THROWS(ProfileError, parse_profile(head + "mode=host\ninternet=no\n", "t"));
         THROWS(ProfileError, parse_profile(head + "mode=host\npublish=8090\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "mode=host\nexpose=8090\n", "t"));
         THROWS(ProfileError, parse_profile(head + "mode=wireguard\nconnect_ports=55432\nwg_conf=/x\n", "t"));
         THROWS(ProfileError, parse_profile(head + "mode=wireguard\ninternet=no\nwg_conf=/x\n", "t"));
         THROWS(ProfileError, parse_profile(head + "mode=wireguard\npublish=8090\nwg_conf=/x\n", "t"));
+        THROWS(ProfileError, parse_profile(head + "mode=wireguard\nexpose=8090\nwg_conf=/x\n", "t"));
         CHECK((*parse_args("run", {"--allow=github.com,gitlab.com", "p"}).run.allow == Strings{"github.com", "gitlab.com"}));
         THROWS(Error, parse_args("run", {"--allow=", "p"}));
         THROWS(Error, parse_args("run", {"--allow=any", "p"}));
@@ -986,9 +1037,11 @@ int main() {
         p.net_internet = false;
         p.net_connect_ports = {55432};
         p.net_publish_ports = {8090};
+        p.net_expose_ports = {8080};
         Recipe dep = parse_recipe("[recipe]\nos = alpine-x\nshared = no\n[network]\nmode = pasta\n[build]\nrun = a\n", "t", "x");
         CHECK(local_recipe_profile(p, dep).net_allow.empty() && !local_recipe_profile(p, dep).net_lan && local_recipe_profile(p, dep).net_internet &&
-              local_recipe_profile(p, dep).net_connect_ports.empty() && local_recipe_profile(p, dep).net_publish_ports.empty());   // install steps: internet, no LAN/host loopback/publish
+              local_recipe_profile(p, dep).net_connect_ports.empty() && local_recipe_profile(p, dep).net_publish_ports.empty() &&
+              local_recipe_profile(p, dep).net_expose_ports.empty());   // install steps: internet, no LAN/host loopback/publish/expose
         dep.net = NetMode::None;
         CHECK(local_recipe_profile(p, dep).net_allow.empty());
         if (fs::is_directory("data/profile")) {
@@ -1165,6 +1218,12 @@ int main() {
         Cli f = parse_args("run", {"--open=docs/a.md", "--open=/abs/../b.md", "--open=", "p"});
         CHECK(f.run.opens.size() == 2 && f.run.opens[0] == (fs::current_path() / "docs/a.md").string() && f.run.opens[1] == "/b.md");
         CHECK(parse_args("run", {"--open=", "p"}).run.opens.empty());               // what a desktop entry's `--open=%f` is with no file
+        Cli br = parse_args("run", {"--bridge=pyroclast:8090", "--bridge", "gw@work:8080", "p"});
+        CHECK((br.run.bridges == Strings{"pyroclast:8090", "gw@work:8080"}));
+        for (const char* bad : {"", "pyroclast", "pyroclast:0", ":8090", "pyroclast:65536", "pyroclast:", "@work:80", "x@:80", "pyroclast:abc"})
+            THROWS(Error, parse_bridge_spec(bad));
+        THROWS(Error, parse_args("run", {"--bridge", "p"}));
+        THROWS(Error, parse_args("run", {"--bridge=", "p"}));
         THROWS(Error, parse_args("run", {"--bogus", "p"}));
         THROWS(Error, parse_args("run", {"--net=bogus", "p"}));
         CHECK(!handle_meta({"run"}).has_value());                                    // real commands are not meta commands
@@ -1702,6 +1761,14 @@ int main() {
         CHECK(has_seq(pp, {"--host-lo-to-ns-lo", "-t", "127.0.0.1/8090,8080", "-u", "none"}));
         CHECK(!has_seq(pp, {"-t", "none"}) && has_seq(pp, {"-T", "none", "-U", "none"}));
         CHECK(!has_seq(pa, {"--host-lo-to-ns-lo"}) && !has_seq(ph, {"--host-lo-to-ns-lo"}));
+        Strings pb = pasta_argv("/usr/bin/pasta", {"sh", "-c", "x"}, {}, {}, {{8090, 45678}});
+        CHECK(has_seq(pb, {"-t", "none", "-u", "none"}) && has_seq(pb, {"-T", "8090:45678", "-U", "none"}));
+        Strings pe = pasta_argv("/usr/bin/pasta", {"sh", "-c", "x"}, {}, {}, {}, {{45678, 8090}});
+        CHECK(has_seq(pe, {"--host-lo-to-ns-lo", "-t", "127.0.0.1/45678:8090", "-u", "none"}) &&
+              has_seq(pe, {"-T", "none", "-U", "none"}));
+        Strings pbe = pasta_argv("/usr/bin/pasta", {"sh", "-c", "x"}, {55432}, {8090}, {{8080, 45678}}, {{45679, 8090}});
+        CHECK(has_seq(pbe, {"--host-lo-to-ns-lo", "-t", "127.0.0.1/8090,45679:8090", "-u", "none"}));
+        CHECK(has_seq(pbe, {"-T", "55432,8080:45678", "-U", "none"}));
         fs::remove_all(d);
     });
 

@@ -28,11 +28,15 @@ fs::path find_nft();                         // throws if missing
 // `connect_ports` opts into outbound connections to specific TCP ports on the host's 127.0.0.1 (pasta -T).
 // `publish_ports` opts into host 127.0.0.1:PORT -> sandbox 127.0.0.1:PORT only (pasta -t with an explicit loopback
 // address on both sides); nothing is ever bound on 0.0.0.0, and the host network namespace is not shared.
+// `bridge_ports` are {sandbox local port, host loopback port} source-side forwards (pasta -T local:host); `expose_ports`
+// are {host loopback port, sandbox local port} target-side forwards (pasta -t 127.0.0.1/host:local).
 fs::path find_pasta();                       // throws if missing
 inline constexpr const char* kPastaDns = "192.0.2.53";   // RFC 5737 TEST-NET-1: intercepted by pasta --dns-forward
 std::string pasta_resolv_conf();             // /etc/resolv.conf for the sandbox
 Strings pasta_argv(const fs::path& pasta, const Strings& inner, const std::vector<int>& connect_ports = {},
-                   const std::vector<int>& publish_ports = {});
+                   const std::vector<int>& publish_ports = {},
+                   const std::vector<std::pair<int, int>>& bridge_ports = {},
+                   const std::vector<std::pair<int, int>>& expose_ports = {});
 
 // Runs argv in the foreground, forwarding SIGTERM/SIGHUP, returns the exit code.
 // `cgroup_procs`: when set, the child enters that cgroup before exec (a failure exits 126, never runs unlimited).

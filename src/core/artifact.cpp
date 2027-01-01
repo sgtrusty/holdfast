@@ -181,6 +181,8 @@ void build_artifact(const Profile& consumer, const Recipe& a,
     bp.net_lan = false;
     bp.net_internet = true;
     bp.net_connect_ports.clear();
+    bp.net_publish_ports.clear();
+    bp.net_expose_ports.clear();
     bp.terminal = TermMode::Filter;
     bp.seccomp = "default";
     bp.cwd = CwdMode::None;

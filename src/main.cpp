@@ -207,6 +207,8 @@ int main(int argc, char** argv) {
 
         if (!o.opens.empty() && cmd != "run" && cmd != "print") throw Error("--open applies to `run` and `print`");
         if (o.opens.size() > 8) throw Error("--open: at most 8 paths");
+        if (!o.bridges.empty() && cmd != "run" && cmd != "print" && cmd != "check")
+            throw Error("--bridge applies to `run`, `print` and `check`");
         if (o.debug && cmd != "run" && cmd != "print") throw Error("--debug applies to `run` (open a shell in the sandbox) and `print` (show how)");
 
         if (cmd == "list") return cmd_list(pos, cli.verbose);

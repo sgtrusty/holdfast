@@ -24,6 +24,7 @@ struct RunOptions {
     std::optional<Strings> gpu;         // --gpu=default|all|INDEX[,INDEX...]|ID: GPU selection for this run only
     std::optional<std::string> instance;   // --instance=NAME / PROFILE@NAME: a named state dir ("default" when unset)
     Strings opens;                      // --open=PATH (file or directory): mounted read-write at its own path, its path appended to the command
+    Strings bridges;                    // --bridge TARGET[@INSTANCE]:PORT: reach another running sandbox's [network] expose port
     Strings command;                    // overrides [profile] command
     std::optional<Paths> paths;         // internal: artifact builds use a scratch home/state instead of the profile's
 };

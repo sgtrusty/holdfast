@@ -55,8 +55,9 @@ The fake home is persistent at `<data>/profiles/<name>/instances/<instance>/home
 The environment is otherwise cleared.
 
 ## [network]
-`mode = none|pasta|host|wireguard` · `lan`, `allow`, `ports`, `internet`, `connect_ports` and `publish` (pasta) ·
-`wg_conf` (wireguard) · `ns_name` (default `hf-<name>`) · `subnet` (1-254, default derived) · `verify = yes|no`.
+`mode = none|pasta|host|wireguard` · `lan`, `allow`, `ports`, `internet`, `connect_ports`, `publish` and `expose`
+(pasta) · `wg_conf` (wireguard) · `ns_name` (default `hf-<name>`) · `subnet` (1-254, default derived) ·
+`verify = yes|no`.
 
 `pasta`: private network namespace with outbound internet via `pasta` (package `passt`). Host loopback services
 (unless listed in `connect_ports`) and inbound ports are unreachable, and host *abstract* unix sockets
@@ -110,6 +111,17 @@ and does not share the host network namespace or its abstract sockets. Use `inte
 servers (Pyroclast, Strata). It cannot combine with `--net=none|host|wireguard`, and only ports are accepted (no
 addresses/wildcards). The port has no authentication of its own: every local host process that can connect to
 `127.0.0.1:PORT` can use the service.
+
+`expose = PORT …` (pasta only) opts the sandbox in to **bridge** access from another holdfast sandbox:
+`holdfast run SOURCE --bridge TARGET[@INSTANCE]:PORT` lets SOURCE reach `127.0.0.1:PORT` inside TARGET on the same
+port. While TARGET runs, each exposed port is forwarded to a random host-loopback endpoint recorded in its private
+`<state>/bridge.live` file (locked for the target's lifetime); SOURCE's pasta gets `-T PORT:HOSTPORT` and nothing is
+published from SOURCE. Only `expose` grants bridge access — `publish` remains host-facing and does **not** allow a
+bridge. The target must be running and still exposing that port; otherwise `--bridge` fails closed (stale state or an
+unrelated host service on the same port is never used). Both ends disappear with their processes and the lock file is
+removed by RAII. Residual risk: the random host-loopback endpoint is still reachable by other processes of the same
+user while the target runs (like `publish`); it is not a hard host boundary. `--bridge` needs pasta networking on the
+source and cannot combine with a conflicting source `connect_ports`/`publish`/`expose` port.
 
 Dep recipes get the default (internet, no LAN). Userland setup (rootfs download, `apk`/`apt-get`) is not filtered yet.
 

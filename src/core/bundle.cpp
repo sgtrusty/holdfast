@@ -414,6 +414,7 @@ Profile local_recipe_profile(const Profile& p, const Recipe& d) {
     r.net_internet = true;    // the recipe [network] mode controls internet; profiles may not make installs offline
     r.net_connect_ports.clear(); // nor from the host's loopback services
     r.net_publish_ports.clear(); // nor a published host port
+    r.net_expose_ports.clear();  // nor can a recipe install become a bridge target
     r.cwd = CwdMode::None;
     r.display.reset();
     r.display_use.clear();

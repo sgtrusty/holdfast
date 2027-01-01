@@ -37,29 +37,36 @@ fs::path find_nft() {
 std::string pasta_resolv_conf() { return cat("nameserver ", kPastaDns, "\n"); }
 
 Strings pasta_argv(const fs::path& pasta, const Strings& inner, const std::vector<int>& connect_ports,
-                   const std::vector<int>& publish_ports) {
+                   const std::vector<int>& publish_ports, const std::vector<std::pair<int, int>>& bridge_ports,
+                   const std::vector<std::pair<int, int>>& expose_ports) {
     // -u none: no inbound UDP. -t none: no inbound TCP; publish = PORT opens only host 127.0.0.1:PORT ->
-    // sandbox 127.0.0.1:PORT. The -t spec must NOT name a target address: pasta only uses its socket-splice
-    // path (which bypasses the tap and works with --no-map-gw) when the target address is unspecified; naming
-    // 127.0.0.1 forces the tap path, where --no-map-gw drops loopback traffic (host hangs/resets).
+    // sandbox 127.0.0.1:PORT, and expose = PORT opens host 127.0.0.1/HOST -> sandbox 127.0.0.1:PORT on a chosen
+    // host endpoint. The -t spec must NOT name a target address: pasta only uses its socket-splice path (which
+    // bypasses the tap and works with --no-map-gw) when the target address is unspecified; naming 127.0.0.1 forces the
+    // tap path, where --no-map-gw drops loopback traffic (host hangs/resets).
     // --host-lo-to-ns-lo then makes the spliced connection target the namespace's loopback address.
-    // -T/-U: sandbox -> host loopback (127.0.0.1) only for the listed outbound ports; never 0.0.0.0.
+    // -T/-U: sandbox -> host loopback (127.0.0.1) only for the listed outbound ports; never 0.0.0.0. Bridge entries
+    // remap sandbox local port -> target's chosen host endpoint port.
     // --no-map-gw: the gateway address does not reach the host either.
     Strings v = {pasta.string(), "--config-net", "--no-map-gw"};
-    if (publish_ports.empty()) {
+    Strings forwarded;
+    for (int port : publish_ports) forwarded.push_back(std::to_string(port));
+    for (const auto& [host_port, target_port] : expose_ports)
+        forwarded.push_back(cat(host_port, ":", target_port));
+    if (forwarded.empty()) {
         v.insert(v.end(), {"-t", "none"});
     } else {
-        Strings ports;
-        for (int port : publish_ports) ports.push_back(std::to_string(port));
-        v.insert(v.end(), {"--host-lo-to-ns-lo", "-t", "127.0.0.1/" + join(ports, ",")});
+        v.insert(v.end(), {"--host-lo-to-ns-lo", "-t", "127.0.0.1/" + join(forwarded, ",")});
     }
     v.insert(v.end(), {"-u", "none"});
-    if (connect_ports.empty()) {
+    Strings outbound;
+    for (int port : connect_ports) outbound.push_back(std::to_string(port));
+    for (const auto& [local_port, host_port] : bridge_ports)
+        outbound.push_back(cat(local_port, ":", host_port));
+    if (outbound.empty()) {
         v.insert(v.end(), {"-T", "none", "-U", "none"});
     } else {
-        Strings specs;
-        for (int port : connect_ports) specs.push_back(std::to_string(port));
-        v.insert(v.end(), {"-T", join(specs, ","), "-U", "none"});
+        v.insert(v.end(), {"-T", join(outbound, ","), "-U", "none"});
     }
     v.insert(v.end(), {"--dns-forward", kPastaDns, "--"});
     v.insert(v.end(), inner.begin(), inner.end());

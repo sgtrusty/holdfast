@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "core/bridge.hpp"
 #include "net/allow.hpp"
 
 #include "util/style.hpp"
@@ -78,6 +79,7 @@ void print_usage(FILE* f) {
     row("--gpu=default|all|INDEX[,ID...]", "gpu=amdgpu: choose GPU(s) for this run only");
     row("--allow=HOST,...", "pasta: reach only these hosts");
     row("--lan", "pasta: also reach your local network");
+    row("--bridge=TARGET[@INSTANCE]:PORT", "pasta: reach a running sandbox's exposed port");
     row("--ssh-key=NAME|PATH", "use that private key via an agent on the host");
     row("--no-ssh-key", "ignore ~/.config/holdfast/ssh-keys rules");
     row("--wg=FILE", "WireGuard config (mode = wireguard)");
@@ -122,6 +124,17 @@ Cli parse_args(const std::string& cmd, const Strings& rest) {
         else if (a.rfind("--net=", 0) == 0) c.run.net = parse_net(a.substr(6));
         else if (a.rfind("--allow=", 0) == 0) c.run.allow = parse_allow(a.substr(8));
         else if (a == "--lan") c.run.lan = true;
+        else if (a == "--bridge" || a.rfind("--bridge=", 0) == 0) {
+            std::string spec;
+            if (a == "--bridge") {
+                if (i + 1 >= rest.size()) throw Error("--bridge expects TARGET[@INSTANCE]:PORT");
+                spec = rest[++i];
+            } else {
+                spec = a.substr(9);
+            }
+            (void)parse_bridge_spec(spec);          // reject malformed specs before anything runs
+            c.run.bridges.push_back(spec);
+        }
         else if (a == "--no-ssh-key") c.run.no_ssh_key = true;
         else if (a.rfind("--ssh-key=", 0) == 0) {
             c.run.ssh_key = a.substr(10);

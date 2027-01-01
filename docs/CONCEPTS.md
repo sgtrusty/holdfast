@@ -63,7 +63,7 @@ the instance in their output (`claude@work`) and create nothing.
 | mode | what the sandbox gets |
 |---|---|
 | `none` (default) | a fresh empty network namespace |
-| `pasta` | a private namespace via `pasta` with internet but no LAN (`lan = yes` opens it; `allow` narrows it to listed hosts; `internet = no` blocks internet and LAN, leaving only `connect_ports` on host loopback); host loopback services (unless listed in `connect_ports`), inbound ports and host abstract sockets are unreachable |
+| `pasta` | a private namespace via `pasta` with internet but no LAN (`lan = yes` opens it; `allow` narrows it to listed hosts; `internet = no` blocks internet and LAN, leaving only `connect_ports` on host loopback); host loopback services (unless listed in `connect_ports`) and inbound ports are unreachable, and host abstract sockets are not shared. `expose = PORT` + `holdfast run SOURCE --bridge TARGET:PORT` lets another sandbox reach that port while the target runs |
 | `host` | the host's network namespace, **including abstract unix sockets such as the X11 server's**: avoid |
 | `wireguard` | WireGuard inside `hf-<profile>` with a kill switch, see `docs/NETWORK.md` |
 
