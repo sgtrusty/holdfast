@@ -40,7 +40,7 @@ The build is described in `premake5.lua`; `predep.toml` declares the `build`/`te
 | New deny path / sensitive root | `Policy` ctor / `is_sensitive_root` in `core/paths.cpp` → policy test |
 | New bwrap flag | `ArgBuilder` (+ `pretty()` arity list) → `plan.cpp` → invariant test in `test_main.cpp` |
 | Firewall/netns change | `net/netns.cpp`; extend `NetNs::selftest`; re-run the stub lifecycle (below) |
-| New command or CLI option | help text and `parse_args` in `src/cli/args.cpp` (keep the help columns aligned) → dispatch in `src/main.cpp` → case in the `cli: option parsing` test |
+| New command or CLI option | one row in `option_specs()` / `command_specs()` in `src/cli/args.cpp` (parsing, help and completion all read it; a new kind of value needs a `Word` in `src/cli/complete.cpp`) → `man/holdfast.1` (a test fails until it is there) → dispatch in `src/main.cpp` → case in the `cli: option parsing` test |
 | New display (a profile for an existing server) | `data/display/NAME.profile`; no C++ change |
 | New display server or protocol (a Wayland compositor mode, ...) | a new `server =` value in `parse_display` → a file in `src/protocol/display/` that fills a `Setup` (binds, env, optional background command) → one line in `display::open()` and a check in `display::validate()` → `docs/DATA.md` `data/display` → test in `display: ...` |
 | New helper binary | add to `doctor()`; check with `which()` and give an actionable error |

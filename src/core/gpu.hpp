@@ -15,9 +15,12 @@ struct GpuInfo {
 };
 
 // The AMD compute device nodes under `dev`: /dev/kfd (KFD char major from /proc/devices) and
-// /dev/dri/renderD* (DRM char major 226). Symlinks and regular files are ignored. /dev/dri/card* is never included.
+// /dev/dri/renderD* (DRM char major 226, amdgpu driver). Symlinks and regular files are ignored. /dev/dri/card* is never included.
 // This is the discovery list used by doctor and tests; selection normally uses discover_amd_gpus().
-std::vector<fs::path> find_amd_gpu_devices(const fs::path& dev = "/dev");
+std::vector<fs::path> find_amd_gpu_devices(const fs::path& dev = "/dev", const fs::path& sys = "/sys");
+
+// Whether the kernel's amdgpu driver is behind this render node (from sysfs; false when unknown). Both lists use it.
+bool amdgpu_drives(const std::string& render, const fs::path& sys = "/sys");
 
 // The KFD node (/dev/kfd), or empty when absent/not a KFD char device.
 fs::path find_amd_kfd(const fs::path& dev = "/dev");

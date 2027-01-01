@@ -8,7 +8,7 @@
 #   predep            # build the holdfast binary            -> bin/holdfast
 #   predep check      # build + run the unit tests
 #   predep e2e        # real-bwrap smoke test (non-root, needs userns)
-#   predep install    # install binary + example profiles + docs
+#   predep install    # install binary + example profiles + docs + man page + shell completions
 #   predep clean      # remove build artifacts
 #
 # "Zero warnings is the bar": -Werror is ON by default (see premake5.lua).
@@ -66,4 +66,10 @@ artifacts = [
   { source = "root://bin/holdfast", dest = "bin/holdfast", chmod = 755 },
   { source = "root://data", dest = "data" },       # profile/ lib/ os/ (see docs/DATA.md)
   { source = "root://docs", dest = "docs" },
+  # The manual and shell completions only work from the directories man and the shells search. An absolute `dest` leaves
+  # the prefix; predep records it in its manifest, so `predep uninstall` removes these too.
+  { source = "root://man/holdfast.1", dest = "/usr/local/share/man/man1/holdfast.1", chmod = 644 },
+  { source = "root://completions/holdfast.bash", dest = "/usr/local/share/bash-completion/completions/holdfast", chmod = 644 },
+  { source = "root://completions/_holdfast", dest = "/usr/local/share/zsh/site-functions/_holdfast", chmod = 644 },
+  { source = "root://completions/holdfast.fish", dest = "/usr/local/share/fish/vendor_completions.d/holdfast.fish", chmod = 644 },
 ]

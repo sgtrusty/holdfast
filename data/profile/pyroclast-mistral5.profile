@@ -4,7 +4,7 @@
 # The Pyroclast binary (built from Rust in a sandbox), its ROCm userland libraries, Pillow and the Mistral 5 Nano GGUF
 # set are provisioned as artifacts; the host only needs the amdgpu/amdkfd kernel driver and the opt-in [gpu] devices.
 # The first run builds the artifacts (~60 GiB model download plus the build); then open http://127.0.0.1:8090 on the
-# host. network = host lets your host browser reach the loopback page; holdfast warns about host abstract sockets.
+# host ([network] publish forwards that one port; the sandbox does not share the host's network).
 [profile]
 name        = pyroclast-mistral5
 description = Pyroclast browser GUI + Mistral 5 Nano / NemoChonk 95B GGUF (AMD RDNA3 opt-in, sandboxed binary/ROCm)
@@ -44,6 +44,7 @@ set = LD_PRELOAD=/artifacts/pyroclast/rocm/lib/libhf_rocm_gpu_filter.so
 
 [gpu]
 mode = amdgpu
+require_compaction_off = yes   # refuse to start unless the two vm.compact* sysctls are 0 (see docs/PROFILE_REFERENCE.md)
 
 [limits]
 memlock = 64G

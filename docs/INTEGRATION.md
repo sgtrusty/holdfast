@@ -21,8 +21,10 @@ holdfast run [options] PROFILE [-- COMMAND [ARGS...]]
   `3` refused by policy, `70` internal.
 - **Fail closed.** An unknown key, a missing bundle, a denied mount or a missing library list is an error with a message
   that says what to run or change. Fix the profile; do not look for a way around the check.
+- Options are written `--name=VALUE` or `--name VALUE` (`--gpu` only with `=`). One that the command does not use is a usage
+  error (`2`). `holdfast help run` lists them all.
 - Useful options: `-y` (do not ask before mounting the working tree), `--cwd=DIR` (mount DIR, implies yes),
-  `--no-cwd`, `--open=PATH` (a file mounted read-write, or with `[desktop] open_mount = dir` its directory as the working tree; the path is appended to the command), `--net=none|pasta|host|wireguard`, `--allow=HOST,...`, `--lan`, `--ssh-key=NAME|PATH`, `--no-ssh-key`, `-n` (same as `print`), `-v`.
+  `--no-cwd`, `--open=PATH` (a file mounted read-write, or with `[desktop] open_mount = dir` its directory as the working tree; the path is appended to the command), `--net=none|pasta|host|wireguard`, `--allow=HOST,...`, `--lan`, `--gpu[=all|INDEX,...]`, `--ssh-key=NAME|PATH`, `--no-ssh-key`, `-n` (same as `print`), `-v`.
 - Instances: `PROFILE@NAME` (or `--instance=NAME`) selects one named state dir of the same profile, e.g.
   `holdfast run claude@work`. Without it the profile runs as instance `default`. Each instance has its own `$HOME`, lock
   and network namespace; the userland stays shared. `PROFILE` is still a name or a path, and a path

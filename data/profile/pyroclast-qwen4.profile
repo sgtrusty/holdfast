@@ -31,6 +31,7 @@ set = LD_PRELOAD=/artifacts/pyroclast/rocm/lib/libhf_rocm_gpu_filter.so
 
 [gpu]
 mode = amdgpu
+require_compaction_off = yes   # refuse to start unless the two vm.compact* sysctls are 0 (see docs/PROFILE_REFERENCE.md)
 
 [limits]
 memlock = 64G

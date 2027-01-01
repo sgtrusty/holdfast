@@ -86,6 +86,7 @@ void build_tool_image(const Paths& paths, const std::string& profile_name, const
     bool any = false;
     for (const auto& d : tool_dirs) {
         const fs::path src = home / d;
+        refuse_symlinks_beneath(home, d);                               // or host files behind a planted link get packed
         if (!fs::is_directory(src, ec)) continue;
         any = true;
         const fs::path dst = stage / d;

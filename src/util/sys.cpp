@@ -297,6 +297,66 @@ void make_private_dir(const fs::path& p) {
     chmod(p.c_str(), 0700);
 }
 
+namespace {
+
+[[noreturn]] void planted(const fs::path& p) {
+    throw Error(cat("'", p.string(), "' is not a plain directory but a symlink or file, and the sandbox can write there: following it "
+                    "could change files outside the sandbox. Look where it points (ls -ld), remove it, and run again"));
+}
+
+// The components of a relative path, without "." and empty ones.
+std::vector<fs::path> plain_components(const fs::path& rel) {
+    if (rel.is_absolute()) throw Error("expected a path relative to the sandbox home: " + rel.string());
+    std::vector<fs::path> out;
+    for (const auto& part : rel) {
+        if (part == "..") throw Error("'..' is not allowed in a path inside the sandbox home: " + rel.string());
+        if (!part.empty() && part != ".") out.push_back(part);
+    }
+    return out;
+}
+
+}  // namespace
+
+void make_private_dir_beneath(const fs::path& root, const fs::path& rel) {
+    constexpr int kDir = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    const std::vector<fs::path> parts = plain_components(rel);
+    fs::path at = root;
+    int fd = ::open(root.c_str(), kDir);
+    if (fd < 0) throw Error(cat("cannot open ", root.string(), ": ", std::strerror(errno)));
+    try {
+        for (const auto& part : parts) {
+            at /= part;
+            const bool created = ::mkdirat(fd, part.c_str(), 0700) == 0;
+            if (!created && errno != EEXIST) throw Error(cat("cannot create ", at.string(), ": ", std::strerror(errno)));
+            const int next = ::openat(fd, part.c_str(), kDir);
+            const int e = errno;
+            if (next < 0 && (e == ELOOP || e == ENOTDIR)) planted(at);
+            if (next < 0) throw Error(cat("cannot open ", at.string(), ": ", std::strerror(e)));
+            ::close(fd);
+            fd = next;
+            if (created) own_fd(fd);
+        }
+        if (!parts.empty() && ::fchmod(fd, 0700) != 0) throw Error(cat("cannot chmod ", at.string(), ": ", std::strerror(errno)));
+    } catch (...) {
+        ::close(fd);
+        throw;
+    }
+    ::close(fd);
+}
+
+void refuse_symlinks_beneath(const fs::path& root, const fs::path& rel) {
+    fs::path at = root;
+    for (const auto& part : plain_components(rel)) {
+        at /= part;
+        struct stat st{};
+        if (::lstat(at.c_str(), &st) != 0) {
+            if (errno == ENOENT) return;
+            throw Error(cat("cannot inspect ", at.string(), ": ", std::strerror(errno)));
+        }
+        if (S_ISLNK(st.st_mode)) planted(at);
+    }
+}
+
 void make_secure_dir(const fs::path& p) {
     std::error_code ec;
     if (p.has_parent_path()) fs::create_directories(p.parent_path(), ec);

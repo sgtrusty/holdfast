@@ -32,6 +32,7 @@ use = qwen4-35b-a3b
 
 [gpu]
 mode = amdgpu
+require_compaction_off = yes   # Strata on RDNA3 needs the vm.compact* sysctls at 0
 
 [limits]
 # Finite RLIMIT_MEMLOCK requested for the sandbox child; tune to VRAM/host RAM and keep the host hard limit (PAM

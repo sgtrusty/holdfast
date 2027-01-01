@@ -64,7 +64,14 @@ void write_file(const fs::path& p, const std::string& data, mode_t mode = 0600);
 // Give a file created while running as root on behalf of SUDO_USER to that user. No-op for normal users; throws on
 // ownership failure so callers never silently leave a file unreadable by the sandbox user.
 void own_fd(int fd);
-void make_private_dir(const fs::path& p);       // mkdir -p, 0700 on created leaves
+void make_private_dir(const fs::path& p);
+// For a directory the SANDBOX can write (its persistent $HOME): create <root>/<rel> 0700 without following a symlink in any
+// component. make_private_dir() would follow one, so a program could plant `.local -> /somewhere` and have the next run
+// create and chmod host directories there (as root under sudo). Throws on a symlink, a non-directory, or `..`.
+void make_private_dir_beneath(const fs::path& root, const fs::path& rel);
+// Throws when a component of <root>/<rel> is a symlink; missing components are fine. For paths the host reads, or asks
+// bwrap to mount onto, below a directory the sandbox can write.
+void refuse_symlinks_beneath(const fs::path& root, const fs::path& rel);       // mkdir -p, 0700 on created leaves
 // Like make_private_dir, but for dirs holding launcher input (bwrap.args): the leaf must be a real
 // directory (not a symlink) owned by us / the sudo user, and is forced to 0700, else throws.
 void make_secure_dir(const fs::path& p);

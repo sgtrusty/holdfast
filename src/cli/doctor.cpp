@@ -185,7 +185,7 @@ int doctor() {
                 row(" ok ", st.g, "kernel prerequisites",
                     memlock_policy ? cat("memlock ", format_limit_bytes(memlock_policy), " <= host hard; compaction sysctls 0")
                                    : std::string("compaction sysctls 0 (no [limits] memlock configured)"));
-            else row(" -- ", st.y, "kernel prerequisites", problem);
+            else row(" -- ", st.y, "kernel prerequisites", problem + "\n      (the sysctls matter only to profiles with [gpu] require_compaction_off = yes)");
             const std::string mproblem = memlock_host_problem(memlock_policy, soft, hard);
             if (!memlock_policy)
                 row(" -- ", st.y, "memlock RLIMIT", cat("host soft=", format_limit_bytes(soft), " hard=", format_limit_bytes(hard),

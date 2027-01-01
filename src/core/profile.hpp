@@ -133,6 +133,7 @@ struct Profile {
     GpuMode gpu = GpuMode::None;
     Strings gpu_select;            // [gpu] select = default | all | INDEX... (ranked, 0 = highest)
     bool gpu_allow_host_network = false;   // [gpu] allow_host_network: explicit override for network = host + GPU
+    bool gpu_require_compaction_off = false;   // [gpu] require_compaction_off: refuse to start unless the vm.compact* sysctls are 0
     ScreencastMode screencast = ScreencastMode::None;
     Strings camera_instances, gpu_instances, screencast_instances;   // `instances =`: only these get it; empty = every instance
     ResourceLimits limits;         // [limits] caps for the sandbox process tree (memory/cpus/pids cgroup, memlock rlimit)
@@ -171,6 +172,9 @@ struct Profile {
 };
 
 Profile parse_profile(const std::string& text, const std::string& origin);
+// [network] combinations that contradict each other. The parser checks the file; run_profile checks again after --net,
+// --lan and --allow, so a flag can never silently drop a limit the profile sets.
+void check_network_rules(const Profile& p, const std::string& origin);
 Profile load_profile_file(const fs::path& p);
 // An instance name becomes a directory and part of a netns name: [a-z0-9][a-z0-9_-]{0,31}.
 bool valid_instance_name(const std::string& name);

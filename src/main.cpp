@@ -6,6 +6,7 @@
 #include <set>
 
 #include "cli/args.hpp"
+#include "cli/complete.hpp"
 #include "cli/doctor.hpp"
 #include "core/artifact.hpp"
 #include "core/bundle.hpp"
@@ -30,13 +31,21 @@ static std::string user_home() {
 // The profile itself, without resolving the os/lib data it refers to: enough for commands that only need its name and
 // instance (instances, path), and they still fail closed on an invalid profile file.
 static Profile load_profile(const std::string& name) {
-    return load_profile_file(find_profile(name, user_home()));
+    const std::string home = user_home();
+    fs::path file;
+    try {
+        file = find_profile(name, home);
+    } catch (const Error&) {
+        const auto near = name.find('/') == std::string::npos ? closest(name, profile_names(home)) : std::nullopt;
+        if (!near) throw;
+        throw Error(cat("no profile '", name, "'; did you mean ", *near, "? (`holdfast list` shows them all)"));
+    }
+    return load_profile_file(file);
 }
 
 static Profile load(const std::string& name) {
-    const std::string home = user_home();
-    Profile p = load_profile_file(find_profile(name, home));
-    resolve_profile_data(p, data_roots(home));       // os file / library file lists the profile refers to (fails closed)
+    Profile p = load_profile(name);
+    resolve_profile_data(p, data_roots(user_home()));       // os file / library file lists the profile refers to (fails closed)
     return p;
 }
 
@@ -47,7 +56,6 @@ static int cmd_list(const Strings& a, bool verbose) {
     std::string home;
     try { home = resolve_user().home.string(); } catch (...) {}
     const Strings roots = data_roots(home);
-    if (a.size() > 1) throw Error("usage: holdfast list [host|bundle|libs|os|recipes|displays] [-v]");
     // Piped output stays plain, headerless and one entry per line; on a terminal there is a header and colour.
     const Style st = style_for(stdout);
     bool header_done = false;
@@ -80,7 +88,7 @@ static int cmd_list(const Strings& a, bool verbose) {
     if (!a.empty()) {
         if (a[0] == "host") only = RootMode::Host;
         else if (a[0] == "bundle") only = RootMode::Bundle;
-        else throw Error("usage: holdfast list [host|bundle|libs|os|recipes|displays] [-v]");
+        else throw UsageError(cat("list: no kind '", a[0], "' (expected host, bundle, libs, os, recipes or displays)"));
         filter = true;
     }
     const Strings dirs = profile_dirs(home);
@@ -107,7 +115,6 @@ static int cmd_list(const Strings& a, bool verbose) {
 
 // Existing identities of one profile (`default` plus every named state dir). Names only when piped; -v adds each home.
 static int cmd_instances(const Strings& a, bool verbose) {
-    if (a.size() != 1) throw Error("usage: holdfast instances PROFILE [-v]");
     const User u = resolve_user();
     const Profile p = load_profile(a[0]);
     const Strings names = list_instances(make_paths(u, p.name).data, p.name);
@@ -130,8 +137,8 @@ static int cmd_path(const std::string& name, const RunOptions& o) {
 // `adopt` marks an existing artifact directory current; `rebuild` force-runs one recipe (and replaces an adopted or
 // stale directory). Deliberately no extra status/remove state: the stamp is the state.
 static int cmd_artifact(const Strings& a) {
-    if (a.size() != 2 || (a[0] != "adopt" && a[0] != "rebuild"))
-        throw Error("usage: holdfast artifact adopt|rebuild NAME");
+    if (a[0] != "adopt" && a[0] != "rebuild")
+        throw UsageError("usage: holdfast artifact adopt|rebuild NAME");
     const User u = resolve_user();
     const Paths paths = make_paths(u, "artifact");
     const Strings roots = data_roots(u.home.string());
@@ -147,7 +154,7 @@ static int cmd_artifact(const Strings& a) {
 
 // Host preferences in ~/.config/holdfast/config (never inside a sandbox home). Currently: the GPU preference.
 static int cmd_config(const Strings& a, bool verbose) {
-    if (!a.empty() && a[0] != "gpu") throw Error("usage: holdfast config [gpu [INDEX|ID...|all|default]]");
+    if (!a.empty() && a[0] != "gpu") throw UsageError("usage: holdfast config [gpu [INDEX|ID...|all|default]]");
     const User u = resolve_user();
     const fs::path file = host_config_path(u.home);
     HostConfig cfg = load_host_config(u.home);
@@ -198,19 +205,26 @@ int main(int argc, char** argv) {
     args.erase(args.begin());
 
     try {
-        if (cmd == "doctor") return doctor();
+        if (cmd == "__complete") return cmd_complete(args);    // for the scripts in completions/
+        if (!find_command(cmd)) {
+            if (cmd[0] == '-') throw UsageError(cat("options go after the command: holdfast run ", cmd, " ..."));
+            const Strings profiles = profile_names(user_home());
+            if (std::find(profiles.begin(), profiles.end(), cmd.substr(0, cmd.find('@'))) != profiles.end())
+                throw UsageError(cat("'", cmd, "' is a profile; run it with: holdfast run ", cmd));
+            Strings names;
+            for (const auto& c : command_specs()) names.push_back(c.name);
+            const auto near = closest(cmd, names);
+            throw UsageError(cat("no command '", cmd, "'", near ? cat("; did you mean ", *near, "?") : "; `holdfast help` lists them"));
+        }
 
         Cli cli = parse_args(cmd, args);                // options, positionals, and everything after `--`
         if (cli.verbose) log::set_verbose(true);
         RunOptions& o = cli.run;
         const Strings& pos = cli.pos;
 
-        if (!o.opens.empty() && cmd != "run" && cmd != "print") throw Error("--open applies to `run` and `print`");
-        if (o.opens.size() > 8) throw Error("--open: at most 8 paths");
-        if (!o.bridges.empty() && cmd != "run" && cmd != "print" && cmd != "check")
-            throw Error("--bridge applies to `run`, `print` and `check`");
-        if (o.debug && cmd != "run" && cmd != "print") throw Error("--debug applies to `run` (open a shell in the sandbox) and `print` (show how)");
+        check_positionals(cli);
 
+        if (cmd == "doctor") return doctor();
         if (cmd == "list") return cmd_list(pos, cli.verbose);
         if (cmd == "artifact") return cmd_artifact(pos);
         if (cmd == "instances") return cmd_instances(pos, cli.verbose);
@@ -218,19 +232,14 @@ int main(int argc, char** argv) {
         if (cmd == "config") return cmd_config(pos, cli.verbose);
 
         if (cmd == "libs") {
-            if (pos.size() > 1 || (cli.check && cli.refresh)) throw Error("usage: holdfast libs [--check|--refresh] [OS]");
+            if (cli.check && cli.refresh) throw UsageError("libs: --check compares and --refresh rewrites; give one");
             return cmd_libs(pos.empty() ? "" : pos[0], cli.check, cli.refresh);
         }
         if (cmd == "net-cleanup") {
-            if (pos.size() != 1) throw Error("usage: holdfast net-cleanup NAME");
             net_cleanup(pos[0]);
             return 0;
         }
-        if (cmd == "path") {
-            if (pos.size() != 1) throw Error("usage: holdfast path PROFILE[@INSTANCE]");
-            return cmd_path(pos[0], o);
-        }
-        if (pos.size() != 1) throw Error("expected exactly one PROFILE (see --help)");
+        if (cmd == "path") return cmd_path(pos[0], o);
         Profile p = load(pos[0]);
 
         if (cmd == "run") return run_profile(p, o);
@@ -249,7 +258,11 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (cmd == "net-test") return net_test(p, o);
-        throw Error("unknown command: " + cmd + " (see holdfast help)");
+        throw Error("internal: command without a handler: " + cmd);
+    } catch (const UsageError& e) {
+        log::error(e.what());
+        std::fprintf(stderr, "Try: holdfast help%s\n", find_command(cmd) ? cat(" ", cmd).c_str() : "");
+        return 2;
     } catch (const PolicyError& e) {
         log::error(std::string("policy: ") + e.what());
         return 3;

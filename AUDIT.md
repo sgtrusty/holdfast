@@ -23,6 +23,14 @@ run. Policy, profile validation, ownership, profile exposure, and stale document
 | 7 | Low | Exposed host-loopback listeners are unauthenticated and reachable by any local process; Pyroclast profiles also unnecessarily published the model API to the host. | Mitigated/documented |
 | 8 | Low | Bridge state/lock/lease files created while running via sudo were not chowned to the target user. | Fixed |
 | 9 | Low | Stale `data/artifact`, `data/dep`, and `[deps]` references remained in docs, doctor output, and a test name. | Fixed |
+| 10 | High (function) | The bridge was published only if its check ran in the moment before pasta made itself non-dumpable; otherwise never. | Fixed |
+| 11 | High | A symlink left in the sandbox's `$HOME` (`.local -> /somewhere`) made the next run create and chmod host directories there, as root under sudo. | Fixed |
+| 12 | High | `--lan` and `--net=host\|wireguard` silently lifted `internet = no`, `allow` and `connect_ports`. | Fixed |
+| 13 | Medium | Bridge guard threads were never reaped and had no limit; a full target backlog could delay the end of a run. | Fixed |
+| 14 | Medium | The pyroclast recipes ran downloads without checking them (rustup script, ROCm wheels, Pillow, `huggingface_hub`, source, models). | Fixed |
+| 15 | Low | Any DRM render node counted as an AMD GPU. | Fixed |
+| 16 | Low | Every GPU profile was refused unless two `vm.compact*` sysctls were 0, which only some workloads need. | Fixed |
+| 17 | Medium | `qwen4-35b-a3b` (Strata) still installs unpinned Python packages (torch, transformers, ...). | Open |
 
 ## Details and fixes
 
@@ -36,8 +44,8 @@ Redesigned `src/core/bridge.cpp` / `src/core/bridge.hpp` and updated `src/core/s
   (`bridge.<generation>.lock`). The source opens and retains that lease fd for its entire run.
 - `bridge.live` is published atomically (temp file + `rename`) as v2 state containing profile, instance, pid,
   generation, and `{target port, host port, listener inode}` mappings.
-- Before publishing, the target verifies each host-loopback listener exists and is owned by a process in its process
-  tree (`/proc/net/tcp` inode + `/proc/<pid>/fd`).
+- Before publishing, the target verifies each host-loopback listener exists and belongs to the user pasta runs as
+  (`/proc/net/tcp` inode + uid; originally `/proc/<pid>/fd`, see finding 10).
 - A source `--bridge` no longer forwards directly to the target's host endpoint. It starts a RAII `BridgeGuards`
   listener bound to its own host loopback port for the source's whole lifetime and proxies through it. The guard
   verifies both the generation lease and the exact listener inode before forwarding. After the target exits, the
@@ -64,8 +72,8 @@ unlinked.
 ### 5. Port allocation / publication TOCTOU (Medium) — fixed
 
 Port allocation still uses the OS to choose a free loopback port, but `bridge.live` is not published until the
-actual listeners exist and are verified as listening sockets owned by the target process tree. If another process
-steals a chosen port or pasta fails to bind, state is not published (fail closed).
+actual listeners exist and are verified as listening sockets of the user pasta runs as. Another user's socket is never
+published. If anything takes a chosen port first, pasta fails to bind and the target run ends.
 
 ### 6. Conflicting network forwards (Medium) — fixed
 
@@ -115,6 +123,23 @@ Run in this environment:
 Not run here because the build/test toolchain is incomplete in this container: `predep check` / `predep e2e`
 (`premake5`, `libseccomp`, runtime libraries unavailable). Run those in the normal development environment before
 merging.
+
+### 10–17. Second pass (2027-01-01)
+
+- **10** `find_user_listener` in `bridge.cpp` checks the uid of the listening socket. A process of the same user is not an
+  opponent: it could write `bridge.live` itself. A source also waits up to 5 s for a target that is still starting.
+- **11** `make_private_dir_beneath` walks from the home with `openat`/`O_NOFOLLOW`. `refuse_symlinks_beneath` guards mount
+  points below `$HOME` and the tool image. The second is a check before use: another instance of the same sandbox running at
+  that moment could still swap a directory in between, for the mount points only.
+- **12** `check_network_rules` runs in the parser and again after the command line is applied.
+- **13** Finished threads are joined on the next connection; at most 128 connections at once; connecting gives up after 5 s.
+- **14** Every download has a sha256 in the recipe or its requirements files. AMD publishes no hashes for the ROCm wheels:
+  those were computed on 2027-01-01 and prove "unchanged since", not origin. rustup takes the hashes of the 1.100.0 toolchain
+  from static.rust-lang.org. `opencode` stays on "latest" by the owner's decision.
+- **16** `[gpu] require_compaction_off`, set in the three shipped GPU profiles, so nothing changes for them.
+- **17** Pinning needs a pip resolver run (`pip-compile --generate-hashes`) on a machine with Python.
+
+Not run for this pass: a real pasta bridge, `tests/e2e.sh`, `predep install`, a rebuild of the changed recipes, a real GPU.
 
 ## Residual notes
 

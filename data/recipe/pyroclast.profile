@@ -5,32 +5,41 @@
 # The artifact is built for gfx1100 (RX 7900 XTX/XT/GRE, Radeon PRO W7900) because 21 kernels x 13 chips takes long;
 # rebuild with PYROCLAST_CHIPS in this recipe if you need another RDNA chip. ROCm comes from AMD's TheRock wheels
 # (7.10.0a20251120, the version Strata's Linux/HIP setup uses); Pyroclast documents ROCm 10.2 as tested, so if a newer
-# compiler/API is required bump ROCM_VERSION/ROCM_INDEX here.
+# compiler/API is required change data/recipe/pyroclast/rocm-requirements.txt.
+#
+# Everything downloaded is checked against a hash kept in this repository before it is used: the source, rustup-init, the
+# ROCm wheels and the Python packages. The one link that is not: rustup takes the hashes of the (fixed) 1.100.0 toolchain
+# from static.rust-lang.org itself. Pyroclast has no external crates, and --locked keeps it that way.
 [recipe]
 shared = yes
 cache = yes
 name = pyroclast
 description = Pyroclast 0.7.4 binary for gfx1100 + ROCm 7.10 runtime libraries + Pillow (browser GUI; no host Rust/ROCm userland)
 os = debian-13-python
-needs = python3 curl tar gcc cc ld ldd awk grep
+needs = python3 curl tar gcc cc ld ldd awk grep sha256sum
 
 [network]
 mode = pasta
 
 [build]
 # Source files from data/recipe/pyroclast/ are copied into the build $HOME and hashed into the recipe stamp.
-files = hf_rocm_gpu_filter.c
+files = hf_rocm_gpu_filter.c rocm-requirements.txt python-requirements.txt
 run = export PATH="$CARGO_HOME/bin:$HOME/venv/bin:$PATH"
 run = python3 -m venv "$HOME/venv"
-run = "$HOME/venv/bin/pip" install --disable-pip-version-check --index-url https://rocm.nightlies.amd.com/v2/gfx110X-dgpu/ "rocm[libraries,devel]==7.10.0a20251120"
-run = curl -fsSL --proto =https --tlsv1.2 --retry 3 -o "$HOME/rustup-init.sh" https://sh.rustup.rs
-run = sh "$HOME/rustup-init.sh" -y --profile minimal --default-toolchain 1.100.0
+# --no-build-isolation: the rocm sdist is built with the setuptools installed here, not one pip fetches unchecked.
+run = "$HOME/venv/bin/pip" install --disable-pip-version-check --require-hashes --no-deps --only-binary :all: -r "$HOME/python-requirements.txt"
+run = "$HOME/venv/bin/pip" install --disable-pip-version-check --require-hashes --no-deps --no-build-isolation -r "$HOME/rocm-requirements.txt"
+run = curl -fsSL --proto =https --tlsv1.2 --retry 3 -o "$HOME/rustup-init" https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init
+run = echo "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  $HOME/rustup-init" | sha256sum -c -
+run = chmod 0755 "$HOME/rustup-init"
+run = "$HOME/rustup-init" -y --profile minimal --default-toolchain 1.100.0
 run = mkdir -p "$HOME/pyroclast"
 run = curl -fsSL --proto =https --tlsv1.2 --retry 3 -o "$HOME/pyroclast.tar.gz" https://github.com/AlienTekOrigin/Pyroclast/archive/refs/tags/v0.7.4.tar.gz
+run = echo "def5d54d47f1c38ed0dce0165c03d70d04f539bdb7b757771a0bc3cbeefa90cf  $HOME/pyroclast.tar.gz" | sha256sum -c -
 run = tar -xzf "$HOME/pyroclast.tar.gz" -C "$HOME/pyroclast" --strip-components=1
 run = SDK=$("$HOME/venv/bin/rocm-sdk" path --root)
 run = test -x "$SDK/llvm/bin/clang++"
-run = cd "$HOME/pyroclast" && PATH="$CARGO_HOME/bin:$PATH" PYROCLAST_ROCM="$SDK" PYROCLAST_CHIPS=gfx1100 cargo build --release
+run = cd "$HOME/pyroclast" && PATH="$CARGO_HOME/bin:$PATH" PYROCLAST_ROCM="$SDK" PYROCLAST_CHIPS=gfx1100 cargo build --release --locked
 run = mkdir -p "$ARTIFACT_DIR/bin" "$ARTIFACT_DIR/rocm/lib"
 run = cp "$HOME/pyroclast/target/release/pyroclast" "$ARTIFACT_DIR/bin/pyroclast"
 run = chmod 0755 "$ARTIFACT_DIR/bin/pyroclast"
@@ -48,7 +57,8 @@ run = LIB="$ARTIFACT_DIR/rocm/lib"; LP="$LIB:$LIB/rocm_sysdeps/lib:$LIB/host-mat
 # sandbox boundary. The shim source is data/recipe/pyroclast/hf_rocm_gpu_filter.c.
 run = gcc -shared -fPIC -O2 -Wall -Wextra -Werror -o "$ARTIFACT_DIR/rocm/lib/libhf_rocm_gpu_filter.so" "$HOME/hf_rocm_gpu_filter.c"
 run = chmod 0755 "$ARTIFACT_DIR/rocm/lib/libhf_rocm_gpu_filter.so"
-run = "$HOME/venv/bin/pip" install --disable-pip-version-check --target "$ARTIFACT_DIR/pylib" Pillow
+run = grep '^Pillow==' "$HOME/python-requirements.txt" > "$HOME/pillow.txt"
+run = "$HOME/venv/bin/pip" install --disable-pip-version-check --require-hashes --no-deps --only-binary :all: --target "$ARTIFACT_DIR/pylib" -r "$HOME/pillow.txt"
 run = printf '%s\n' '#!/bin/sh' 'set -eu' 'R="${HOME:?}/.local/share/pyroclast"' 'mkdir -p "$R/bin" "$R/models"' 'cp /artifacts/pyroclast/bin/pyroclast "$R/bin/pyroclast.new"' 'chmod 0755 "$R/bin/pyroclast.new"' 'mv "$R/bin/pyroclast.new" "$R/bin/pyroclast"' 'for d in /artifacts/*; do' '  [ -d "$d" ] || continue' '  [ "$d" = /artifacts/pyroclast ] && continue' '  for f in "$d"/*; do' '    [ -e "$f" ] || continue' '    ln -sfn "$f" "$R/models/"' '  done' 'done' 'exec "$R/bin/pyroclast" "$@"' > "$ARTIFACT_DIR/launch"
 run = chmod 0755 "$ARTIFACT_DIR/launch"
 run = LIB="$ARTIFACT_DIR/rocm/lib"; LP="$LIB:$LIB/rocm_sysdeps/lib:$LIB/host-math/lib"; LD_LIBRARY_PATH="$LP" "$ARTIFACT_DIR/bin/pyroclast" --version

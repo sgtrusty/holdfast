@@ -16,7 +16,8 @@ multi-user daemon; container image management; Windows/macOS.
 
 ```
 src/
-  main.cpp                CLI grammar, command dispatch, exit codes
+  main.cpp                command dispatch, exit codes
+  cli/args.{hpp,cpp}      command and option tables, help, parsing    cli/complete.{hpp,cpp}  shell completion candidates
   util/common.{hpp,cpp}   Error types, trim/split_words/shell_quote, path_under/norm/canon
   util/log.{hpp,cpp}      leveled stderr logger
   util/sys.{hpp,cpp}      User resolution, argv-only exec (run/capture/spawn/wait), sudo wrapping +
@@ -49,8 +50,10 @@ holdfast print|check PROFILE                holdfast net-test PROFILE | net-clea
 holdfast list [host|bundle|libs|os|recipes|displays]
 holdfast instances PROFILE                  holdfast path PROFILE[@INSTANCE]
 holdfast doctor | help | version
-opts: --net=none|pasta|host|wireguard --allow=HOST,... --lan --wg=FILE --cwd=DIR --no-cwd --open=PATH -y -n/--dry-run --refresh --check -v
 ```
+The options are listed by `holdfast help COMMAND` and in `man/holdfast.1`. `src/cli/args.cpp` holds one table of commands and
+one of options; parsing, help and `holdfast __complete` (which the scripts in `completions/` call) all read them.
+
 There is no bundle or purge command: a bundle profile sets its userland up on first `run`, and state is plain folders
 under the data dir that you can inspect or delete (`doctor` prints the location). Details: `docs/CONCEPTS.md`, `src/cli/args.cpp`.
 `--` ends option parsing; everything after replaces `[profile] command`.

@@ -1,0 +1,7 @@
+# ROCm 7.10.0a20251120 for gfx110X from AMD's TheRock index, which publishes no hashes. These were computed from the files
+# on 2027-01-01, so they prove "the same files as on that day", not "what AMD meant to publish".
+# To move to another version: download the four files, run sha256sum, and change URL and hash together.
+rocm @ https://rocm.nightlies.amd.com/v2/gfx110X-dgpu/rocm-7.10.0a20251120.tar.gz --hash=sha256:ea1d8ac6630c5a9ce49ecd0f1a8714f0999fcfea6d86bd5a1a98c38879b2e1ff
+rocm-sdk-core @ https://rocm.nightlies.amd.com/v2/gfx110X-dgpu/rocm_sdk_core-7.10.0a20251120-py3-none-linux_x86_64.whl --hash=sha256:17a7ff3e0e94c29d9be682124b7339001e7e7727e2319847b677219fed4532c8
+rocm-sdk-devel @ https://rocm.nightlies.amd.com/v2/gfx110X-dgpu/rocm_sdk_devel-7.10.0a20251120-py3-none-linux_x86_64.whl --hash=sha256:a17958480b4ef5ad5f61b0b0575494c91b55e22366a9bf3594d8baf415c77a41
+rocm-sdk-libraries-gfx110x-dgpu @ https://rocm.nightlies.amd.com/v2/gfx110X-dgpu/rocm_sdk_libraries_gfx110x_dgpu-7.10.0a20251120-py3-none-linux_x86_64.whl --hash=sha256:0f4788c4ed21719fbb4ba8e626c75f831652d8ef20b17339fa5a2467bd9be8b4

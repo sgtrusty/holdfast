@@ -29,9 +29,9 @@ fs::path bridge_live_path(const Paths& paths);
 class BridgeExpose {
 public:
     // exclude_host_ports: extra host ports not to pick for an expose endpoint (publish/connect ports are always excluded).
-    // The live state is published only after each exposed host endpoint is a listening socket owned by this process
-    // tree, so a source never accepts a stale endpoint or a port that another process grabbed first.
-    BridgeExpose(const Paths& paths, const Profile& p, const std::vector<int>& exclude_host_ports = {});
+    // listener_uid: the user pasta runs as. The live state is published only after each exposed host endpoint is a
+    // listening socket of that user, so a source never accepts a stale endpoint or a port another user grabbed first.
+    BridgeExpose(const Paths& paths, const Profile& p, uid_t listener_uid, const std::vector<int>& exclude_host_ports = {});
     ~BridgeExpose();
     BridgeExpose(const BridgeExpose&) = delete;
     BridgeExpose& operator=(const BridgeExpose&) = delete;
@@ -42,6 +42,7 @@ private:
     void publish_loop();
     void write_live_state(const std::vector<unsigned long long>& inodes);
 
+    uid_t listener_uid_;
     int dirfd_ = -1;
     int lock_fd_ = -1;
     int lease_fd_ = -1;

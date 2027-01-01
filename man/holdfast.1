@@ -1,0 +1,268 @@
+.\" Every command and option in src/cli/args.cpp must appear here: tests/test_main.cpp checks it.
+.Dd January 1, 2027
+.Dt HOLDFAST 1
+.Os
+.Sh NAME
+.Nm holdfast
+.Nd run programs in declarative bubblewrap sandboxes
+.Sh SYNOPSIS
+.Nm
+.Cm run
+.Op Ar options
+.Ar profile Ns Op @ Ns Ar instance
+.Op Fl \- Ar command ...
+.Nm
+.Ar command
+.Op Ar options
+.Op Ar argument ...
+.Sh DESCRIPTION
+.Nm
+runs a program with only the files, network and devices its profile grants.
+Everything is off until a profile, or an option below, turns it on.
+.Pp
+.Ar profile
+is a name shown by
+.Nm Cm list ,
+or a path to a
+.Pa .profile
+file.
+.Ar profile Ns @ Ns Ar instance
+runs the same profile with a separate home: credentials and history are never shared between instances.
+Without
+.Ar instance
+the instance is
+.Dq default .
+.Pp
+Everything after
+.Fl Fl
+replaces the profile's command and is passed on exactly as given, without a shell.
+.Sh COMMANDS
+.Ss Sandboxes
+.Bl -tag -width Ds
+.It Cm run Ar profile Op Fl \- Ar command ...
+Run a sandbox.
+The first run of a bundle profile sets up its userland.
+.It Cm print Ar profile Op Fl \- Ar command ...
+Show the exact
+.Xr bwrap 1
+command and change nothing.
+.It Cm check Ar profile
+Validate a profile.
+.It Cm path Ar profile
+Print its persistent home directory.
+.It Cm instances Ar profile
+List the instances that exist.
+With
+.Fl v ,
+also their homes.
+.El
+.Ss Profiles and data
+.Bl -tag -width Ds
+.It Cm list Op Cm host | bundle | libs | os | recipes | displays
+List profiles, or the data files of one kind.
+With
+.Fl v ,
+show which file each comes from.
+.It Cm artifact Cm adopt | rebuild Ar name
+.Cm adopt
+accepts an existing artifact as built by its current shared recipe;
+.Cm rebuild
+runs the recipe again.
+.It Cm libs Op Ar os
+Scan this host and print its library file list.
+See
+.Fl Fl check
+and
+.Fl Fl refresh .
+.It Cm desktop Op Cm install | remove
+Menu entries for profiles with
+.Li "[desktop] launcher = yes" .
+.El
+.Ss Host
+.Bl -tag -width Ds
+.It Cm config Op Cm gpu Op Ar index | id ... | Cm all | default
+Show or save which GPU is shared by default.
+.It Cm doctor
+Check prerequisites and show where state lives.
+.It Cm net-test Ar profile
+Test the WireGuard kill switch.
+.It Cm net-cleanup Ar name
+Remove a stale network namespace.
+.El
+.Ss Help
+.Bl -tag -width Ds
+.It Cm help Op Ar command
+The overview, or one command with its options.
+.Fl h
+and
+.Fl Fl help
+do the same.
+.It Cm version
+Print the version.
+.El
+.Sh OPTIONS
+Options go after the command, before or after the profile.
+A value may be written
+.Fl Fl name Ns = Ns Ar value
+or
+.Fl Fl name Ar value ;
+.Fl Fl gpu
+takes only the first form.
+An option that the command does not use is an error.
+.Ss Files
+.Bl -tag -width Ds
+.It Fl Fl cwd Ns = Ns Ar dir
+Mount
+.Ar dir
+as the working tree, without asking.
+.It Fl Fl no-cwd
+Mount no working tree.
+.It Fl y , Fl Fl yes
+Mount the current directory without asking.
+Other questions are still asked.
+.It Fl Fl open Ns = Ns Ar path
+Mount that file or directory read-write and pass its path to the command.
+May be given up to 8 times.
+.It Fl Fl instance Ns = Ns Ar name
+Use the state directory
+.Ar name ;
+the same as
+.Ar profile Ns @ Ns Ar name .
+.El
+.Ss Network
+These choose within what the profile permits.
+They cannot lift a limit that it sets, such as
+.Li "internet = no" .
+.Bl -tag -width Ds
+.It Fl Fl net Ns = Ns Cm none | pasta | host | wireguard
+Override the profile's network mode.
+.Cm pasta
+is a private namespace with internet access but no access to the local network.
+.It Fl Fl allow Ns = Ns Ar host , Ns ...
+With
+.Cm pasta :
+reach only these hosts.
+.It Fl Fl lan
+With
+.Cm pasta :
+also reach the local network.
+.It Fl Fl bridge Ns = Ns Ar target Ns Oo @ Ns Ar instance Oc : Ns Ar port
+With
+.Cm pasta :
+reach a port that the running sandbox
+.Ar target
+lists under
+.Li "[network] expose" ,
+at the same port on 127.0.0.1.
+May be repeated.
+.It Fl Fl wg Ns = Ns Ar file
+Use this WireGuard configuration.
+.El
+.Ss Devices and keys
+.Bl -tag -width Ds
+.It Fl Fl gpu Ns Op = Ns Cm default | all | Ar index , Ns ...
+Share AMD GPUs for this run, even if the profile does not ask for one.
+Alone, it shares the GPU saved with
+.Nm Cm config gpu ,
+or else the one with the most memory.
+The sandbox can then reach the host's GPU driver; see
+.Sx SECURITY .
+.It Fl Fl ssh-key Ns = Ns Ar name | path
+Let the sandbox sign in with that private key through an agent on the host.
+It never sees the key.
+The profile must allow it.
+.It Fl Fl no-ssh-key
+Ignore the rules in
+.Pa ~/.config/holdfast/ssh-keys .
+.El
+.Ss General
+.Bl -tag -width Ds
+.It Fl Fl debug
+Open
+.Xr bash 1
+or
+.Xr sh 1
+in the sandbox instead of its command.
+.It Fl Fl refresh
+With
+.Cm run :
+redo a changed userland and the recipes first.
+With
+.Cm libs :
+rewrite the saved list.
+.It Fl Fl check
+With
+.Cm libs :
+exit 1 if the saved list is out of date.
+.It Fl n , Fl Fl dry-run
+The same as the
+.Cm print
+command.
+.It Fl v , Fl Fl verbose
+More detail.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width HOLDFAST_PROFILES
+.It Ev HOLDFAST_HOME
+Where state lives, instead of
+.Pa ~/.local/share/holdfast .
+.It Ev HOLDFAST_PROFILES
+A directory searched first for profiles.
+.It Ev HOLDFAST_DATA
+A data directory searched first.
+.It Ev HOLDFAST_SSH_KEYS
+The directory where
+.Fl Fl ssh-key
+looks up names.
+.It Ev NO_COLOR
+Turn colour off.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa ~/.config/holdfast/profiles/
+Your own profiles.
+.It Pa ~/.config/holdfast/config
+Host preferences.
+No sandbox can read or change it.
+.It Pa ~/.local/share/holdfast/
+Userlands, artifacts and sandbox homes.
+.It Pa /opt/holdfast/
+The program, its data and its documentation.
+.El
+.Sh EXIT STATUS
+The sandboxed command's own status, or 128 plus the signal that ended it.
+.Nm
+itself exits with
+1 for an error,
+2 for a wrong command line,
+3 when policy refuses a mount, and
+70 for an internal error.
+.Sh EXAMPLES
+Run a program in the current directory, then with a separate identity elsewhere:
+.Bd -literal -offset indent
+holdfast run opencode
+holdfast run claude@work --cwd ~/src/app
+.Ed
+.Pp
+Let one sandbox use a model server that runs in another:
+.Bd -literal -offset indent
+holdfast run pyroclast-mistral5
+holdfast run opencode --bridge pyroclast-mistral5:8083
+.Ed
+.Pp
+Look around inside a sandbox:
+.Bd -literal -offset indent
+holdfast run --debug opencode
+.Ed
+.Sh SEE ALSO
+.Xr bwrap 1 ,
+.Xr pasta 1
+.Pp
+.Pa /opt/holdfast/docs/PROFILE_REFERENCE.md
+describes the profile format.
+.Sh SECURITY
+A sandbox is not a virtual machine: kernel bugs that the program can reach are not contained.
+A shared GPU widens that to the GPU driver, so use
+.Fl Fl gpu
+only with code you trust.
+Profiles and recipes are code run on your behalf: read them first.

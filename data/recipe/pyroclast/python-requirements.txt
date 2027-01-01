@@ -1,0 +1,3 @@
+# From PyPI, hashes as published there. setuptools builds the rocm sdist; Pillow decodes pictures for the GUI (cp313).
+setuptools==84.2.1 --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
+Pillow==13.0.0 --hash=sha256:5f56499c1a74d2b862beb0c33b8016f99d095858455df9d21583bbbc1c15b582

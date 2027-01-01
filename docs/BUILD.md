@@ -12,10 +12,14 @@ curl -fsSL "https://github.com/10per5/predep/releases/latest/download/predep-lin
 predep                # build the holdfast binary            -> bin/holdfast
 predep check          # build + unit tests                   (zero warnings is the bar)
 predep e2e            # real-bwrap smoke test (non-root, needs userns)
-predep install        # optional; installs the binary, data/ (profiles, libs, os) and docs under /opt/holdfast. Run it as
-                      # yourself: predep refuses sudo and asks for it only for the copies that need it (/opt).
+predep install        # optional; installs the binary, data/ (profiles, libs, os) and docs under /opt/holdfast, and the man
+                      # page and bash/zsh/fish completions under /usr/local/share. Run it as yourself: predep refuses
+                      # sudo and asks for it only for the copies that need it.
 holdfast desktop install   # optional; menu entries for profiles with `[desktop] launcher = yes` (see PROFILE_REFERENCE)
 ```
+
+Open a new shell after installing to get completion. Without installing: `source completions/holdfast.bash`, and
+`man ./man/holdfast.1`. Bash needs the `bash-completion` package to find the installed file by itself.
 
 Or directly: `premake5 gmake && make config=release -j$(nproc) && ./bin/holdfast_tests`.
 Terminal and end-to-end checks: `sh tests/e2e.sh ./bin/holdfast`, `sh tests/e2e_tty.sh ./bin/holdfast`.

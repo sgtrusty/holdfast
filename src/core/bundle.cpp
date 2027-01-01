@@ -424,6 +424,7 @@ Profile local_recipe_profile(const Profile& p, const Recipe& d) {
     r.gpu = GpuMode::None;
     r.gpu_select.clear();
     r.gpu_allow_host_network = false;
+    r.gpu_require_compaction_off = false;
     r.limits = {};
     r.screencast = ScreencastMode::None;
     r.clipboard_out = false;

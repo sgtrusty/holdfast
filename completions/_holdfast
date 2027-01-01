@@ -1,0 +1,36 @@
+#compdef holdfast
+# zsh completion for holdfast. The candidates come from `holdfast __complete`, so this file does not change with options.
+# Installed as <datadir>/zsh/site-functions/_holdfast; or put completions/ in $fpath before compinit.
+
+_holdfast() {
+    local line mode=none prefix= tab=$'\t'
+    local -a texts shown open_texts open_shown
+    local cur=$PREFIX
+    for line in "${(@f)$(${~words[1]} __complete "${(@Q)words[2,CURRENT-1]}" "${(Q)cur}" 2>/dev/null)}"; do
+        case $line in
+            :files*) mode=files prefix=${${line#:files}# } ;;
+            :dirs*) mode=dirs prefix=${${line#:dirs}# } ;;
+            :command) mode=command ;;
+            :none | '') ;;
+            *)
+                local text=${line%%$tab*} help=${line#*$tab}
+                if [[ $text == *= ]]; then
+                    open_texts+=("$text") open_shown+=("${(r:28:)text} $help")
+                else
+                    texts+=("$text") shown+=("${(r:28:)text} $help")
+                fi
+                ;;
+        esac
+    done
+    local ret=1
+    (( $#texts )) && compadd -l -d shown -a texts && ret=0
+    (( $#open_texts )) && compadd -l -S '' -d open_shown -a open_texts && ret=0
+    case $mode in
+        files) compset -P "${(b)prefix}"; _files && ret=0 ;;
+        dirs) compset -P "${(b)prefix}"; _files -/ && ret=0 ;;
+        command) _files && ret=0 ;;
+    esac
+    return ret
+}
+
+_holdfast "$@"

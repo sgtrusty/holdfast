@@ -35,6 +35,7 @@ holdfast run lazygit-dev                      # first run builds a private Alpin
 holdfast print claude                         # the exact bwrap command line, nothing is started
 holdfast check ./myproject.profile            # validate a profile
 holdfast run --debug claude                   # a shell inside that exact sandbox
+holdfast help run                             # every option of a command; `man holdfast` has the full manual
 holdfast run --refresh lazygit-dev            # rebuild a bundle userland after its data/os file changed
 holdfast list -v                              # profiles and where they live
 holdfast list bundle | fuzzel --dmenu         # only bundle profiles, e.g. for a launcher
@@ -70,7 +71,7 @@ Everything is **off until a profile turns it on**: network, display, sound, came
   (fail closed when neither is available), and `[limits] memlock = SIZE` (or the host config default) applies a finite
   child `RLIMIT_MEMLOCK` after checking the host hard limit; no `unlimited` requirement. By default only the highest-GPU
   is shared, with a warning when others exist; select more with `[gpu] select = ...`, `--gpu=...`, or save a host
-  preference with `holdfast config gpu`.
+  preference with `holdfast config gpu`. `--gpu` also shares a GPU for one run with a profile that has no `[gpu]`.
 - **Keep identities apart.** `claude@work` and `claude@personal` get separate homes and network namespaces.
 - **Hand over only what you decide.** A single SSH key through a private agent (limited to named servers, so it never
   touches the key file), and the clipboard as `none`, `text` (sandbox → host) or `image` (also lets a terminal agent read

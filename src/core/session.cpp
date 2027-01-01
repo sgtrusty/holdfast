@@ -172,8 +172,23 @@ void apply_instance(Profile& p, const RunOptions& o) {
     // Also without o.instance: `default` gets a restricted device only if it is listed.
     auto excluded = [&](const Strings& only) { return !only.empty() && std::find(only.begin(), only.end(), p.instance) == only.end(); };
     if (excluded(p.camera_instances)) p.camera = CameraMode::None;
-    if (excluded(p.gpu_instances)) p.gpu = GpuMode::None;
+    if (excluded(p.gpu_instances)) {       // the whole section goes, or validate_profile sees a `select` without a mode
+        p.gpu = GpuMode::None;
+        p.gpu_select.clear();
+        p.gpu_allow_host_network = p.gpu_require_compaction_off = false;
+    }
     if (excluded(p.screencast_instances)) p.screencast = ScreencastMode::None;
+}
+
+void apply_gpu_option(Profile& p, const RunOptions& o) {
+    if (!o.gpu || p.gpu == GpuMode::Amdgpu) return;
+    // `instances` is the profile saying who may have the GPU; a flag must not hand it to an identity left out on purpose.
+    if (!p.gpu_instances.empty() && std::find(p.gpu_instances.begin(), p.gpu_instances.end(), p.instance) == p.gpu_instances.end())
+        throw Error(cat("--gpu: profile '", p.name, "' limits its GPU to instance(s) ", join(p.gpu_instances, " "), ", not '", p.instance,
+                        "'; run one of those, or add this one to [gpu] instances"));
+    p.gpu = GpuMode::Amdgpu;
+    log::warn(cat("--gpu: sharing a GPU with '", state_label(p), "' for this run only; its profile does not ask for one. Everything in "
+                  "the sandbox, including code an agent downloads or writes, can reach the host GPU driver"));
 }
 
 void validate_profile(const Profile& p, bool has_cmd) {
@@ -281,6 +296,8 @@ int run_profile(Profile p, RunOptions o) {
         if (p.net != NetMode::Pasta) throw Error("--allow needs pasta networking: add --net=pasta");
         p.net_allow = *o.allow;
     }
+    if (o.net || o.lan || o.allow)
+        check_network_rules(p, cat("profile '", p.name, "' with this run's --net/--lan/--allow (flags cannot lift a limit the profile sets; edit the profile or run a copy of it)"));
     if (o.debug) {
         if (!o.command.empty()) throw Error("--debug replaces the command with a shell; drop the words after `--`");
         o.command = debug_shell(p);
@@ -291,9 +308,7 @@ int run_profile(Profile p, RunOptions o) {
     if (o.ssh_key && o.no_ssh_key) throw Error("--ssh-key and --no-ssh-key contradict each other");
     if (o.ssh_key && !p.ssh_allow_key)
         throw Error(cat("profile '", p.name, "' does not take an ssh key: add `[ssh] allow_key = yes` to it"));
-    if (o.gpu && p.gpu != GpuMode::Amdgpu)
-        throw Error(cat("--gpu needs [gpu] mode = amdgpu in profile '", p.name, "' (selection never turns GPU access on by itself; "
-                        "or this instance is excluded by [gpu] instances)"));
+    apply_gpu_option(p, o);
     validate_profile(p, !o.command.empty());
     Prepared pr = prepare(p, o);
     BridgeGuards bridge_guards(o.bridges, pr.user, p);
@@ -516,9 +531,9 @@ int run_profile(Profile p, RunOptions o) {
         auto sysctl = [](const char* path) {
             try { return trim(read_file(path)); } catch (...) { return std::string(); }
         };
-        // Memlock policy is validated above (including the optional per-run sudo/prlimit fallback); here only the
-        // RDNA3 compaction sysctls remain as a hard preflight requirement.
-        const std::string problem = gpu_host_limit_problem(
+        // Memlock policy is validated above (including the optional per-run sudo/prlimit fallback). The compaction sysctls
+        // are a need of particular workloads (Strata on RDNA3), so the profile states it.
+        const std::string problem = !p.gpu_require_compaction_off ? std::string() : gpu_host_limit_problem(
             0, 0, 0,
             sysctl("/proc/sys/vm/compact_unevictable_allowed"),
             sysctl("/proc/sys/vm/compaction_proactiveness"));
@@ -597,7 +612,7 @@ int run_profile(Profile p, RunOptions o) {
     std::unique_ptr<BridgeExpose> bridge_expose;
     std::vector<std::pair<int, int>> expose_map;
     if (!p.net_expose_ports.empty()) {
-        bridge_expose = std::make_unique<BridgeExpose>(pr.paths, p);
+        bridge_expose = std::make_unique<BridgeExpose>(pr.paths, p, pr.user.uid);
         expose_map = bridge_expose->mappings();
         for (const auto& [host_port, target_port] : expose_map)
             log::info(cat("net: expose ", target_port, " for bridges at host 127.0.0.1:", host_port,

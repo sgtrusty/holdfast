@@ -71,6 +71,19 @@ bool valid_instance_name(const std::string& name) {
     return std::regex_match(name, ok);
 }
 
+void check_network_rules(const Profile& p, const std::string& o) {
+    const bool outside_pasta = p.net == NetMode::Host || p.net == NetMode::Wireguard;
+    if (p.net_lan && !p.net_allow.empty()) throw ProfileError(o + ": [network] lan = yes does not combine with allow");
+    if (p.net_lan && outside_pasta) throw ProfileError(o + ": [network] lan only applies to mode = pasta");
+    if (!p.net_internet && p.net_lan) throw ProfileError(o + ": [network] internet = no does not combine with lan");
+    if (!p.net_internet && !p.net_allow.empty()) throw ProfileError(o + ": [network] internet = no does not combine with allow");
+    if (!p.net_internet && outside_pasta) throw ProfileError(o + ": [network] internet = no only works with mode = pasta (or none)");
+    if (!p.net_allow.empty() && outside_pasta)
+        throw ProfileError(o + ": [network] allow only works with mode = pasta (or none, for --net=pasta)");
+    if (!p.net_connect_ports.empty() && outside_pasta)
+        throw ProfileError(o + ": [network] connect_ports only works with mode = pasta (or none, for --net=pasta)");
+}
+
 Profile parse_profile(const std::string& text, const std::string& o) {
     Profile p;
     for (const Line& l : parse_ini(text, o)) {
@@ -276,6 +289,7 @@ Profile parse_profile(const std::string& text, const std::string& o) {
                 else bad(l, o, "expected none|amdgpu");
             } else if (k == "instances") append_instances(p.gpu_instances, l, o);
             else if (k == "allow_host_network") p.gpu_allow_host_network = as_bool(l, o);
+            else if (k == "require_compaction_off") p.gpu_require_compaction_off = as_bool(l, o);
             else if (k == "select") {
                 if (!p.gpu_select.empty()) bad(l, o, "give select once");
                 const Strings words = split_ws(v);
@@ -389,24 +403,17 @@ Profile parse_profile(const std::string& text, const std::string& o) {
         }
     }
     if (p.net_allow.empty() && p.net_ports != std::vector<int>{443}) throw ProfileError(o + ": [network] ports only limits an allow list");
-    if (p.net_lan && !p.net_allow.empty()) throw ProfileError(o + ": [network] lan = yes does not combine with allow");
-    if (p.net_lan && (p.net == NetMode::Host || p.net == NetMode::Wireguard)) throw ProfileError(o + ": [network] lan only applies to mode = pasta");
-    if (!p.net_internet && p.net_lan) throw ProfileError(o + ": [network] internet = no does not combine with lan");
-    if (!p.net_internet && !p.net_allow.empty()) throw ProfileError(o + ": [network] internet = no does not combine with allow");
+    check_network_rules(p, o);
     if (p.gpu != GpuMode::Amdgpu && !p.gpu_select.empty())
         throw ProfileError(o + ": [gpu] select needs [gpu] mode = amdgpu (selection never turns GPU access on by itself)");
     if (p.gpu != GpuMode::Amdgpu && p.gpu_allow_host_network)
         throw ProfileError(o + ": [gpu] allow_host_network needs [gpu] mode = amdgpu");
+    if (p.gpu != GpuMode::Amdgpu && p.gpu_require_compaction_off)
+        throw ProfileError(o + ": [gpu] require_compaction_off needs [gpu] mode = amdgpu");
     if (p.gpu == GpuMode::Amdgpu && p.net == NetMode::Host && !p.gpu_allow_host_network)
         throw ProfileError(o + ": [gpu] mode = amdgpu does not combine with [network] mode = host (host networking exposes "
                            "host abstract sockets such as X11/D-Bus beside the GPU); use mode = pasta (with publish = PORT "
                            "for a local page), or set [gpu] allow_host_network = yes if this is a trusted-code profile");
-    if (!p.net_internet && (p.net == NetMode::Host || p.net == NetMode::Wireguard))
-        throw ProfileError(o + ": [network] internet only applies to mode = pasta");
-    if (!p.net_allow.empty() && (p.net == NetMode::Host || p.net == NetMode::Wireguard))
-        throw ProfileError(o + ": [network] allow only works with mode = pasta (or none, for --net=pasta)");
-    if (!p.net_connect_ports.empty() && (p.net == NetMode::Host || p.net == NetMode::Wireguard))
-        throw ProfileError(o + ": [network] connect_ports only works with mode = pasta (or none, for --net=pasta)");
     if (!p.net_publish_ports.empty() && p.net != NetMode::Pasta)
         throw ProfileError(o + ": [network] publish = PORT needs mode = pasta (it forwards host 127.0.0.1:PORT to sandbox 127.0.0.1:PORT only)");
     if (!p.net_expose_ports.empty() && p.net != NetMode::Pasta)

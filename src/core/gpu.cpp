@@ -86,7 +86,15 @@ unsigned long long vram_for(const fs::path& sys, const std::string& render) {
 
 }  // namespace
 
-std::vector<fs::path> find_amd_gpu_devices(const fs::path& dev) {
+// Every vendor's render node has the DRM major, so the major alone would call an Intel or NVIDIA card an AMD GPU. ROCm
+// needs the amdgpu driver; a node whose driver cannot be read is left out.
+bool amdgpu_drives(const std::string& render, const fs::path& sys) {
+    std::error_code ec;
+    const fs::path driver = fs::read_symlink(sys / "class" / "drm" / render / "device" / "driver", ec);
+    return !ec && driver.filename() == "amdgpu";
+}
+
+std::vector<fs::path> find_amd_gpu_devices(const fs::path& dev, const fs::path& sys) {
     static const std::regex render("^renderD[0-9]{1,3}$");
     constexpr unsigned kDrmMajor = 226;    // drivers/gpu/drm/drm_drv.c
     const unsigned kKfdMajor = kfd_major();
@@ -97,7 +105,7 @@ std::vector<fs::path> find_amd_gpu_devices(const fs::path& dev) {
     std::error_code ec;
     for (fs::directory_iterator it(dri, ec), end; !ec && it != end; it.increment(ec)) {
         if (!std::regex_match(it->path().filename().string(), render)) continue;
-        if (is_char_major(it->path(), kDrmMajor)) out.push_back(it->path());
+        if (is_char_major(it->path(), kDrmMajor) && amdgpu_drives(it->path().filename().string(), sys)) out.push_back(it->path());
     }
     std::sort(out.begin(), out.end());
     return out;
@@ -139,7 +147,7 @@ std::vector<GpuInfo> discover_amd_gpus(const fs::path& dev, const fs::path& sys)
     for (fs::directory_iterator it(dev / "dri", ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = it->path().filename().string();
         if (!std::regex_match(name, render_re)) continue;
-        if (!is_char_major(it->path(), kDrmMajor)) continue;
+        if (!is_char_major(it->path(), kDrmMajor) || !amdgpu_drives(name, sys)) continue;
         GpuInfo g;
         g.node = it->path();
         g.render = name;

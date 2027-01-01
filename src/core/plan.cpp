@@ -390,16 +390,22 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
     // real run does).
     if (!c.dry) {
         make_private_dir(c.paths.home);
-        for (auto s : kXdgSub) make_private_dir(c.paths.home / s);
-        for (auto& d : p.home_dirs) make_private_dir(c.paths.home / d);
+        for (auto s : kXdgSub) make_private_dir_beneath(c.paths.home, s);      // the sandbox owns what is in there: never
+        for (auto& d : p.home_dirs) make_private_dir_beneath(c.paths.home, d);  // follow a symlink it left behind
     }
     b.bind(c.paths.home, fhome);
+    // bwrap creates missing mount points, and $HOME is the sandbox's own tree: a symlink on the way would move the mount.
+    const auto mount_point = [&](const fs::path& dst) {
+        const fs::path d = norm(dst);
+        if (d != fhome && path_under(d, fhome)) refuse_symlinks_beneath(c.paths.home, d.lexically_relative(fhome));
+        return dst;
+    };
 
     // A named instance's tool comes from the shared squashfs image (read-only), mounted at the declared $HOME-relative
     // tool dirs; the writable config/history state of $HOME (.local/share, .config, ...) stays in the instance home.
     // The default instance owns a writable tool copy.
     for (const auto& d : c.tool_dirs)
-        if (!c.tool_mnt.empty()) b.ro_bind(c.tool_mnt / d, fhome / d);
+        if (!c.tool_mnt.empty()) b.ro_bind(c.tool_mnt / d, mount_point(fhome / d));
 
     for (const auto& m : p.home_binds) {
         fs::path src = c.user.home / expand(m.src, vc);
@@ -407,7 +413,7 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
             if (m.optional) continue;
             throw Error("[home] bind source does not exist: " + src.string());
         }
-        fs::path dst = fhome / (m.dst.empty() ? expand(m.src, vc) : expand(m.dst, vc));
+        const fs::path dst = mount_point(fhome / (m.dst.empty() ? expand(m.src, vc) : expand(m.dst, vc)));
         c.policy->check_bind(src, m.rw);
         if (m.rw) b.bind(canon(src), dst); else b.ro_bind(canon(src), dst);
     }
@@ -420,7 +426,7 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
         for (const auto& s : srcs) {
             if (!fs::exists(s)) continue;
             any = true;
-            fs::path dst = m.dst.empty() ? fs::path(s) : fs::path(expand(m.dst, vc));
+            const fs::path dst = mount_point(m.dst.empty() ? fs::path(s) : fs::path(expand(m.dst, vc)));
             c.policy->check_bind(s, m.rw);
             if (m.rw) b.bind(canon(s), dst); else b.ro_bind(canon(s), dst);
         }
@@ -430,7 +436,7 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
     // -- working tree + .git guard ---------------------------------------------
     if (c.mount_cwd) {
         c.policy->check_cwd(c.cwd);
-        b.bind(c.cwd, p.cwd_dest);
+        b.bind(c.cwd, mount_point(p.cwd_dest));
         if (p.git_protect) {
             size_t n = 0;
             for (const auto& g : find_git_entries(c.cwd)) {
@@ -607,7 +613,7 @@ Plan build_plan(const Profile& p, const PlanCtx& c) {
     }
     if (p.clipboard_out) {
         write_file(c.session / "clip", "", 0600);
-        b.bind(c.session / "clip", p.clipboard_path);
+        b.bind(c.session / "clip", mount_point(p.clipboard_path));
         log::warn("clipboard=out: programs in the sandbox can replace your host clipboard at any time; check what you paste");
     }
     std::string path_prefix;                           // the clipboard stand-ins must win over any real xclip/wl-paste

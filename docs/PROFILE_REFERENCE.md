@@ -99,6 +99,9 @@ non-public addresses in a DNS answer are ignored.
 Lookups are cached for one hour in `<data>/cache/pasta-iplist.toml` (`run --refresh` looks them up again). An expired
 entry is never reused: if the lookup fails, the run fails. A running session keeps the addresses it started with.
 
+`--net`, `--allow` and `--lan` choose within what the profile permits; they cannot lift a limit it sets. `--lan` with
+`internet = no`, or `--net=host|wireguard` with `internet = no`, `allow` or `connect_ports`, is refused just as it is in a file.
+
 **This restricts addresses, not names.** Another site sharing an address (common behind a CDN) is reachable, and code in
 the sandbox can still upload to its own account on an allowed host. See `docs/DEFERRED.md`, "Network allow list".
 
@@ -115,11 +118,12 @@ addresses/wildcards). The port has no authentication of its own: every local hos
 `expose = PORT …` (pasta only) opts the sandbox in to **bridge** access from another holdfast sandbox:
 `holdfast run SOURCE --bridge TARGET[@INSTANCE]:PORT` lets SOURCE reach `127.0.0.1:PORT` inside TARGET on the same
 port. TARGET holds a persistent owner lock for its lifetime and publishes `<state>/bridge.live` atomically only after
-each exposed host-loopback endpoint is a listening socket owned by its process tree. State carries a random generation
+each exposed host-loopback endpoint is a listening socket of the user pasta runs as (another user's socket on that port
+is refused; if anything else took the port, pasta cannot bind it and TARGET ends). State carries a random generation
 token tied to a generation-specific lease file and the verified listener inode. SOURCE's `--bridge` keeps a source-side
 guard listener bound for its whole run and only proxies to the target endpoint while that exact generation lease and
 listener inode still match; when TARGET exits, the guard keeps its own host port and rejects further connections, so a
-reused target port can never reach another service. Only `expose` grants bridge access — `publish` remains host-facing
+reused target port can never reach another service. The guard forwards at most 128 connections at once. Only `expose` grants bridge access — `publish` remains host-facing
 and does **not** allow a bridge. A stale state file, a restarting target, or a port grabbed by another process never
 grants access. TARGET's live state and generation lease are removed by RAII; the persistent lock file itself stays and
 is never unlinked. Residual risk: while TARGET runs, its random host-loopback endpoint, and while SOURCE runs its
@@ -170,9 +174,10 @@ every process in the sandbox can record from your microphone.
 that name). One plugged in later is not seen. `[fs] deny = /dev/video2` holds a particular one back. There is no host
 prompt: the browser's own permission dialog is the only one, and it does not bind a compromised process.
 
-## [gpu]  `mode = none|amdgpu` · `select = default|all|INDEX …` · `instances = NAME …` · `allow_host_network = yes|no`
+## [gpu]  `mode = none|amdgpu` · `select = default|all|INDEX …` · `instances = NAME …` · `allow_host_network = yes|no` · `require_compaction_off = yes|no`
 `amdgpu` opts in to AMD GPU compute devices: `/dev/kfd` (the KFD compute device; its kernel-assigned major is checked)
-and the selected `/dev/dri/renderD*` render nodes (DRM char major 226). It also binds **only** the read-only KFD
+and the selected `/dev/dri/renderD*` render nodes (DRM char major 226, driven by `amdgpu`; other vendors' cards are never
+listed or shared). It also binds **only** the read-only KFD
 topology subtree (`/sys/devices/virtual/kfd/kfd/topology`, with the usual `/sys/class/kfd/kfd` alias), the read-only
 host CPU/cache topology (`/sys/devices/system/cpu`, `/sys/devices/system/node`) and, for each selected render node, its
 PCI device sysfs directory at `/sys/dev/char/226:<minor>/device` — ROCm/HSA enumerates GPUs from the KFD topology,
@@ -190,14 +195,19 @@ not benchmark. When more than one GPU is present it warns that the others are no
 
 Selection:
 - profile key `select` (default `default`): `all`, or one or more ranked indices (`0` = highest; e.g. `select = 0 2`);
-- per run: `--gpu=default|all|INDEX[,INDEX...]` (also accepts a render/PCI id);
+- per run: `--gpu[=default|all|INDEX[,INDEX...]]` (also accepts a render/PCI id); bare `--gpu` means `default`;
 - host preference saved by `holdfast config gpu [INDEX|ID ...|all|default]` in `~/.config/holdfast/config`
   (`[gpu] preferred = ...`). It is used only when the profile does not explicitly choose GPUs, and is read from the
   host home — `~/.config/holdfast` is denied to every sandbox, so profiles/instances/shared outputs can neither read nor
   change it.
 
-Selection can **never turn GPU access on**: `select`/`--gpu` without `mode = amdgpu` is an error, and a saved
-preference is ignored by profiles that did not opt in. An explicitly named GPU that is missing, denied or inaccessible
+**Ad hoc:** `holdfast run --gpu opencode` shares the top GPU (or your saved preference) for that one run with a profile
+that has no `[gpu]` section, with a warning; nothing is saved. Every check below still applies, `[gpu] instances` still
+excludes the instances it leaves out, and `--gpu` with host networking is refused. It adds device nodes and sysfs only:
+the profile's userland must bring its own ROCm libraries (the Alpine ones here do not).
+
+Nothing in a file turns GPU access on by itself: `select` without `mode = amdgpu` is an error, and a saved
+preference is ignored by runs that have neither `mode = amdgpu` nor `--gpu`. An explicitly named GPU that is missing, denied or inaccessible
 is an error, not a silent fallback to another card. Use `[fs] deny` to hold a node back if needed; note that
 `/dev/kfd` itself is one shared AMD device for all GPUs, so device-node hiding is not a per-GPU security boundary.
 
@@ -218,7 +228,8 @@ or hang the selected GPU. On a real run holdfast additionally:
   then logging in again. holdfast never demands "unlimited" and never suggests `ulimit -l` (an unprivileged shell
   cannot raise a finite hard limit). The launcher sets the **child's** `RLIMIT_MEMLOCK` soft+hard to the selected
   value before exec, so the sandbox cannot raise it later and the parent's limits stay unchanged; and
-- checks `vm.compact_unevictable_allowed = 0` and `vm.compaction_proactiveness = 0` (`sudo sysctl -w
+- with `require_compaction_off = yes` (for workloads such as Strata on RDNA3), refuses to start unless
+  `vm.compact_unevictable_allowed = 0` and `vm.compaction_proactiveness = 0` (`sudo sysctl -w
   vm.compact_unevictable_allowed=0 vm.compaction_proactiveness=0`, persisted in `/etc/sysctl.d/`).
 
 `holdfast doctor` reports the amdgpu/amdkfd driver and `/dev/kfd`, render-node access and group, memlock/compaction

@@ -21,7 +21,7 @@ struct RunOptions {
     std::optional<Strings> allow;       // --allow: replaces [network] allow for this run
     bool lan = false;                   // --lan: as [network] lan = yes
     std::optional<std::string> wg_conf;
-    std::optional<Strings> gpu;         // --gpu=default|all|INDEX[,INDEX...]|ID: GPU selection for this run only
+    std::optional<Strings> gpu;         // --gpu[=default|all|INDEX[,INDEX...]|ID]: share these GPU(s) for this run only
     std::optional<std::string> instance;   // --instance=NAME / PROFILE@NAME: a named state dir ("default" when unset)
     Strings opens;                      // --open=PATH (file or directory): mounted read-write at its own path, its path appended to the command
     Strings bridges;                    // --bridge TARGET[@INSTANCE]:PORT: reach another running sandbox's [network] expose port
@@ -46,6 +46,9 @@ OpenPlan resolve_opens(const Profile& p, const Strings& opens, const Policy& pol
 // Apply --instance / PROFILE@INSTANCE (RunOptions::instance) to a loaded profile; throws on a name that cannot be a
 // directory. run/print/net-test call it themselves; check calls it before validating.
 void apply_instance(Profile& p, const RunOptions& o);
+// Apply --gpu (RunOptions::gpu) after apply_instance: turns GPU access on for this run when the profile has none. Throws
+// when the profile limits its GPU to other instances. Everything else (host network, nodes, sysctls) is checked as usual.
+void apply_gpu_option(Profile& p, const RunOptions& o);
 
 // The command `--debug` runs: bash if the profile can run it, else sh. It never adds a binary to the sandbox, because a
 // debug shell that quietly changed what the profile gets would defeat the point. Host mode needs `bash` or `sh` in

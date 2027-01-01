@@ -16,7 +16,7 @@
 #include <chrono>
 #include <cstring>
 #include <fstream>
-#include <map>
+#include <list>
 #include <set>
 #include <sstream>
 #include <string>
@@ -284,7 +284,8 @@ bool lease_is_live(int lease_fd) {
     return errno == EWOULDBLOCK;
 }
 
-std::set<unsigned long long> loopback_listener_inodes(int want_port) {
+// Inodes of the sockets listening on 127.0.0.1:want_port, optionally only those of one user.
+std::set<unsigned long long> loopback_listener_inodes(int want_port, std::optional<uid_t> owner = std::nullopt) {
     std::set<unsigned long long> out;
     std::ifstream in("/proc/net/tcp");
     std::string line;
@@ -296,7 +297,8 @@ std::set<unsigned long long> loopback_listener_inodes(int want_port) {
         if (colon == std::string::npos || f[1].substr(0, colon) != "0100007F") continue;
         int port = 0;
         if (!parse_hex_port(f[1].substr(colon + 1), port) || port != want_port) continue;
-        unsigned long long inode = 0;
+        unsigned long long inode = 0, uid = 0;
+        if (owner && (!parse_u64(f[7], uid) || uid != *owner)) continue;
         if (parse_u64(f[9], inode) && inode != 0) out.insert(inode);
     }
     return out;
@@ -307,53 +309,13 @@ bool listener_inode_present(int port, unsigned long long expected) {
     return inodes.find(expected) != inodes.end();
 }
 
-std::set<pid_t> descendant_pids(pid_t root) {
-    std::map<pid_t, std::vector<pid_t>> children;
-    std::error_code ec;
-    for (fs::directory_iterator it("/proc", ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string name = it->path().filename().string();
-        unsigned long long pv = 0;
-        if (!parse_u64(name, pv) || pv == 0 || pv > 2147483647ULL) continue;
-        std::ifstream in(it->path() / "stat");
-        std::string line;
-        if (!std::getline(in, line)) continue;
-        const auto rp = line.rfind(')');
-        if (rp == std::string::npos || rp + 2 >= line.size()) continue;
-        const Strings f = split_ws(line.substr(rp + 2));
-        unsigned long long pp = 0;
-        if (f.size() < 2 || !parse_u64(f[1], pp) || pp > 2147483647ULL) continue;
-        children[static_cast<pid_t>(pp)].push_back(static_cast<pid_t>(pv));
-    }
-    std::set<pid_t> seen;
-    std::vector<pid_t> queue{root};
-    seen.insert(root);
-    for (size_t i = 0; i < queue.size(); ++i) {
-        auto found = children.find(queue[i]);
-        if (found == children.end()) continue;
-        for (pid_t c : found->second)
-            if (seen.insert(c).second) queue.push_back(c);
-    }
-    return seen;
-}
-
-bool process_owns_inode(pid_t pid, unsigned long long inode) {
-    const std::string needle = cat("socket:[", inode, "]");
-    std::error_code ec;
-    const fs::path dir = fs::path("/proc") / std::to_string(static_cast<long long>(pid)) / "fd";
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code re;
-        const fs::path target = fs::read_symlink(it->path(), re);
-        if (!re && target.string() == needle) return true;
-    }
-    return false;
-}
-
-unsigned long long find_owned_listener(const std::set<pid_t>& tree, int port) {
-    const auto inodes = loopback_listener_inodes(port);
-    for (unsigned long long inode : inodes)
-        for (pid_t pid : tree)
-            if (process_owns_inode(pid, inode)) return inode;
-    return 0;
+// pasta's listener on `port`, or 0. The user is the check, not the process: pasta makes itself non-dumpable right after it
+// starts, so /proc/<pasta>/fd cannot be read (a check on it only ever passed when it ran within that first moment). Another
+// user's socket is still refused, and if anything else holds the port pasta fails to bind it and the whole target ends. A
+// process of the same user is not an opponent here: it could write bridge.live itself. Two listeners is ambiguous: refuse.
+unsigned long long find_user_listener(int port, uid_t uid) {
+    const auto inodes = loopback_listener_inodes(port, uid);
+    return inodes.size() == 1 ? *inodes.begin() : 0;
 }
 
 struct TargetLease {
@@ -391,6 +353,11 @@ TargetLease lookup_live_bridge(const BridgeSpec& spec, const User& user, const P
         throw Error(cat("--bridge: cannot verify target bridge lock on ", (dir_path / kBridgeLock).string(), ": ",
                         std::strerror(errno)));
     ScopedFd live(::openat(dir.fd, kBridgeLive, O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+    // The target holds its lock but pasta may still be starting (both sandboxes launched together): give it a moment.
+    for (int i = 0; live.fd < 0 && errno == ENOENT && i < 50; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        live.fd = ::openat(dir.fd, kBridgeLive, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    }
     if (live.fd < 0) {
         if (errno == ENOENT)
             throw Error(cat("--bridge ", spec.target, ":", spec.port, ": target '", target_label,
@@ -435,6 +402,10 @@ void set_nonblocking(int fd) {
     if (fl >= 0) (void)::fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 }
 
+// Forwarding threads run on the host, outside the sandbox's [limits] pids, and the sandbox decides how many connections it
+// opens. More than this at once are closed right away.
+constexpr size_t kMaxGuardConnections = 128;
+
 class GuardEndpoint {
 public:
     GuardEndpoint(int lease_fd, int target_host_port, unsigned long long target_inode, std::set<int>& exclude)
@@ -476,7 +447,7 @@ public:
             (void)::write(wake_w_, &byte, 1);
         }
         if (accept_thread_.joinable()) accept_thread_.join();
-        for (auto& w : workers_) if (w.joinable()) w.join();
+        for (auto& w : workers_) if (w.thread.joinable()) w.thread.join();
         for (int fd : {listen_fd_, wake_r_, wake_w_, lease_fd_})
             if (fd >= 0) ::close(fd);
     }
@@ -500,6 +471,41 @@ private:
         return lease_is_live(lease_fd_);
     }
 
+    struct Worker {
+        std::atomic<bool> done{false};
+        std::thread thread;
+    };
+
+    // A finished thread keeps its stack until it is joined; only the accept thread touches the list while it runs.
+    void reap() {
+        for (auto it = workers_.begin(); it != workers_.end();) {
+            if (!it->done.load()) { ++it; continue; }
+            it->thread.join();
+            it = workers_.erase(it);
+        }
+    }
+
+    // Connect without blocking for good: a target whose backlog is full must not hold up the end of the run.
+    bool connect_target(int up) {
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        a.sin_port = htons(static_cast<uint16_t>(target_host_port_));
+        set_nonblocking(up);
+        if (::connect(up, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0) return true;
+        if (errno != EINPROGRESS) return false;
+        for (int i = 0; i < 50 && !stop_.load(); ++i) {
+            pollfd pf{up, POLLOUT, 0};
+            const int n = ::poll(&pf, 1, 100);
+            if (n < 0 && errno != EINTR) return false;
+            if (n <= 0) continue;
+            int err = 0;
+            socklen_t len = sizeof err;
+            return ::getsockopt(up, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0;
+        }
+        return false;
+    }
+
     void accept_loop() {
         while (!stop_.load()) {
             pollfd fds[2] = {{listen_fd_, POLLIN, 0}, {wake_r_, POLLIN, 0}};
@@ -511,10 +517,17 @@ private:
             if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) break;
             if (fds[0].revents & (POLLIN | POLLERR | POLLHUP)) {
                 const int cfd = ::accept4(listen_fd_, nullptr, nullptr, SOCK_CLOEXEC);
-                if (cfd < 0) continue;
+                if (cfd < 0) {
+                    if (errno == EMFILE || errno == ENFILE) std::this_thread::sleep_for(std::chrono::milliseconds(50));   // it stays pending: no busy loop
+                    continue;
+                }
+                reap();
+                if (workers_.size() >= kMaxGuardConnections) { ::close(cfd); continue; }
+                Worker& w = workers_.emplace_back();
                 try {
-                    workers_.emplace_back([this, cfd] { handle(cfd); });
+                    w.thread = std::thread([this, cfd, &w] { handle(cfd); w.done.store(true); });
                 } catch (...) {
+                    workers_.pop_back();
                     ::close(cfd);
                 }
             }
@@ -529,16 +542,11 @@ private:
         if (stop_.load() || !lease_live()) { finish(-1); return; }
         const int up = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
         if (up < 0) { finish(-1); return; }
-        sockaddr_in a{};
-        a.sin_family = AF_INET;
-        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        a.sin_port = htons(static_cast<uint16_t>(target_host_port_));
-        if (::connect(up, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) { finish(up); return; }
+        if (!connect_target(up)) { finish(up); return; }
         // Check both the generation lease and the exact listener inode after connect: if the target exited and the
         // port was reused, the connected socket is closed without forwarding a single byte.
         if (!lease_live() || !listener_inode_present(target_host_port_, target_inode_)) { finish(up); return; }
         set_nonblocking(cfd);
-        set_nonblocking(up);
         std::string c2u, u2c;
         bool c_eof = false, u_eof = false, c_wr_shut = false, u_wr_shut = false;
         while (!stop_.load()) {
@@ -609,7 +617,7 @@ private:
     std::atomic<bool> stop_{false};
     std::mutex lease_mu_;
     std::thread accept_thread_;
-    std::vector<std::thread> workers_;
+    std::list<Worker> workers_;             // a list: a running thread holds a reference to its entry
 };
 
 }  // namespace
@@ -647,7 +655,8 @@ BridgeSpec parse_bridge_spec(const std::string& s) {
 
 fs::path bridge_live_path(const Paths& paths) { return paths.state / kBridgeLive; }
 
-BridgeExpose::BridgeExpose(const Paths& paths, const Profile& p, const std::vector<int>& exclude_host_ports) {
+BridgeExpose::BridgeExpose(const Paths& paths, const Profile& p, uid_t listener_uid, const std::vector<int>& exclude_host_ports)
+    : listener_uid_(listener_uid) {
     make_private_dir(paths.state);
     make_secure_dir(paths.state);
     dirfd_ = open_state_dir(paths.state);
@@ -724,36 +733,19 @@ void BridgeExpose::publish_loop() {
             std::unique_lock<std::mutex> lk(publish_mu_);
             if (stop_publish_) return;
         }
-        // Cheap pre-check: do not scan every /proc/<pid> while the target service has not bound its ports yet.
-        bool have_listeners = true;
-        for (const auto& [host_port, target_port] : mappings_) {
-            (void)target_port;
-            if (loopback_listener_inodes(host_port).empty()) {
-                have_listeners = false;
-                break;
-            }
+        std::vector<unsigned long long> inodes;
+        for (const auto& mapping : mappings_) {
+            const unsigned long long inode = find_user_listener(mapping.first, listener_uid_);
+            if (inode == 0) break;
+            inodes.push_back(inode);
         }
-        if (have_listeners) {
-            const std::set<pid_t> tree = descendant_pids(::getpid());
-            std::vector<unsigned long long> inodes;
-            bool ready = true;
-            for (const auto& [host_port, target_port] : mappings_) {
-                (void)target_port;
-                const unsigned long long inode = find_owned_listener(tree, host_port);
-                if (inode == 0) {
-                    ready = false;
-                    break;
-                }
-                inodes.push_back(inode);
+        if (inodes.size() == mappings_.size()) {
+            try {
+                write_live_state(inodes);
+            } catch (const std::exception& e) {
+                log::warn(cat("cannot publish bridge live state: ", e.what()));
             }
-            if (ready) {
-                try {
-                    write_live_state(inodes);
-                } catch (const std::exception& e) {
-                    log::warn(cat("cannot publish bridge live state: ", e.what()));
-                }
-                return;
-            }
+            return;
         }
         std::unique_lock<std::mutex> lk(publish_mu_);
         if (publish_cv_.wait_for(lk, std::chrono::milliseconds(100), [this] { return stop_publish_; })) return;

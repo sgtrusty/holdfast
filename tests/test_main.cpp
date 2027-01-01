@@ -26,6 +26,7 @@
 #include <thread>
 
 #include "cli/args.hpp"
+#include "cli/complete.hpp"
 #include "cli/doctor.hpp"
 #include "util/style.hpp"
 #include "core/desktop.hpp"
@@ -1042,12 +1043,11 @@ int main() {
         int target_host_port = 0;
         std::unique_ptr<BridgeGuards> guards;
         {
-            BridgeExpose ex(paths, tp);
+            BridgeExpose ex(paths, tp, ::getuid());
             CHECK(ex.mappings().size() == 2 && ex.mappings()[0].second == 8090 && ex.mappings()[1].second == 8080);
             CHECK(ex.mappings()[0].first != ex.mappings()[0].second && ex.mappings()[0].first != ex.mappings()[1].first);
             target_host_port = ex.mappings()[0].first;
-            // Stand in for pasta's target-side listeners; the state is published only once both are listening and
-            // owned by this process tree.
+            // Stand in for pasta's target-side listeners; the state is published only once both are listening.
             const int l0 = bind_test_listener(ex.mappings()[0].first);
             const int l1 = bind_test_listener(ex.mappings()[1].first);
             CHECK(l0 >= 0 && l1 >= 0);
@@ -1058,7 +1058,7 @@ int main() {
             }
             CHECK(published);
             bool second_refused = false;
-            try { BridgeExpose dup(paths, tp); } catch (const Error&) { second_refused = true; }
+            try { BridgeExpose dup(paths, tp, ::getuid()); } catch (const Error&) { second_refused = true; }
             CHECK(second_refused);                                                    // one live expose owner per instance
             guards = std::make_unique<BridgeGuards>(Strings{"target:8090"}, u, src);
             const auto& m = guards->mappings();
@@ -1344,6 +1344,165 @@ int main() {
         fs::remove_all(d);
     });
 
+    test("bridge: publishes for a listener whose /proc entry is unreadable, and only for the right user", [] {
+        char tmpl[] = "/tmp/hf-bridge2-XXXXXX";
+        const std::string d = mkdtemp(tmpl);
+        User u = fake_user(); u.home = d + "/home"; u.runtime_dir = d + "/run";
+        fs::create_directories(u.home);
+        Profile p = parse_profile("[profile]\nname=quiet\ncommand=sh\n[network]\nmode=pasta\nexpose = 8090\n", "t");
+        Paths paths = make_paths(u, p.name, "", "default");
+        paths.state = d + "/state";
+        fs::create_directories(paths.state);
+        const auto publishes = [&](uid_t uid, int tries) {
+            BridgeExpose ex(paths, p, uid);
+            int ready[2];
+            CHECK(::pipe(ready) == 0);
+            const pid_t child = ::fork();
+            if (child == 0) {                                                         // as pasta: bind, then go non-dumpable
+                (void)::prctl(PR_SET_DUMPABLE, 0);
+                const int fd = bind_test_listener(ex.mappings()[0].first);
+                (void)!::write(ready[1], fd >= 0 ? "y" : "n", 1);
+                for (;;) ::pause();
+            }
+            char ok = 'n';
+            CHECK(::read(ready[0], &ok, 1) == 1 && ok == 'y');
+            bool published = false;
+            for (int i = 0; i < tries && !published; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                published = fs::exists(bridge_live_path(paths));
+            }
+            ::kill(child, SIGKILL);
+            ::waitpid(child, nullptr, 0);
+            ::close(ready[0]); ::close(ready[1]);
+            return published;
+        };
+        CHECK(publishes(::getuid(), 300));
+        CHECK(!publishes(::getuid() + 1, 50));                                        // another user's listener: never
+        fs::remove_all(d);
+    });
+
+    test("sys: directories in the sandbox's home are never made through a symlink", [] {
+        char tmpl[] = "/tmp/hf-beneath-XXXXXX";
+        const fs::path d = mkdtemp(tmpl);
+        const fs::path home = d / "home", host = d / "host";
+        fs::create_directories(home);
+        fs::create_directories(host);
+        fs::permissions(host, fs::perms(0755));
+        make_private_dir_beneath(home, ".local/share/app");
+        CHECK(fs::is_directory(home / ".local/share/app"));
+        CHECK((fs::status(home / ".local/share/app").permissions() & fs::perms::mask) == fs::perms(0700));
+        make_private_dir_beneath(home, ".local/share/app");                           // again: fine
+        fs::create_directory_symlink(host, home / ".config");                         // what a sandboxed program could leave
+        THROWS(Error, make_private_dir_beneath(home, ".config"));
+        THROWS(Error, make_private_dir_beneath(home, ".config/app"));
+        CHECK(fs::is_empty(host) && (fs::status(host).permissions() & fs::perms::mask) == fs::perms(0755));
+        write_file(home / "file", "x");
+        THROWS(Error, make_private_dir_beneath(home, "file/x"));
+        THROWS(Error, make_private_dir_beneath(home, "../host/x"));
+        THROWS(Error, make_private_dir_beneath(home, "/etc"));
+        refuse_symlinks_beneath(home, ".local/share/app/not/there/yet");
+        THROWS(Error, refuse_symlinks_beneath(home, ".config/app"));
+        THROWS(Error, refuse_symlinks_beneath(home, "a/../../host"));
+        fs::remove_all(d);
+    });
+
+    test("profile: --net, --lan and --allow cannot lift a limit the profile sets", [] {
+        const std::string head = "[profile]\nname=t\ncommand=sh\n[network]\nmode=pasta\n";
+        Profile sealed = parse_profile(head + "internet = no\n", "t");
+        check_network_rules(sealed, "t");
+        Profile lan = sealed; lan.net_lan = true;
+        THROWS(ProfileError, check_network_rules(lan, "t"));
+        Profile allow = sealed; allow.net_allow = {"github.com"};
+        THROWS(ProfileError, check_network_rules(allow, "t"));
+        for (const char* limit : {"internet = no\n", "allow = github.com\n", "connect_ports = 55432\n"})
+            for (NetMode m : {NetMode::Host, NetMode::Wireguard}) {
+                Profile p = parse_profile(head + limit, "t");
+                p.net = m;
+                THROWS(ProfileError, check_network_rules(p, "t"));
+                p.net = NetMode::None;
+                check_network_rules(p, "t");                                          // stricter is always fine
+            }
+    });
+
+    test("gpu: only cards driven by amdgpu count", [] {
+        char tmpl[] = "/tmp/hf-gpusys-XXXXXX";
+        const fs::path sys = mkdtemp(tmpl);
+        const auto card = [&](const std::string& render, const std::string& driver) {
+            fs::create_directories(sys / "class/drm" / render / "device");
+            if (!driver.empty()) fs::create_symlink("../../../bus/pci/drivers/" + driver, sys / "class/drm" / render / "device/driver");
+        };
+        card("renderD128", "i915"); card("renderD129", "amdgpu"); card("renderD130", "nvidia"); card("renderD131", "");
+        CHECK(amdgpu_drives("renderD129", sys));
+        for (const char* other : {"renderD128", "renderD130", "renderD131", "renderD132"}) CHECK(!amdgpu_drives(other, sys));
+        fs::remove_all(sys);
+        const std::string head = "[profile]\nname=t\ncommand=sh\n";
+        CHECK(parse_profile(head + "[gpu]\nmode = amdgpu\nrequire_compaction_off = yes\n", "t").gpu_require_compaction_off);
+        CHECK(!parse_profile(head + "[gpu]\nmode = amdgpu\n", "t").gpu_require_compaction_off);
+        THROWS(ProfileError, parse_profile(head + "[gpu]\nrequire_compaction_off = yes\n", "t"));
+        for (const char* n : {"strata-qwen4", "pyroclast-mistral5", "pyroclast-qwen4"})
+            if (fs::is_directory("data/profile"))
+                CHECK(parse_profile(read_file(std::string("data/profile/") + n + ".profile"), n).gpu_require_compaction_off);
+    });
+
+    test("cli: option forms, and mistakes that are named", [] {
+        const auto says = [](const std::string& cmd, const Strings& rest, const std::string& want) {
+            try { check_positionals(parse_args(cmd, rest)); } catch (const UsageError& e) { return std::string(e.what()).find(want) != std::string::npos; }
+            return false;
+        };
+        Cli c = parse_args("run", {"p", "--net", "pasta", "--cwd", "/x", "-yv"});     // a value may be the next word
+        CHECK(c.run.net == NetMode::Pasta && c.run.cwd == fs::path("/x") && c.run.yes && c.verbose && (c.pos == Strings{"p"}));
+        CHECK(says("run", {"--cwd", "-y", "p"}, "expects a value"));                  // not a directory called -y
+        CHECK(says("run", {"p", "--ne=pasta"}, "did you mean --net"));
+        CHECK(says("run", {"p", "--net=pata"}, "did you mean pasta"));
+        CHECK(says("run", {"p", "--yes=no"}, "takes no value"));
+        CHECK(says("run", {"p", "-yx"}, "unknown option -x"));
+        CHECK(says("list", {"--net=host"}, "does not apply to `list`"));              // ignored silently before
+        CHECK(says("run", {"p", "ls", "-v"}, "holdfast run p -- ls"));
+        CHECK(says("run", {"p", "ls", "-la"}, "holdfast run p -- ls"));
+        CHECK(says("run", {}, "PROFILE"));
+        CHECK(says("doctor", {"x"}, "unexpected 'x'"));
+        CHECK(says("path", {"p", "--", "ls"}, "takes no command"));
+        CHECK(!handle_meta({"run", "p", "--", "--help"}));                            // the sandboxed program's own --help
+        CHECK(closest("opncode", {"claude", "opencode"}) == std::string("opencode") && !closest("zzz", {"claude", "opencode"}));
+    });
+
+    test("cli: every command and option is complete: help, man page, completion", [] {
+        User u = fake_user();
+        const auto has = [&](const Strings& words, const std::string& want) {
+            for (const auto& c : complete(words, u).candidates) if (c.text == want) return true;
+            return false;
+        };
+        std::string man;
+        if (fs::exists("man/holdfast.1")) {
+            for (char ch : read_file("man/holdfast.1")) if (ch != '\\') man += ch;
+            man += '\n';
+        }
+        std::set<std::string> letters;
+        for (const auto& o : option_specs()) {
+            CHECK(*o.help && *o.group);
+            if (o.letter) CHECK(letters.insert(std::string(1, o.letter)).second && o.takes == Takes::Nothing);   // parse_args relies on it
+            for (const auto& cmd : split_ws(std::strcmp(o.commands, "*") == 0 ? "run" : o.commands)) {
+                CHECK(find_command(cmd) != nullptr);
+                CHECK(has({cmd, o.name}, o.takes == Takes::Value ? std::string(o.name) + "=" : o.name));
+            }
+            const std::string name = std::string("Fl Fl ") + (o.name + 2);            // mdoc: .It Fl Fl net Ns = ...
+            if (!man.empty()) CHECK(man.find(name + " ") != std::string::npos || man.find(name + "\n") != std::string::npos);
+        }
+        for (const auto& c : command_specs()) {
+            CHECK(c.min_args <= c.max_args && (c.max_args == 0 || !c.words.empty()));
+            CHECK(has({""}, c.name));
+            const std::string item = std::string(".It Cm ") + c.name;
+            if (!man.empty()) CHECK(man.find(item + " ") != std::string::npos || man.find(item + "\n") != std::string::npos);
+        }
+        CHECK(has({"run", "--net=p"}, "--net=pasta") && has({"run", "--net", "p"}, "pasta") && !has({"run", "--net=p"}, "--net=host"));
+        CHECK(!has({"list", "--"}, "--net="));                                        // only what the command takes
+        CHECK(has({"run", "--gpu=d"}, "--gpu=default"));
+        CHECK(complete({"run", "--cwd=/t"}, u).fallback == Completion::Fallback::Dirs && complete({"run", "--cwd=/t"}, u).prefix == "--cwd=");
+        CHECK(complete({"run", "p", "--", "l"}, u).fallback == Completion::Fallback::Command);
+        CHECK(complete({"run", "p", ""}, u).candidates.empty());                      // one PROFILE only
+        CHECK(complete({"nonsense", ""}, u).candidates.empty() && complete({}, u).candidates.size() == command_specs().size());
+    });
+
     test("cli: option parsing", [] {
         Cli c = parse_args("run", {"-y", "--net=pasta", "--cwd=/proj", "prof", "--", "sh", "-c", "echo --net=host -y"});
         CHECK(c.cmd == "run" && c.yes && c.run.yes);
@@ -1351,6 +1510,11 @@ int main() {
         CHECK((parse_args("run", {"--gpu=all", "p"}).run.gpu == Strings{"all"}));
         THROWS(Error, parse_args("run", {"--gpu=all,0", "p"}));
         THROWS(Error, parse_args("run", {"--gpu=", "p"}));
+        const Cli gp = parse_args("run", {"--gpu", "opencode", "--", "--gpu=all"});
+        CHECK((gp.run.gpu == Strings{"default"}) && (gp.pos == Strings{"opencode"}));         // bare: the top GPU; never eats the profile
+        CHECK((gp.run.command == Strings{"--gpu=all"}));
+        THROWS(Error, parse_args("run", {"--gpu", "--gpu=0", "p"}));
+        CHECK(!parse_args("run", {"p"}).run.gpu);
         CHECK(c.run.net == NetMode::Pasta && c.run.cwd == fs::path("/proj"));
         CHECK((c.pos == Strings{"prof"}));
         CHECK((c.run.command == Strings{"sh", "-c", "echo --net=host -y"}));        // after `--` nothing is interpreted
@@ -2119,6 +2283,20 @@ int main() {
         apply_instance(work, ow);
         apply_instance(home, RunOptions{});
         CHECK(work.gpu == GpuMode::Amdgpu && home.gpu == GpuMode::None);
+        // --gpu shares a GPU for one run with a profile that has no [gpu], but never with an instance the profile left out.
+        RunOptions og; og.gpu = Strings{"default"};
+        THROWS(Error, apply_gpu_option(home, og));
+        CHECK(home.gpu == GpuMode::None);
+        Profile adhoc = parse_profile(head, "t");
+        apply_gpu_option(adhoc, RunOptions{});
+        CHECK(adhoc.gpu == GpuMode::None);                                            // no flag, no GPU
+        apply_gpu_option(adhoc, og);
+        CHECK(adhoc.gpu == GpuMode::Amdgpu);
+        validate_profile(adhoc, false);
+        Recipe step; step.name = "step";
+        CHECK(local_recipe_profile(adhoc, step).gpu == GpuMode::None);                // recipe installs still never see it
+        adhoc.net = NetMode::Host;
+        THROWS(ProfileError, validate_profile(adhoc, false));                         // GPU + host network stays refused
         User u = fake_user();
         const unsigned long long inf = static_cast<unsigned long long>(RLIM_INFINITY);
         const unsigned long long g64 = 64ull * 1024 * 1024 * 1024;
